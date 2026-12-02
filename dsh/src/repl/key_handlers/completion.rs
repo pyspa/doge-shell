@@ -391,7 +391,7 @@ async fn complete_shell_input(
         }
     }
     if !completion_handled && let Some(receipt) = runtime.take_path_request() {
-        repl.completion_ui.path_feedback.request(
+        repl.completion_ui.path_feedback.request_scan(
             input_text,
             expected_cursor,
             repl.shell

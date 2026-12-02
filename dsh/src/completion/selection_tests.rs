@@ -648,3 +648,80 @@ async fn bare_command_collision_offers_both_executable_names_and_directory() {
         assert_eq!(names, ["zzcollision", "zzcollision-long", "zzcollision/"]);
     }
 }
+
+#[tokio::test]
+async fn partial_command_name_offers_the_same_named_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let exe = bin.join("zzcollision");
+    std::fs::write(&exe, "").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir(dir.path().join("zzcollision")).unwrap();
+    let env = crate::environment::Environment::new_synthetic();
+    env.write().variable_state.paths = vec![bin.display().to_string()];
+    let mut shell = crate::shell::Shell::new(env);
+    let repl = Repl::new(&mut shell);
+    let selected = completion_from_current_with_prompt(
+        &repl,
+        LegacyCompletionSnapshot::capture(&repl, dir.path(), true),
+        Some("zzcolli"),
+        Some("zzcolli"),
+        "",
+        "zzcolli",
+        CompletionFrameworkKind::Skim,
+    )
+    .await;
+    let CompletionSelection::Interactive(items, _) = selected else {
+        panic!("the two distinct choices must open a selector, got {selected:?}");
+    };
+    let mut choices: Vec<_> = items
+        .iter()
+        .map(|item| (item.get_display_name(), item.output()))
+        .collect();
+    choices.sort();
+    assert_eq!(
+        choices,
+        [
+            ("zzcollision", "zzcollision".into()),
+            ("zzcollision/", "zzcollision/".into())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn partial_scoped_collision_preserves_non_utf8_cwd() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join(std::ffi::OsStr::from_bytes(b"cwd-\xff"));
+    match std::fs::create_dir(&cwd) {
+        Ok(()) => {}
+        Err(error) if error.raw_os_error() == Some(nix::libc::EILSEQ) => return,
+        Err(error) => panic!("create non-UTF-8 cwd: {error}"),
+    }
+    std::fs::create_dir(cwd.join("zzcollision")).unwrap();
+    let mut shell = crate::shell::Shell::new(crate::environment::Environment::new_synthetic());
+    let repl = Repl::new(&mut shell);
+    let selected = completion_from_current_with_prompt(
+        &repl,
+        LegacyCompletionSnapshot::scoped(
+            &repl,
+            &cwd,
+            (&["zzcollision".into()], true),
+            "zzcolli",
+            Some("zzcolli"),
+        ),
+        Some("zzcolli"),
+        Some("zzcolli"),
+        "",
+        "zzcolli",
+        CompletionFrameworkKind::Skim,
+    )
+    .await;
+    let CompletionSelection::Interactive(items, _) = selected else {
+        panic!("expected a directory and a command, got {selected:?}");
+    };
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().any(|item| item.output() == "zzcollision/"));
+}

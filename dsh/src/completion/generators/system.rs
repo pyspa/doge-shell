@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 const SYSTEM_COMMAND_CACHE_TTL: Duration = Duration::from_millis(2000);
-const GLOBAL_SYSTEM_COMMAND_CACHE_TTL: Duration = Duration::from_secs(30);
+pub(crate) const GLOBAL_SYSTEM_COMMAND_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Ownership of one activation of the logical shell PATH.
 ///

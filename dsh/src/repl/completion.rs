@@ -28,10 +28,53 @@ pub(super) fn automatic_shell_region(input: &str) -> bool {
         && crate::completion::integrated::editable_token_range_at_cursor(input, cursor, 0).is_some()
 }
 
-pub(super) fn session_command_suggestion(
+pub(super) fn filesystem_suggestion(
+    repl: &super::Repl<'_>,
+    input: &str,
+    current_dir: &std::path::Path,
+) -> Option<String> {
+    use crate::completion::scoped_path::CompletionSearchPath;
+
+    let engine = &repl.completion_ui.integrated_completion;
+    let cursor = input.chars().count();
+    let (filesystem, policy, token) =
+        engine.filesystem_context_for_input(input, cursor, current_dir)?;
+    let search = if policy == GenericCompletion::Command {
+        engine.command_search_path_for_input(input, cursor, filesystem.current_dir())
+    } else {
+        CompletionSearchPath::Session
+    };
+    let session_path = matches!(search, CompletionSearchPath::Session);
+    if policy == GenericCompletion::Command
+        && let Some(full) = session_command_suggestion(repl.shell, input, token, !session_path)
+    {
+        return Some(full);
+    }
+    if let CompletionSearchPath::Override(paths) = search
+        && !decode_literal_word(token).contains('/')
+    {
+        let (names, _) = engine.runtime().scoped_path_names(&paths, false)?;
+        if let Some(full) = scoped_path_suggestion(repl.shell, input, token, &names) {
+            return Some(full);
+        }
+    }
+    completion_suggestion(
+        &repl.input,
+        input,
+        token,
+        &repl.shell.environment,
+        &filesystem,
+        &policy,
+        session_path,
+    )
+    .map(|suggestion| suggestion.full)
+}
+
+fn session_command_suggestion(
     shell: &crate::shell::Shell,
     input: &str,
     token: &str,
+    env_prefix: bool,
 ) -> Option<String> {
     use skim::SkimItem;
 
@@ -40,12 +83,16 @@ pub(super) fn session_command_suggestion(
     if prefix.contains('/') || prefix.is_empty() {
         return None;
     }
-    let names =
-        crate::completion::session_commands::session_command_names(shell, word == prefix, |name| {
+    let names = crate::completion::session_commands::session_command_names(
+        shell,
+        word == prefix,
+        env_prefix,
+        |name| {
             name.len() > prefix.len()
                 && name.starts_with(&prefix)
                 && !name.chars().any(char::is_control)
-        });
+        },
+    );
     let name = names.iter().map(|candidate| candidate.output()).min()?;
     Some(format!("{input}{}", escape_unquoted(&name[prefix.len()..])))
 }
@@ -57,6 +104,7 @@ pub(super) fn completion_suggestion(
     environment: &Arc<RwLock<Environment>>,
     filesystem: &FileSystemContext,
     policy: &GenericCompletion,
+    use_session_path: bool,
 ) -> Option<SuggestionState> {
     if input.is_empty()
         || input_state.cursor() != input_state.len()
@@ -68,10 +116,12 @@ pub(super) fn completion_suggestion(
         return None;
     }
     let mut full = None;
-    if matches!(
-        policy,
-        GenericCompletion::Command | GenericCompletion::ExternalCommand
-    ) && let Some(word) = literal_command_word(token)
+    if use_session_path
+        && matches!(
+            policy,
+            GenericCompletion::Command | GenericCompletion::ExternalCommand
+        )
+        && let Some(word) = literal_command_word(token)
     {
         full = path_command_suggestion(environment, input, word, filesystem.current_dir())
             .map(|completion| completion.full);
@@ -87,6 +137,29 @@ pub(super) fn completion_suggestion(
         full,
         source: SuggestionSource::Completion,
     })
+}
+
+fn scoped_path_suggestion(
+    shell: &crate::shell::Shell,
+    input: &str,
+    token: &str,
+    names: &[String],
+) -> Option<String> {
+    let word = literal_command_word(token)?;
+    let prefix = decode_literal_word(word);
+    let start = names.partition_point(|name| name.as_str() <= prefix.as_str());
+    let name = names[start..]
+        .iter()
+        .take_while(|name| name.starts_with(&prefix))
+        .find(|name| {
+            !name.chars().any(char::is_control)
+                && crate::completion::session_commands::scoped_external_name(
+                    shell,
+                    name,
+                    word == prefix,
+                )
+        })?;
+    Some(format!("{input}{}", escape_unquoted(&name[prefix.len()..])))
 }
 
 fn path_command_suggestion(

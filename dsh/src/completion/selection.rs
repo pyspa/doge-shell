@@ -270,7 +270,37 @@ pub(crate) async fn input_completion_at(
         GenericCompletion::Command => true,
         _ => return CompletionSelection::None,
     };
-    let snapshot = LegacyCompletionSnapshot::capture(repl, filesystem.current_dir(), command);
+    use super::scoped_path::CompletionSearchPath;
+    let engine = &repl.completion_ui.integrated_completion;
+    let cwd = filesystem.current_dir();
+    let bare = command
+        && query.is_none_or(|raw| {
+            let word = super::shell_path::decode_literal_word(raw);
+            !word.contains('/') && word != "~"
+        });
+    let search = if bare {
+        engine.command_search_path_for_input(source, cursor, cwd)
+    } else {
+        CompletionSearchPath::Session
+    };
+    let snapshot = match search {
+        CompletionSearchPath::Session => LegacyCompletionSnapshot::capture(repl, cwd, command),
+        CompletionSearchPath::Override(paths) => {
+            let Some((names, complete)) = engine.runtime().scoped_path_names(&paths, true) else {
+                return CompletionSelection::None;
+            };
+            LegacyCompletionSnapshot::scoped(
+                repl,
+                cwd,
+                (&names, complete),
+                query.unwrap_or_default(),
+                raw_token,
+            )
+        }
+        CompletionSearchPath::Unresolved => {
+            LegacyCompletionSnapshot::scoped(repl, cwd, (&[], false), "", raw_token)
+        }
+    };
     completion_from_current_with_prompt(
         repl,
         snapshot,

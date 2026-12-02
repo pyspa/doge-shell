@@ -7,6 +7,7 @@ use super::shell_path::decode_literal_word;
 use super::shell_token::ShellTokenSpan;
 use std::collections::VecDeque;
 mod prefix;
+pub(super) use prefix::assignment_words;
 
 #[inline]
 fn is_option_token(token: &str) -> bool {

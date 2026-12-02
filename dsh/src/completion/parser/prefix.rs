@@ -49,3 +49,21 @@ fn is_assignment_word(raw: &str) -> bool {
             })
     })
 }
+
+/// Use the parser's command-word boundary, skipping redirects together with
+/// their targets even when a target happens to look like an assignment.
+pub(in crate::completion) fn assignment_words(
+    source: &crate::completion::command_segment::CommandSource,
+) -> impl Iterator<Item = (&str, &str)> {
+    let mut words = source.words[..source.command_word].iter();
+    std::iter::from_fn(move || {
+        loop {
+            let raw = &words.next()?.raw;
+            if CommandLineParser::is_redirect_operator(raw) {
+                words.next();
+            } else if let Some((name, _)) = raw.split_once('=') {
+                return Some((name, raw.as_str()));
+            }
+        }
+    })
+}

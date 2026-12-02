@@ -145,6 +145,26 @@ fn parse_assignment(pair: Pair<Rule>, ctx: &ParseContext) -> Result<(String, Pla
     Ok((name, value.unwrap_or_else(PlannedWord::empty)))
 }
 
+/// Parse a complete assignment word without evaluating its value.
+pub(crate) fn plan_assignment_word(input: &str) -> Option<PlannedWord> {
+    let assignment = ShellParser::parse(Rule::assignment, input).ok()?.next()?;
+    if assignment.as_span().end() != input.len() {
+        return None;
+    }
+    parse_assignment(assignment, &ParseContext::new())
+        .ok()
+        .map(|(_, value)| value)
+}
+
+/// Plan a single complete shell word without evaluating expansions.
+pub(crate) fn plan_source_word(input: &str) -> Option<PlannedWord> {
+    let word = ShellParser::parse(Rule::span, input).ok()?.next()?;
+    if word.as_span().end() != input.len() {
+        return None;
+    }
+    parse_word(word, &ParseContext::new()).ok()
+}
+
 fn empty_command() -> PlannedCommand {
     PlannedCommand {
         argv: Vec::new(),

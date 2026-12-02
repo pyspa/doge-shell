@@ -53,6 +53,89 @@ fn explicit_search_during_startup_includes_local_commands_before_and_after_schem
 }
 
 #[test]
+fn explicit_search_while_another_session_holds_the_write_lock_counts_each_occurrence_once()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut history = history_at(dir.path());
+    history.write_batch(vec![
+        ("old".into(), 1),
+        ("old".into(), 1),
+        ("recent".into(), 2),
+    ])?;
+    history.load_recent(1)?;
+    history.start_background_writer();
+    let mut other = rusqlite::Connection::open(dir.path().join("history.db"))?;
+    let lock = other.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    history.write_batch(vec![
+        ("old".into(), 3),
+        ("new".into(), 3),
+        ("old".into(), 3),
+    ])?;
+    history.record_outcome(
+        "old",
+        HistoryMetadata {
+            exit_code: Some(7),
+            ..Default::default()
+        },
+    )?;
+
+    let query = HistoryQuery {
+        limit: Some(2),
+        ..Default::default()
+    };
+    let summarize = |rows: Vec<Entry>| {
+        rows.into_iter()
+            .map(|e| (e.entry, e.count, e.exit_code))
+            .collect::<Vec<_>>()
+    };
+    let expected = [("old".into(), 4, Some(7)), ("new".into(), 1, None)];
+    assert_eq!(summarize(history.search_all_entries(&query)?), expected);
+    lock.rollback()?;
+    history.flush_writer()?;
+    // A reader waiting for the writer would have forced its writes to time out.
+    assert_eq!(
+        other.query_row(
+            "SELECT count FROM command_history WHERE command='old'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        4
+    );
+    assert_eq!(summarize(history.search_all_entries(&query)?), expected);
+    Ok(())
+}
+
+#[test]
+fn explicit_search_clones_observe_each_receipt_without_consuming_it_for_each_other() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut first = history_at(dir.path());
+    first.start_background_writer();
+    let mut other = rusqlite::Connection::open(dir.path().join("history.db"))?;
+    let lock = other.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    first.write_batch(vec![("both".into(), 1)])?;
+    let mut second = first.clone();
+    first.start_background_writer();
+    assert!(Arc::ptr_eq(
+        &first.writer_snapshot.as_ref().unwrap().commit,
+        &second.writer_snapshot.as_ref().unwrap().commit
+    ));
+    let query = HistoryQuery::default();
+    assert_eq!(second.search_all_entries(&query)?[0].count, 1);
+    lock.rollback()?;
+    second.flush_writer()?;
+    assert_eq!(first.search_all_entries(&query)?[0].count, 1);
+    // The two handles now submit different batches with the same local sequence ID.
+    first.write_batch(vec![("both".into(), 2)])?;
+    second.write_batch(vec![("both".into(), 3)])?;
+    first.flush_writer()?;
+    for history in [&mut first, &mut second] {
+        assert_eq!(history.search_all_entries(&query)?[0].count, 3);
+        assert!(history.pending_persistence.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn explicit_search_reads_beyond_the_live_window_and_observes_new_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut history = history_at(dir.path());

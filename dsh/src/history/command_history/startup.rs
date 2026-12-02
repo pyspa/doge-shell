@@ -2,31 +2,53 @@
 //! foreground writes, navigation, or the loaded background persistence owner.
 use super::*;
 
-impl StartupHistoryWrite {
-    fn into_message(self) -> HistoryMsg {
+impl HistoryWrite {
+    pub(super) fn into_message(self) -> (HistoryMsg, Arc<HistoryPersistAck>) {
         match self {
             Self::Batch {
                 entries,
                 context,
                 persistence_id,
                 commands,
-            } => HistoryMsg::WriteBatch {
-                entries,
-                context,
-                persistence_id,
-                commands,
-            },
+            } => {
+                let entries: Arc<[(String, i64)]> = entries.into();
+                let ack = Arc::new(HistoryPersistAck {
+                    persistence_id,
+                    commands,
+                    entries: Some(entries.clone()),
+                    result: OnceLock::new(),
+                });
+                (
+                    HistoryMsg::WriteBatch {
+                        entries,
+                        context,
+                        ack: ack.clone(),
+                    },
+                    ack,
+                )
+            }
             Self::Outcome {
                 command,
                 context,
                 metadata,
                 persistence_id,
-            } => HistoryMsg::RecordOutcome {
-                command,
-                context,
-                metadata,
-                persistence_id,
-            },
+            } => {
+                let ack = Arc::new(HistoryPersistAck {
+                    persistence_id,
+                    commands: vec![command.clone()],
+                    entries: None,
+                    result: OnceLock::new(),
+                });
+                (
+                    HistoryMsg::RecordOutcome {
+                        command,
+                        context,
+                        metadata,
+                        ack: ack.clone(),
+                    },
+                    ack,
+                )
+            }
         }
     }
 }
@@ -38,16 +60,18 @@ impl History {
         debug_assert!(self.db.is_none());
         self.db = loaded.db;
         self.sender = loaded.sender;
-        self.persist_ack_rx = loaded.persist_ack_rx;
+        self.writer_snapshot = loaded.writer_snapshot;
+        self.failed_occurrences = loaded.failed_occurrences;
+        self.pending_receipts = loaded.pending_receipts;
         self.merge_startup_baseline(loaded.histories);
 
-        if let Some(sender) = &self.sender {
+        if self.sender.is_some() {
             let writes = self.startup_writes.take().unwrap_or_default();
             let mut writes = writes.into_iter();
             while let Some(write) = writes.next() {
                 // Preserve failed handoff state; successful messages belong to
                 // the writer and must never be replayed a second time.
-                if sender.send(write.clone().into_message()).is_err() {
+                if self.send_to_writer(write.clone()).is_err() {
                     self.startup_writes = Some(std::iter::once(write).chain(writes).collect());
                     tracing::warn!("startup history writer disconnected during handoff");
                     break;

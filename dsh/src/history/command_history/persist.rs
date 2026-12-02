@@ -1,6 +1,7 @@
 //! Writing to SQLite: the background writer thread (`start_background_writer`), its synchronous counterparts (`write_batch_sync`, `record_outcome_sync`), and the pending-write ledger that reconciles a background reload with
 //! writes still in flight (`track_pending_entry`/`acknowledge_persistence`).
 use super::*;
+use anyhow::Context as _;
 
 impl History {
     pub(super) fn next_persistence_id(&mut self) -> u64 {
@@ -56,15 +57,22 @@ impl History {
     }
 
     pub(super) fn drain_persistence_acks(&mut self) {
-        let acks = self
-            .persist_ack_rx
-            .as_ref()
-            .map(|receiver| receiver.lock().try_iter().collect::<Vec<_>>())
-            .unwrap_or_default();
-        for ack in acks {
-            match ack.result {
+        while self
+            .pending_receipts
+            .front()
+            .is_some_and(|ack| ack.result.get().is_some())
+        {
+            let ack = self.pending_receipts.pop_front().unwrap();
+            match ack.result.get().unwrap() {
                 Ok(()) => self.acknowledge_persistence(ack.persistence_id, &ack.commands),
                 Err(error) => {
+                    if let Some(entries) = &ack.entries {
+                        writer_snapshot::add_occurrences(
+                            &mut self.failed_occurrences,
+                            ack.persistence_id,
+                            entries,
+                        );
+                    }
                     tracing::warn!("background command history write failed: {error}");
                 }
             }
@@ -79,69 +87,86 @@ impl History {
         entries
     }
 
-    pub(super) fn flush_writer(&mut self) -> Result<HashMap<String, FailedOccurrences>> {
+    pub(super) fn flush_writer(&mut self) -> Result<()> {
         let Some(sender) = &self.sender else {
-            return Ok(self.failed_occurrences.clone());
+            return Ok(());
         };
         let (done, waited) = mpsc::channel();
         sender
             .send(HistoryMsg::Flush(done))
             .map_err(|_| anyhow::anyhow!("command history writer disconnected"))?;
-        let failed = waited.recv()?;
+        waited.recv()?;
         self.drain_persistence_acks();
-        Ok(failed)
+        Ok(())
+    }
+
+    pub(super) fn send_to_writer(&mut self, write: HistoryWrite) -> Result<()> {
+        let sender = self.sender.as_ref().context("no command history writer")?;
+        let (message, ack) = write.into_message();
+        self.pending_receipts.push_back(ack.clone());
+        if sender.send(message).is_err() {
+            let _ = ack
+                .result
+                .set(Err("command history writer disconnected".into()));
+            anyhow::bail!("command history writer disconnected");
+        }
+        Ok(())
     }
 
     /// Start the background writer thread.
     pub fn start_background_writer(&mut self) {
+        if self.sender.is_some() {
+            return;
+        }
         if let Some(db_clone) = self.db.clone() {
             let (tx, rx) = mpsc::channel();
-            let (ack_tx, ack_rx) = mpsc::channel();
             self.sender = Some(tx);
-            self.persist_ack_rx = Some(Arc::new(ParkingMutex::new(ack_rx)));
 
-            let mut failed_occurrences = std::mem::take(&mut self.failed_occurrences);
+            let snapshot = WriterSnapshot::new(&db_clone);
+            let commit = snapshot.commit.clone();
+            self.writer_snapshot = Some(snapshot);
+            let mut failed_occurrences = self.failed_occurrences.clone();
             thread::spawn(move || {
                 let mut db = db_clone;
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         HistoryMsg::Flush(complete) => {
-                            let _ = complete.send(failed_occurrences.clone());
+                            let _ = complete.send(());
                         }
                         HistoryMsg::WriteBatch {
                             entries,
                             context,
-                            persistence_id,
-                            commands,
+                            ack,
                         } => {
-                            let result = Self::persist_occurrences(
-                                &mut db,
-                                entries,
-                                context,
-                                persistence_id,
-                                &mut failed_occurrences,
-                            )
-                            .map_err(|error| error.to_string());
-                            let _ = ack_tx.send(HistoryPersistAck {
-                                persistence_id,
-                                commands,
-                                result,
-                            });
+                            let mut conn = db.get_connection();
+                            let staged = Self::stage_batch(&mut conn, &entries, context.as_deref());
+                            let failed = {
+                                let _boundary = commit.lock();
+                                let result = staged
+                                    .and_then(|tx| Ok(tx.commit()?))
+                                    .map_err(|e| e.to_string());
+                                let failed = result.is_err();
+                                let _ = ack.result.set(result);
+                                failed
+                            };
+                            if failed {
+                                writer_snapshot::add_occurrences(
+                                    &mut failed_occurrences,
+                                    ack.persistence_id,
+                                    &entries,
+                                );
+                            }
                         }
                         HistoryMsg::RecordOutcome {
                             command,
                             context,
                             metadata,
-                            persistence_id,
+                            ack,
                         } => {
                             let result =
                                 Self::record_outcome_sync(&mut db, &command, context, &metadata)
                                     .map_err(|error| error.to_string());
-                            let _ = ack_tx.send(HistoryPersistAck {
-                                persistence_id,
-                                commands: vec![command],
-                                result,
-                            });
+                            let _ = ack.result.set(result);
                         }
                         HistoryMsg::Reload {
                             base_revision,
@@ -169,15 +194,7 @@ impl History {
         failed: &mut HashMap<String, FailedOccurrences>,
     ) -> Result<()> {
         Self::write_batch_sync(db, &entries, context).inspect_err(|_| {
-            for (position, (command, when)) in entries.iter().enumerate() {
-                let occurrence = (*when, persistence_id, position);
-                let missing = failed.entry(command.clone()).or_insert(FailedOccurrences {
-                    count: 0,
-                    latest: occurrence,
-                });
-                missing.count += 1;
-                missing.latest = missing.latest.max(occurrence);
-            }
+            writer_snapshot::add_occurrences(failed, persistence_id, &entries);
         })
     }
 
@@ -188,11 +205,18 @@ impl History {
         context: Option<String>,
     ) -> Result<()> {
         let mut conn = db.get_connection();
-        let tx = conn.transaction()?;
-
-        Self::upsert_batch(&tx, entries, context.as_deref())?;
-        tx.commit()?;
+        Self::stage_batch(&mut conn, entries, context.as_deref())?.commit()?;
         Ok(())
+    }
+
+    fn stage_batch<'a>(
+        conn: &'a mut rusqlite::Connection,
+        entries: &[(String, i64)],
+        context: Option<&str>,
+    ) -> Result<rusqlite::Transaction<'a>> {
+        let tx = conn.transaction()?;
+        Self::upsert_batch(&tx, entries, context)?;
+        Ok(tx)
     }
 
     pub(super) fn upsert_batch(
@@ -356,15 +380,13 @@ impl History {
             .iter()
             .map(|(command, _)| command.clone())
             .collect::<Vec<_>>();
-        if let Some(sender) = &self.sender {
-            sender
-                .send(HistoryMsg::WriteBatch {
-                    entries,
-                    context,
-                    persistence_id,
-                    commands,
-                })
-                .map_err(|_| anyhow::anyhow!("command history writer disconnected"))?;
+        if self.sender.is_some() {
+            self.send_to_writer(HistoryWrite::Batch {
+                entries,
+                context,
+                persistence_id,
+                commands,
+            })?;
         } else if let Some(db) = &mut self.db {
             Self::persist_occurrences(
                 db,
@@ -375,7 +397,7 @@ impl History {
             )?;
             self.acknowledge_persistence(persistence_id, &commands);
         } else if let Some(writes) = &mut self.startup_writes {
-            writes.push(StartupHistoryWrite::Batch {
+            writes.push(HistoryWrite::Batch {
                 entries,
                 context,
                 persistence_id,
@@ -424,19 +446,19 @@ impl History {
         }
 
         let commands = vec![command.to_string()];
-        if let Some(sender) = &self.sender {
-            let _ = sender.send(HistoryMsg::RecordOutcome {
+        if self.sender.is_some() {
+            self.send_to_writer(HistoryWrite::Outcome {
                 command: command.to_string(),
                 context,
                 metadata,
                 persistence_id,
-            });
+            })?;
         } else if let Some(db) = &mut self.db {
             if Self::record_outcome_sync(db, command, context, &metadata).is_ok() {
                 self.acknowledge_persistence(persistence_id, &commands);
             }
         } else if let Some(writes) = &mut self.startup_writes {
-            writes.push(StartupHistoryWrite::Outcome {
+            writes.push(HistoryWrite::Outcome {
                 command: command.to_string(),
                 context,
                 metadata,

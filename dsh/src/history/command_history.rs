@@ -13,9 +13,9 @@ use anyhow::Result;
 use chrono::Local;
 use parking_lot::Mutex as ParkingMutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 pub(crate) const COMMAND_HISTORY_NAME: &str = "dsh_cmd_history";
@@ -33,6 +33,8 @@ const LEDGER_MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const LEDGER_MAX_EVENTS: i64 = 10_000;
 
 mod batch;
+mod writer_snapshot;
+use writer_snapshot::WriterSnapshot;
 mod fish_import;
 mod merge;
 mod navigation;
@@ -172,19 +174,18 @@ pub struct CommandEvent {
 
 /// Message types for background history writer.
 enum HistoryMsg {
-    /// Wait for queued writes and return the occurrence deltas that remained in memory.
-    Flush(Sender<HashMap<String, FailedOccurrences>>),
+    /// Wait for previously submitted messages.
+    Flush(Sender<()>),
     WriteBatch {
-        entries: Vec<(String, i64)>,
+        entries: Arc<[(String, i64)]>,
         context: Option<String>,
-        persistence_id: u64,
-        commands: Vec<String>,
+        ack: Arc<HistoryPersistAck>,
     },
     RecordOutcome {
         command: String,
         context: Option<String>,
         metadata: HistoryMetadata,
-        persistence_id: u64,
+        ack: Arc<HistoryPersistAck>,
     },
     Reload {
         base_revision: u64,
@@ -197,7 +198,8 @@ enum HistoryMsg {
 struct HistoryPersistAck {
     persistence_id: u64,
     commands: Vec<String>,
-    result: Result<(), String>,
+    entries: Option<Arc<[(String, i64)]>>,
+    result: OnceLock<Result<(), String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -387,7 +389,7 @@ impl<'q> EntryMatcher<'q> {
 }
 
 #[derive(Debug, Clone)]
-enum StartupHistoryWrite {
+enum HistoryWrite {
     Batch {
         entries: Vec<(String, i64)>,
         context: Option<String>,
@@ -424,15 +426,16 @@ pub struct History {
     /// Entries whose most recent SQLite write has not been acknowledged yet.
     /// Only this small delta is copied into a background reload request.
     pending_persistence: HashMap<String, PendingHistoryEntry>,
-    /// Occurrences missing from SQLite after a failed transaction. Ownership
-    /// moves to the FIFO writer when background persistence starts.
+    /// Occurrences remaining in memory after a failed transaction.
     failed_occurrences: HashMap<String, FailedOccurrences>,
-    persist_ack_rx: Option<Arc<ParkingMutex<Receiver<HistoryPersistAck>>>>,
+    writer_snapshot: Option<WriterSnapshot>,
+    /// Each clone observes submitted writes independently. A receipt is settled once.
+    pending_receipts: VecDeque<Arc<HistoryPersistAck>>,
     next_persistence_id: u64,
     /// Receipts for explicitly importing into a memory-only history.
     memory_fish_imports: HashMap<[u8; 32], i64>,
     /// Ordered writes made before startup attaches the persistence owner.
-    startup_writes: Option<Vec<StartupHistoryWrite>>,
+    startup_writes: Option<Vec<HistoryWrite>>,
 }
 
 impl Default for History {
@@ -456,7 +459,8 @@ impl History {
             revision: 0,
             pending_persistence: HashMap::new(),
             failed_occurrences: HashMap::new(),
-            persist_ack_rx: None,
+            pending_receipts: VecDeque::new(),
+            writer_snapshot: None,
             next_persistence_id: 0,
             memory_fish_imports: HashMap::new(),
             startup_writes: None,

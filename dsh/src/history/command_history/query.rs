@@ -36,12 +36,18 @@ impl History {
         author: Option<&str>,
         query: &HistoryQuery,
     ) -> Result<Vec<CommandEvent>> {
-        let Some(db) = &self.db else {
-            return Ok(Vec::new());
-        };
         if query.limit == Some(0) {
             return Ok(Vec::new());
         }
+        let db = match (&self.db, &self.writer_snapshot) {
+            (Some(db), Some(writer)) => Some(writer.reader(db)?),
+            (Some(db), None) => Some(db.clone()),
+            (None, _) if self.startup_writes.is_some() => Self::open_saved()?.db,
+            (None, _) => None,
+        };
+        let Some(db) = db else {
+            return Ok(Vec::new());
+        };
         let conn = db.get_connection();
         let mut has_disposition = true;
         if conn.is_readonly("main")? {
@@ -180,20 +186,37 @@ impl History {
             return Ok(self.search_entries(query));
         };
 
-        self.drain_persistence_acks();
-        let updates = if self.pending_persistence.is_empty() {
-            Vec::new()
+        let (reader, commit) = if let Some(writer) = &self.writer_snapshot {
+            (writer.reader(&db)?, Some(writer.commit.clone()))
         } else {
-            // A FIFO barrier separates committed entries from memory-only
-            // failures, including when both refer to the same command.
-            let failed = self.flush_writer()?;
-            self.pending_entries_snapshot()
-                .into_iter()
-                .enumerate()
-                .map(|(i, pending)| pending.into_update(i, &failed))
-                .collect()
+            (db, None)
         };
-        Self::search_archive(&db, query, updates)
+        let conn = reader.get_connection();
+        let snapshot = conn.unchecked_transaction()?;
+        {
+            let _boundary = commit.as_ref().map(|gate| gate.lock());
+            self.drain_persistence_acks();
+            // BEGIN DEFERRED alone does not pin a WAL snapshot. Once this read
+            // succeeds, later commits cannot also appear in the pending delta.
+            snapshot.query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE name = 'command_history'",
+                [],
+                |_| Ok(()),
+            )?;
+        }
+        let mut missing = self.failed_occurrences.clone();
+        for ack in &self.pending_receipts {
+            if let Some(entries) = &ack.entries {
+                writer_snapshot::add_occurrences(&mut missing, ack.persistence_id, entries);
+            }
+        }
+        let updates = self
+            .pending_entries_snapshot()
+            .into_iter()
+            .enumerate()
+            .map(|(i, pending)| pending.into_update(i, &missing))
+            .collect();
+        Self::search_archive(&snapshot, query, updates)
     }
 
     pub(super) fn search_during_startup(
@@ -202,7 +225,9 @@ impl History {
         query: &HistoryQuery,
     ) -> Result<Vec<Entry>> {
         // The loader creates the file before publishing its first table.
-        let ready = db.get_connection().query_row(
+        let conn = db.get_connection();
+        let snapshot = conn.unchecked_transaction()?;
+        let ready = snapshot.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'command_history')",
             [],
             |row| row.get::<_, bool>(0),
@@ -219,16 +244,14 @@ impl History {
             .enumerate()
             .map(|(i, entry)| (i, entry, super::merge::CountMerge::Add))
             .collect();
-        Self::search_archive(db, query, updates)
+        Self::search_archive(&snapshot, query, updates)
     }
 
     fn search_archive(
-        db: &Db,
+        snapshot: &rusqlite::Transaction<'_>,
         query: &HistoryQuery,
         updates: Vec<(usize, Entry, super::merge::CountMerge)>,
     ) -> Result<Vec<Entry>> {
-        let conn = db.get_connection();
-        let snapshot = conn.unchecked_transaction()?;
         let schema = snapshot.prepare("SELECT * FROM command_history LIMIT 0")?;
         let columns: Vec<_> = schema.column_names().collect();
         let optional_fields = [

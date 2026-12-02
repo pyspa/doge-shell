@@ -6,20 +6,27 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Debug)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
+    path: Arc<PathBuf>,
 }
 
 impl Db {
     pub fn new(path: PathBuf) -> Result<Self> {
+        let path = std::path::absolute(path)?;
         let conn = Connection::open(&path).context("Failed to open SQLite database")?;
         Self::initialize(path, conn)
     }
 
     pub(crate) fn open_read_only(path: &std::path::Path) -> Result<Self> {
+        let path = std::path::absolute(path)?;
         let conn = Connection::open_with_flags(
-            path,
+            &path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        Self::with_history_filter(conn)
+        Self::with_history_filter(conn, path)
+    }
+
+    pub(crate) fn open_reader(&self) -> Result<Self> {
+        Self::open_read_only(&self.path)
     }
 
     fn initialize(path: PathBuf, conn: Connection) -> Result<Self> {
@@ -58,12 +65,12 @@ impl Db {
              PRAGMA foreign_keys = ON;",
         )?;
 
-        let db = Self::with_history_filter(conn)?;
+        let db = Self::with_history_filter(conn, path)?;
         db.init_schema()?;
         Ok(db)
     }
 
-    fn with_history_filter(conn: Connection) -> Result<Self> {
+    fn with_history_filter(conn: Connection, path: PathBuf) -> Result<Self> {
         // Older databases can contain chat turns. Apply the same policy before
         // each query's LIMIT without deleting existing user data on startup.
         conn.create_scalar_function(
@@ -82,6 +89,7 @@ impl Db {
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            path: Arc::new(path),
         })
     }
 

@@ -50,14 +50,14 @@ mod tests {
             _ => panic!("Expected ReplaceRange variant"),
         }
 
-        let replace = InteractiveAction::ReplaceAll {
+        let replace = InteractiveAction::ReplaceLogicalInput {
             text: "replacement".to_string(),
         };
         match replace {
-            InteractiveAction::ReplaceAll { text } => {
+            InteractiveAction::ReplaceLogicalInput { text } => {
                 assert_eq!(text, "replacement");
             }
-            _ => panic!("Expected ReplaceAll variant"),
+            _ => panic!("Expected ReplaceLogicalInput variant"),
         }
     }
 
@@ -271,6 +271,32 @@ mod tests {
         assert!(repl.accept_active_suggestion());
         assert_eq!(repl.input.as_str(), "echo suggested");
         assert!(history.lock().get_recent_context(10).is_empty());
+    }
+
+    #[tokio::test]
+    async fn arrow_history_restores_the_continuation_draft_cursor_and_undo() {
+        let mut history = History::new();
+        history.write_batch(vec![("cargo test".into(), 1)]).unwrap();
+        let mut shell = Shell::new(Environment::new_synthetic());
+        shell.cmd_history = Some(Arc::new(ParkingMutex::new(history)));
+        let mut repl = Repl::new(&mut shell);
+        repl.state.multiline_buffer = "false &&\n".into();
+        repl.input.reset("ca".into());
+        repl.input.insert('r');
+        repl.input.move_to(1);
+        handler::handle_key_event(&mut repl, &key(KeyCode::Up, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert!(repl.state.multiline_buffer.is_empty());
+        assert_eq!(repl.input.as_str(), "cargo test");
+        handler::handle_key_event(&mut repl, &key(KeyCode::Down, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert_eq!(repl.state.multiline_buffer, "false &&\n");
+        assert_eq!((repl.input.as_str(), repl.input.cursor()), ("car", 1));
+        assert_eq!(repl.terminal_ui.prompt_mark_cache, "..> ");
+        assert!(repl.input.undo());
+        assert_eq!(repl.input.as_str(), "ca");
     }
 
     #[tokio::test]

@@ -19,12 +19,12 @@ use std::sync::Arc;
 /// Handle opening the command palette.
 pub(crate) async fn handle_open_command_palette(repl: &mut Repl<'_>) -> Result<ReplControlFlow> {
     let raw_mode_pause = crate::repl::terminal_state::RawModePause::new();
-    let outcome = CommandPalette::run(repl.shell, repl.input.as_str()).await;
+    let draft = repl.state.logical_input(repl.input.as_str());
+    let outcome = CommandPalette::run(repl.shell, &draft).await;
     drop(raw_mode_pause);
     match outcome? {
         Some(PaletteOutcome::ReplaceInput(replacement)) => {
-            repl.input.reset(replacement);
-            repl.input.completion = None;
+            repl.replace_logical_input(replacement);
             repl.input.color_ranges = None;
             repl.discard_edited_history_draft();
         }
@@ -66,7 +66,7 @@ pub(crate) fn handle_open_block_browser(repl: &mut Repl<'_>) -> Result<ReplContr
         use crate::repl::state::InteractiveAction;
 
         Ok(match run(BlockBrowser::new(blocks))? {
-            BrowserOutcome::Insert(text) => Some(InteractiveAction::ReplaceAll { text }),
+            BrowserOutcome::Insert(text) => Some(InteractiveAction::ReplaceLogicalInput { text }),
             BrowserOutcome::Run(text) => Some(InteractiveAction::ReplaceAllAndExecute { text }),
             BrowserOutcome::Quit => None,
         })

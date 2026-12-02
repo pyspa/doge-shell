@@ -2,9 +2,48 @@
 use super::*;
 
 pub(super) struct HistoryDraft {
-    pub(super) text: String,
-    pub(super) cursor: usize,
+    saved: SavedDraft,
     pub(super) recalled_revision: u64,
+}
+
+enum SavedDraft {
+    Line { text: String, cursor: usize },
+    Continuation { prefix: String, tail: Box<Input> },
+}
+
+impl HistoryDraft {
+    pub(super) fn save(input: &mut Input, prefix: &mut String) -> Self {
+        let saved = if prefix.is_empty() {
+            SavedDraft::Line {
+                text: input.as_str().to_owned(),
+                cursor: input.cursor(),
+            }
+        } else {
+            let tail = Box::new(input.clone());
+            input.prepend_continuation(prefix);
+            SavedDraft::Continuation {
+                prefix: std::mem::take(prefix),
+                tail,
+            }
+        };
+        Self {
+            saved,
+            recalled_revision: input.edit_revision(),
+        }
+    }
+
+    pub(super) fn restore(self, input: &mut Input, continuation: &mut String) {
+        match self.saved {
+            SavedDraft::Line { text, cursor } => {
+                input.reset(text);
+                input.move_to(cursor);
+            }
+            SavedDraft::Continuation { prefix, tail } => {
+                *continuation = prefix;
+                input.restore_history_draft(*tail);
+            }
+        }
+    }
 }
 
 impl<'a> Repl<'a> {
@@ -111,7 +150,7 @@ impl<'a> Repl<'a> {
 
         Ok(ReplControlFlow::RunInteractive(Box::new(move || {
             Ok(crate::history::picker::run(picker)?
-                .map(|text| crate::repl::state::InteractiveAction::ReplaceAll { text }))
+                .map(|text| crate::repl::state::InteractiveAction::ReplaceLogicalInput { text }))
         })))
     }
 
@@ -145,8 +184,9 @@ impl<'a> Repl<'a> {
             use completion_lib::framework::SkimCompletionFramework;
 
             Ok(
-                SkimCompletionFramework::pick_with_skim(items, Some(query), false)
-                    .map(|text| crate::repl::state::InteractiveAction::ReplaceAll { text }),
+                SkimCompletionFramework::pick_with_skim(items, Some(query), false).map(|text| {
+                    crate::repl::state::InteractiveAction::ReplaceLogicalInput { text }
+                }),
             )
         })))
     }

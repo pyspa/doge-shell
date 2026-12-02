@@ -64,6 +64,9 @@ dsh/src/agent_lifecycle/herdr.rs	process-env	std::env::var(...)	2
 dsh/src/agent_lifecycle/herdr.rs	process-env	std::env::var_os(...)	1
 # Completion display limit: terminal UI preference flag, not shell state.
 dsh/src/completion/display.rs	process-env	std::env::var(...)	1
+# Skim owns its preview subprocess and uses the process PATH for sh.
+# This guard mirrors that lookup to avoid a panic when sh is missing.
+dsh/src/completion/framework.rs	process-env	std::env::var_os(...)	1
 # Completion timing flag: diagnostics sampling switch, not shell state.
 dsh/src/completion/integrated/timing.rs	process-env	std::env::var(...)	1
 # Completion framework selector flag: UI preference, not shell state.

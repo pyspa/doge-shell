@@ -456,6 +456,8 @@ async fn automatic_completion_respects_input_regions_and_history_context() {
             ("state-probe argument".into(), 2),
             ("echo ok 2>&1".into(), 4),
             ("echo \"sample file one\" next".into(), 3),
+            ("echo ${MISSING:-backup} tail".into(), 5),
+            ("echo ${MISSING:-$(echo backup)} nested".into(), 6),
         ])
         .unwrap();
     shell.cmd_history = Some(std::sync::Arc::new(parking_lot::Mutex::new(history)));
@@ -503,6 +505,24 @@ async fn automatic_completion_respects_input_regions_and_history_context() {
             "echo ok # sample",
         ),
         ("", "echo ok 2>&", KeyModifiers::NONE, "echo ok 2>&"),
+        (
+            "",
+            "echo ${MISSING:-backup",
+            KeyModifiers::NONE,
+            "echo ${MISSING:-backup",
+        ),
+        (
+            "",
+            "echo ${MISSING:-backup}",
+            KeyModifiers::NONE,
+            "echo ${MISSING:-backup} tail",
+        ),
+        (
+            "",
+            "echo ${MISSING:-$(echo backup)}",
+            KeyModifiers::NONE,
+            "echo ${MISSING:-$(echo backup)} nested",
+        ),
         ("", "echo mcp-cle", KeyModifiers::NONE, "echo mcp-cle"),
         ("", "(mcp-cle", KeyModifiers::NONE, "(mcp-clear"),
         (
@@ -801,5 +821,249 @@ async fn scoped_path_uses_explicit_directories_for_shadowing_builtins_and_aliase
         repl.input.reset(format!("PATH=emptybin {prefix}"));
         handle_trigger_completion(&mut repl).await.unwrap();
         assert_eq!(repl.input.as_str(), format!("PATH=emptybin {directory}/"));
+    }
+}
+
+#[tokio::test]
+async fn path_component_tab_preserves_the_remaining_path() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["midpath-only", "parent/界 é-dir"] {
+        std::fs::create_dir_all(dir.path().join(name)).unwrap();
+    }
+    std::fs::write(dir.path().join("solefile-only"), "fixture").unwrap();
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    for (marked, expected) in [
+        (
+            "cat midpa§XX/keep.txt tail",
+            "cat midpath-only§/keep.txt tail",
+        ),
+        (
+            "echo ok > solefi§/new-output",
+            "echo ok > solefi§/new-output",
+        ),
+        (
+            "cat \"midpa§/keep.txt\" tail",
+            "cat \"midpath-only§/keep.txt\" tail",
+        ),
+        ("cat parent/\"界 é§/file\"", "cat parent/\"界 é-dir§/file\""),
+        (
+            "rg --ignore-file=midpa§/file",
+            "rg --ignore-file=midpath-only§/file",
+        ),
+        ("python midpa§/a.py", "python midpath-only§/a.py"),
+        ("strace ./midpa§/tool", "strace ./midpath-only§/tool"),
+        ("sudo midpa§/tool", "sudo midpath-only§/tool"),
+        (
+            "tar -cf archive.tar midpa§/keep.txt",
+            "tar -cf archive.tar midpath-only§/keep.txt",
+        ),
+        (
+            "tar -cf archive.tar solefi§/keep.txt",
+            "tar -cf archive.tar solefi§/keep.txt",
+        ),
+        (
+            "git checkout midpa§/keep.txt",
+            "git checkout midpath-only§/keep.txt",
+        ),
+        (
+            "git restore midpa§/keep.txt",
+            "git restore midpath-only§/keep.txt",
+        ),
+        ("cat \"midpa\"§/keep.txt", "cat \"midpath-only\"§/keep.txt"),
+        ("cat \"midpa§\"/keep.txt", "cat \"midpath-only\"§/keep.txt"),
+        ("cat midpath-only§/missing", "cat midpath-only§/missing"),
+    ] {
+        let before = marked.replace('§', "");
+        let cursor = marked.split_once('§').unwrap().0.chars().count();
+        repl.input.reset(before.clone());
+        repl.input.move_to(cursor);
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), expected.replace('§', ""), "{marked}");
+        assert_eq!(
+            repl.input.cursor(),
+            expected.split_once('§').unwrap().0.chars().count()
+        );
+        if before != repl.input.as_str() {
+            assert!(repl.input.undo());
+            assert_eq!(repl.input.as_str(), before);
+            assert_eq!(repl.input.cursor(), cursor);
+        }
+    }
+}
+
+#[tokio::test]
+async fn parameter_name_trigger_edits_only_the_name_and_never_falls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("${DSH_PREFIX_literal}"), "").unwrap();
+    std::fs::write(dir.path().join("${DSH_MISS_literal}"), "").unwrap();
+    let mut shell = fixture_shell();
+    shell
+        .environment
+        .write()
+        .set_shell_var("DSH_PREFIX_VALUE".into(), "value".into());
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    for op in [":-", ":=", ":?", ":+", "-", "=", "?", "+"] {
+        let left = "echo \"界:${DSH_PREFIX";
+        let original = format!("{left}OLD{op}backup}}\" tail");
+        repl.input.reset(original.clone());
+        repl.input.move_to(left.chars().count());
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(
+            repl.input.as_str(),
+            format!("{left}_VALUE{op}backup}}\" tail")
+        );
+        assert_eq!(repl.input.cursor(), format!("{left}_VALUE").chars().count());
+    }
+    for (marked, expected) in [
+        (
+            "echo ${DSH_PREFIX§:-$(date)}",
+            "echo ${DSH_PREFIX_VALUE:-$(date)}",
+        ),
+        ("echo ${DSH_MISS§:-backup}", "echo ${DSH_MISS:-backup}"),
+        ("echo ${DSH_PREFIX:§-backup}", "echo ${DSH_PREFIX:-backup}"),
+        ("echo ${DSH_PREFIX:-§backup}", "echo ${DSH_PREFIX:-backup}"),
+        (
+            "echo '${DSH_PREFIX§:-backup}'",
+            "echo '${DSH_PREFIX_literal}'",
+        ),
+    ] {
+        repl.input.reset(marked.replace('§', ""));
+        repl.input
+            .move_to(marked.split_once('§').unwrap().0.chars().count());
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), expected, "{marked}");
+    }
+}
+
+#[tokio::test]
+async fn parameter_name_trigger_uses_editable_line_without_running_hooks() {
+    let mut shell = fixture_shell();
+    shell
+        .environment
+        .write()
+        .set_shell_var("DSH_PROBE_VALUE".into(), "value".into());
+    let mut repl = Repl::new(&mut shell);
+    let calls = Rc::new(RefCell::new(0));
+    let observed = Rc::clone(&calls);
+    let hook = Value::NativeClosure(Rc::new(RefCell::new(move |_, _| {
+        *observed.borrow_mut() += 1;
+        Ok(Value::NIL)
+    })));
+    repl.shell.lisp_engine.borrow().env.borrow_mut().define(
+        "*completion-hooks*".into(),
+        Value::List([hook].into_iter().collect()),
+    );
+    for (prefix, marked, expected) in [
+        (
+            "echo $\\\n",
+            "{DSH_PROBE§:-fallback}",
+            "{DSH_PROBE_VALUE:-fallback}",
+        ),
+        (
+            "echo ${\\\n",
+            "DSH_PROBE§:-fallback}",
+            "DSH_PROBE_VALUE:-fallback}",
+        ),
+        ("echo ${DSH_\\\n", "PROBE§:-fallback}", "PROBE:-fallback}"),
+        (
+            "",
+            "echo ${DSH_PROBE§:\\\n-fallback}",
+            "echo ${DSH_PROBE_VALUE:\\\n-fallback}",
+        ),
+        (
+            "",
+            "echo ${DSH_PROBE:\\\n§-fallback}",
+            "echo ${DSH_PROBE:\\\n-fallback}",
+        ),
+    ] {
+        repl.state.multiline_buffer = prefix.into();
+        repl.input.reset(marked.replace('§', ""));
+        repl.input
+            .move_to(marked.split_once('§').unwrap().0.chars().count());
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), expected, "{prefix:?} {marked:?}");
+        assert_eq!(*calls.borrow(), 0);
+    }
+}
+
+#[tokio::test]
+async fn command_alias_bypass_preserves_the_execution_target_on_session_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("zztool");
+    std::fs::write(&executable, "").unwrap();
+    std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut shell = fixture_shell();
+    {
+        let mut env = shell.environment.write();
+        env.variable_state.paths = vec![dir.path().display().to_string()];
+        env.variable_state
+            .alias
+            .insert("zztool".into(), "echo ALIAS".into());
+    }
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    for (token, expected) in [
+        (r"\zzto", "zztool"),
+        ("\"zz\"to", "zztool"),
+        ("'zzto'", "zztool"),
+        ("zzto", "echo ALIAS"),
+    ] {
+        repl.input.reset(token.into());
+        handle_trigger_completion(&mut repl).await.unwrap();
+        let resolved =
+            crate::parser::rewrite_aliases(repl.input.as_str(), repl.shell.environment.clone())
+                .unwrap();
+        assert_eq!(
+            crate::completion::shell_path::decode_literal_word(&resolved),
+            expected,
+            "{token}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn assignment_command_candidate_filters_builtins_before_tab_and_ghost_selection() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    for key in [KeyCode::Tab, KeyCode::Right] {
+        for (input, expected) in [
+            ("push", "pushd"),
+            ("FLAG=1 push", "FLAG=1 push"),
+            ("echo ok | FLAG=1 push", "echo ok | FLAG=1 push"),
+            ("push", "pushd"),
+        ] {
+            repl.input.reset(input.into());
+            repl.print_input(&mut Vec::new(), false, true);
+            repl.handle_key_event(&KeyEvent::new(key, KeyModifiers::NONE))
+                .await
+                .unwrap();
+            assert_eq!(repl.input.as_str(), expected, "{input} {key:?}");
+        }
+    }
+    for name in ["pushd", "pushd-extra"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    {
+        let mut env = repl.shell.environment.write();
+        env.variable_state.paths = vec![dir.path().display().to_string()];
+        env.set_executable_names(vec!["pushd".into(), "pushd-extra".into()]);
+    }
+    for key in [KeyCode::Tab, KeyCode::Right] {
+        repl.input.reset("FLAG=1 push".into());
+        repl.print_input(&mut Vec::new(), false, true);
+        repl.handle_key_event(&KeyEvent::new(key, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert_eq!(repl.input.as_str(), "FLAG=1 pushd-extra", "{key:?}");
     }
 }

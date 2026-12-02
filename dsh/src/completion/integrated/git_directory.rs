@@ -32,20 +32,31 @@ impl IntegratedCompletionEngine {
         ))
     }
 
-    pub(crate) fn command_search_path_for_input(
+    pub(crate) fn command_search_context(
         &self,
         input: &str,
         cursor: usize,
         cwd: &Path,
-    ) -> crate::completion::scoped_path::CompletionSearchPath {
+    ) -> (crate::completion::scoped_path::CompletionSearchPath, bool) {
+        use crate::completion::parser::assignment_words;
         use crate::completion::scoped_path::{CompletionSearchPath, command_search_path};
-        let parsed = self.convert_to_parsed_command_line(input, cursor);
-        parsed
-            .source
-            .as_ref()
-            .map_or(CompletionSearchPath::Session, |source| {
-                command_search_path(source, &self.environment.read(), cwd)
-            })
+        // Follow the original argv0 position. Alias-fixed arguments and
+        // wrapped commands do not own the outer command's assignments.
+        let source = parser::CommandLineParser::new()
+            .parse(
+                input,
+                crate::completion::command_segment::char_to_byte(input, cursor),
+            )
+            .source;
+        let Some(source) =
+            source.filter(|source| !source.suppressed && source.cursor_word == source.command_word)
+        else {
+            return (CompletionSearchPath::Session, false);
+        };
+        (
+            command_search_path(&source, &self.environment.read(), cwd),
+            assignment_words(&source).next().is_some(),
+        )
     }
 
     pub(crate) fn generic_completion_at(&self, input: &str, cursor: usize) -> GenericCompletion {

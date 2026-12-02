@@ -88,7 +88,7 @@ fn static_command_name(raw: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn rejects_env_prefix(shell: &crate::shell::Shell, name: &str) -> bool {
+pub(crate) fn rejects_env_prefix(shell: &crate::shell::Shell, name: &str) -> bool {
     use crate::lisp::{Symbol, Value};
     dsh_builtin::is_builtin(name)
         || matches!(

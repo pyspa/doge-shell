@@ -8,6 +8,7 @@ use std::ops::Range;
 enum ReferenceKind {
     Variable,
     BracedVariable,
+    ParameterName,
     Home,
 }
 
@@ -17,7 +18,57 @@ pub(super) struct Reference<'a> {
     span: Range<usize>,
 }
 
-fn reference_at(word: &str, cursor: usize) -> Option<Reference<'_>> {
+pub(super) enum ReferenceSite<'a> {
+    Ordinary,
+    Protected { inside: bool },
+    Name(Reference<'a>, CompletionReplacementRange),
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum ParameterWord {
+    None,
+    Inside,
+    Outside,
+}
+
+pub(crate) fn parameter_word_at_cursor(input: &str, cursor: usize) -> ParameterWord {
+    use crate::completion::command_segment::char_to_byte;
+    if !input.contains('$') || !input.contains('{') {
+        return ParameterWord::None;
+    }
+    let parsed = CommandLineParser::new().parse(input, char_to_byte(input, cursor));
+    if parsed
+        .source
+        .as_ref()
+        .is_none_or(|source| source.suppressed)
+    {
+        return ParameterWord::None;
+    }
+    match Reference::at_cursor(&parsed, cursor) {
+        ReferenceSite::Protected { inside: true }
+        | ReferenceSite::Name(
+            Reference {
+                kind: ReferenceKind::ParameterName,
+                ..
+            },
+            _,
+        ) => ParameterWord::Inside,
+        ReferenceSite::Protected { inside: false } => ParameterWord::Outside,
+        _ => ParameterWord::None,
+    }
+}
+
+fn reference_at(word: &str, cursor: usize) -> (Option<Reference<'_>>, Option<bool>) {
+    if let Some(home) = home_reference_at(word, cursor) {
+        return (Some(home), None);
+    }
+    if !word.contains('$') {
+        return (None, None);
+    }
+    scan_reference(word, cursor).unwrap_or_default()
+}
+
+fn home_reference_at(word: &str, cursor: usize) -> Option<Reference<'_>> {
     if let Some(home) = word.strip_prefix('~') {
         let name = home.split('/').next()?;
         let end = 1 + name.len();
@@ -29,9 +80,11 @@ fn reference_at(word: &str, cursor: usize) -> Option<Reference<'_>> {
             });
         }
     }
-    if !word[..cursor].contains('$') {
-        return None;
-    }
+    None
+}
+
+fn scan_reference(word: &str, cursor: usize) -> Option<(Option<Reference<'_>>, Option<bool>)> {
+    let mut protected = None;
     let mut parts = ShellParser::parse(Rule::completion_reference_word, word)
         .ok()?
         .next()?
@@ -41,6 +94,18 @@ fn reference_at(word: &str, cursor: usize) -> Option<Reference<'_>> {
         let kind = match part.as_rule() {
             Rule::completion_ref_plain => ReferenceKind::Variable,
             Rule::completion_ref_braced => ReferenceKind::BracedVariable,
+            Rule::completion_ref_parameter => {
+                let span = part.as_span();
+                let closed = part
+                    .clone()
+                    .into_inner()
+                    .next_back()
+                    .is_some_and(|child| child.as_rule() == Rule::completion_parameter_close);
+                let inside = cursor >= span.start()
+                    && (cursor < span.end() || cursor == span.end() && !closed);
+                protected = Some(protected.unwrap_or(false) || inside);
+                ReferenceKind::ParameterName
+            }
             _ => continue,
         };
         let span = part.as_span();
@@ -55,7 +120,11 @@ fn reference_at(word: &str, cursor: usize) -> Option<Reference<'_>> {
                 && p.as_span().start() == name.end()
                 && p.as_span().end() == cursor
         });
-        let end = if after_quote { name.end() } else { cursor };
+        let end = if after_quote && !matches!(kind, ReferenceKind::ParameterName) {
+            name.end()
+        } else {
+            cursor
+        };
         if (name.start()..=name.end()).contains(&end) {
             let raw = &word[name.start()..end];
             let prefix = if raw.contains("\\\n") {
@@ -63,14 +132,15 @@ fn reference_at(word: &str, cursor: usize) -> Option<Reference<'_>> {
             } else {
                 Cow::Borrowed(raw)
             };
-            return Some(Reference {
-                kind,
-                prefix,
-                span: span.start()..span.end(),
-            });
+            let span = if matches!(kind, ReferenceKind::ParameterName) {
+                name.start()..name.end()
+            } else {
+                span.start()..span.end()
+            };
+            return Some((Some(Reference { kind, prefix, span }), protected));
         }
     }
-    None
+    Some((None, protected))
 }
 
 fn valid_user_char(ch: char) -> bool {
@@ -81,16 +151,29 @@ impl<'a> Reference<'a> {
     pub(super) fn at_cursor(
         parsed: &'a ParsedCommandLine,
         editor_cursor: usize,
-    ) -> Option<(Self, CompletionReplacementRange)> {
+    ) -> ReferenceSite<'a> {
+        Self::locate(parsed, editor_cursor).unwrap_or(ReferenceSite::Ordinary)
+    }
+
+    fn locate(parsed: &'a ParsedCommandLine, editor_cursor: usize) -> Option<ReferenceSite<'a>> {
         let source = parsed.source.as_ref()?;
         let word = source.words.get(source.cursor_word)?;
         let cursor = source.cursor.checked_sub(word.byte_start)?;
         let before_cursor = word.raw.get(..cursor)?;
-        let reference = reference_at(&word.raw, cursor)?;
+        let (reference, protected) = reference_at(&word.raw, cursor);
+        let Some(reference) = reference else {
+            return Some(match protected {
+                Some(inside) => ReferenceSite::Protected { inside },
+                None => ReferenceSite::Ordinary,
+            });
+        };
         let word_start = editor_cursor.checked_sub(before_cursor.chars().count())?;
         let start = word_start + word.raw[..reference.span.start].chars().count();
         let end = start + word.raw[reference.span.clone()].chars().count();
-        Some((reference, CompletionReplacementRange { start, end }))
+        Some(ReferenceSite::Name(
+            reference,
+            CompletionReplacementRange { start, end },
+        ))
     }
 
     pub(super) fn candidates(
@@ -104,6 +187,7 @@ impl<'a> Reference<'a> {
             ReferenceKind::BracedVariable => {
                 engine.variable_candidates(&self.prefix, |name| format!("${{{name}}}"))
             }
+            ReferenceKind::ParameterName => engine.variable_candidates(&self.prefix, str::to_owned),
             ReferenceKind::Home => {
                 let users = tilde_user_candidates(&self.prefix);
                 // An unknown ~user can still be a literal file in the cwd.
@@ -120,6 +204,9 @@ impl<'a> Reference<'a> {
         engine: &IntegratedCompletionEngine,
         typed: &str,
     ) -> Option<String> {
+        if matches!(self.kind, ReferenceKind::ParameterName) {
+            return None;
+        }
         if matches!(self.kind, ReferenceKind::Home) {
             return tilde_user_candidates(&self.prefix)
                 .into_iter()
@@ -183,8 +270,8 @@ mod tests {
     #[test]
     fn special_token_dispatch_ignores_normal_tokens() {
         for word in ["git", "--flag", "$HOME/foo"] {
-            assert!(reference_at(word, word.len()).is_none(), "{word}");
+            assert!(reference_at(word, word.len()).0.is_none(), "{word}");
         }
-        assert!(reference_at("$", 1).is_some());
+        assert!(reference_at("$", 1).0.is_some());
     }
 }

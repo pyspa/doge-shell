@@ -58,10 +58,11 @@ impl IntegratedCompletionEngine {
         candidates
     }
 
-    pub(super) fn collect_dynamic_candidates(
+    pub(super) fn collect_dynamic_candidates_with_files(
         &self,
         request: &CompletionRequest,
         parsed_command_line: &parser::ParsedCommandLine,
+        include_files: bool,
     ) -> CandidateBatch {
         let target = self.dynamic_provider_target(parsed_command_line);
         let mut candidates =
@@ -72,7 +73,7 @@ impl IntegratedCompletionEngine {
         // treated as exclusive (so later file stages never run), which would
         // otherwise make `git checkout <file>` impossible to complete. Merge in
         // file/directory candidates so both branches and paths are offered.
-        if git_subcommand_accepts_paths(&target) {
+        if include_files && git_subcommand_accepts_paths(&target) {
             candidates
                 .extend(self.file_candidates_for_token(&target.current_token, request.current_dir));
         }

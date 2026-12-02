@@ -2150,6 +2150,97 @@ async fn external_completer_runs_as_fallback() {
 }
 
 #[tokio::test]
+async fn path_component_labels_keep_explicit_parent_for_skim_matching() {
+    let dir = tempdir().unwrap();
+    for name in ["midpath-a", "midpath-b"] {
+        fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    let env = Environment::new_synthetic();
+    env.write()
+        .set_shell_var("DOGESH_COMPLETION_FISH_FALLBACK".into(), "off".into());
+    let engine = IntegratedCompletionEngine::new(env);
+    let result = engine
+        .complete(
+            "cat ./midpa/keep",
+            "cat ./midpa".len(),
+            dir.path(),
+            50,
+            None,
+        )
+        .await;
+    let query = result.path_component.unwrap().query();
+    assert_eq!(query, "./midpa");
+    let labels: Vec<_> = result.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(labels, ["./midpath-a", "./midpath-b"]);
+}
+
+#[tokio::test]
+async fn external_value_and_directory_component_can_share_one_tab_request() {
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join("zzint-directory")).unwrap();
+    fs::write(dir.path().join("zzint-file"), "").unwrap();
+    let environment = Environment::new();
+    {
+        let mut env = environment.write();
+        env.set_shell_var("DOGESH_COMPLETION_FISH_FALLBACK".into(), "off".into());
+        env.set_shell_var(
+            "DOGESH_EXTERNAL_COMPLETER".into(),
+            r"printf 'zzint-alpha/topic\n'".into(),
+        );
+    }
+    let mut engine = IntegratedCompletionEngine::new(environment);
+    engine.initialize_command_completion().unwrap();
+
+    let input = "unknown-command zzint/old";
+    let cursor = "unknown-command zzint".len();
+    let mut refresh = engine.runtime().subscribe_refresh();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = engine.complete(input, cursor, dir.path(), 50, None).await;
+            if result
+                .candidates
+                .iter()
+                .any(|c| c.text == "zzint-alpha/topic")
+            {
+                break result;
+            }
+            refresh.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let range = result.replacement_range.unwrap();
+    let component = result.path_component.unwrap();
+    let (candidates, edits) =
+        component.prepare(engine.to_candidates(result.candidates), input, range);
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+    for (display, expected, caret) in [
+        (
+            "zzint-directory",
+            "unknown-command zzint-directory/old",
+            "unknown-command zzint-directory".len(),
+        ),
+        (
+            "zzint-alpha/topic",
+            "unknown-command zzint-alpha/topic",
+            "unknown-command zzint-alpha/topic".len(),
+        ),
+    ] {
+        let candidate = candidates
+            .iter()
+            .find(|c| c.get_display_name().trim_end_matches('/') == display)
+            .unwrap();
+        let (edit, text) = edits.resolve(candidate.output().into_owned(), 0, range);
+        assert_eq!(
+            replace_char_range(input, edit.start, edit.end, &text),
+            expected
+        );
+        assert_eq!(edit.start + text.chars().count(), caret);
+    }
+}
+
+#[tokio::test]
 async fn fish_fallback_merges_below_json_candidates() {
     let dir = tempdir().unwrap();
     let bin_dir = dir.path().join("bin");

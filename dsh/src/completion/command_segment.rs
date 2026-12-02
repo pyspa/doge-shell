@@ -169,15 +169,19 @@ fn scope_in_parts(pair: pest::iterators::Pair<'_, Rule>, cursor: usize) -> Compl
                 opaque = true;
             }
             Rule::scan_process | Rule::scan_arithmetic | Rule::scan_group => opaque = true,
-            Rule::scan_parameter
+            Rule::scan_parameter => {
+                let span = part.as_span();
                 if part.into_inner().flatten().any(|child| {
                     matches!(
                         child.as_rule(),
                         Rule::scan_substitution | Rule::scan_process
                     )
-                }) =>
-            {
-                opaque = true
+                }) && !cursor
+                    .checked_sub(span.start())
+                    .is_some_and(|offset| parameter_allows_outer_scope(span.as_str(), offset))
+                {
+                    opaque = true;
+                }
             }
             _ => {}
         }
@@ -187,6 +191,22 @@ fn scope_in_parts(pair: pest::iterators::Pair<'_, Rule>, cursor: usize) -> Compl
     } else {
         CompletionScope::Outer
     }
+}
+
+fn parameter_allows_outer_scope(input: &str, offset: usize) -> bool {
+    ShellParser::parse(Rule::completion_ref_parameter, input)
+        .ok()
+        .and_then(|mut pairs| pairs.next())
+        .is_some_and(|pair| {
+            pair.into_inner().any(|part| {
+                let span = part.as_span();
+                match part.as_rule() {
+                    Rule::completion_ref_name => (span.start()..=span.end()).contains(&offset),
+                    Rule::completion_parameter_close => offset >= span.end(),
+                    _ => false,
+                }
+            })
+        })
 }
 
 pub(crate) fn command_segment_at_cursor(input: &str, cursor: usize) -> CommandSegment {

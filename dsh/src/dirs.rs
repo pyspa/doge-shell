@@ -3,14 +3,23 @@ use std::os::unix::fs::PermissionsExt;
 use std::path;
 
 pub fn search_file(dir: &str, name: &str) -> Option<String> {
-    search_file_matching(path::Path::new(dir), name, false)
+    search_file_matching(path::Path::new(dir), name, false, |_| true)
 }
 
-pub(crate) fn search_file_extension(dir: &path::Path, name: &str) -> Option<String> {
-    search_file_matching(dir, name, true)
+pub(crate) fn search_file_extension(
+    dir: &path::Path,
+    name: &str,
+    eligible: impl Fn(&str) -> bool,
+) -> Option<String> {
+    search_file_matching(dir, name, true, eligible)
 }
 
-fn search_file_matching(dir: &path::Path, name: &str, extension_only: bool) -> Option<String> {
+fn search_file_matching(
+    dir: &path::Path,
+    name: &str,
+    extension_only: bool,
+    eligible: impl Fn(&str) -> bool,
+) -> Option<String> {
     match read_dir(dir) {
         Ok(entries) => {
             let mut best_match: Option<String> = None;
@@ -23,6 +32,7 @@ fn search_file_matching(dir: &path::Path, name: &str, extension_only: bool) -> O
                 let buf = entry.file_name();
                 if let Some(file_name) = buf.to_str()
                     && file_name.starts_with(name)
+                    && eligible(file_name)
                     && if extension_only {
                         file_name != name
                             && !file_name.chars().any(char::is_control)

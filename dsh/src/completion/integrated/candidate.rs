@@ -95,6 +95,13 @@ pub enum CandidateType {
 }
 
 impl CandidateType {
+    pub(super) fn is_path(&self) -> bool {
+        matches!(
+            self,
+            Self::File | Self::Directory | Self::HomeFile | Self::HomeDirectory
+        )
+    }
+
     /// Get sort order
     pub fn sort_order(&self) -> u8 {
         match self {

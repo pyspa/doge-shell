@@ -177,7 +177,10 @@ async fn complete_shell_input(
 
     use completion::command_segment::{CompletionScope, char_to_byte, completion_scope};
     let scope = completion_scope(source, char_to_byte(source, cursor));
-    if scope == CompletionScope::Outer {
+    if scope == CompletionScope::Outer
+        && completion::integrated::parameter_word_at_cursor(source, cursor)
+            == completion::integrated::ParameterWord::None
+    {
         let _ = repl.shell.exec_completion_hooks(source, cursor);
     }
 
@@ -198,6 +201,7 @@ async fn complete_shell_input(
         candidates: engine_candidates,
         framework: completion_framework,
         replacement_range,
+        path_component,
     } = match super::completion_wait::collect(repl, source, cursor, &current_dir).await {
         Ok(result) => result,
         Err(flow) => return Ok(flow),
@@ -234,10 +238,15 @@ async fn complete_shell_input(
             start: source_range.start - offset,
             end: source_range.end - offset,
         };
-        let selection_query = completion::shell_path::query_for_range(
-            format_source,
-            format_range.start,
-            (cursor - offset).min(format_range.end),
+        let selection_query = path_component.as_ref().map_or_else(
+            || {
+                completion::shell_path::query_for_range(
+                    format_source,
+                    format_range.start,
+                    (cursor - offset).min(format_range.end),
+                )
+            },
+            |component| component.query(),
         );
 
         // If integrated engine returned candidates, show them with skim selector
@@ -245,11 +254,25 @@ async fn complete_shell_input(
             .completion_ui
             .integrated_completion
             .to_candidates(engine_candidates);
-        let completion_candidates = completion::shell_path::format_candidates_for_range(
-            completion_candidates,
-            format_source,
-            format_range,
-        );
+        let (completion_candidates, component_edits) =
+            if let Some(component) = path_component.as_ref() {
+                let (candidates, edits) =
+                    component.prepare(completion_candidates, format_source, format_range);
+                (candidates, Some(edits))
+            } else {
+                (
+                    completion::shell_path::format_candidates_for_range(
+                        completion_candidates,
+                        format_source,
+                        format_range,
+                    ),
+                    None,
+                )
+            };
+        let resolve = move |text: String| match &component_edits {
+            Some(edits) => edits.resolve(text, prefix_chars, replacement_range),
+            None => (replacement_range, text),
+        };
 
         let res = completion::select_completion_items_with_framework(
             completion_candidates,
@@ -271,12 +294,13 @@ async fn complete_shell_input(
             }
             completion::CompletionSelection::Selected(val) => {
                 debug!("Completion selected: '{}'", val);
+                let (range, val) = resolve(val);
                 crate::repl::state::apply_completion_range(
                     &mut repl.input,
                     input_text,
                     expected_cursor,
-                    replacement_range.start,
-                    replacement_range.end,
+                    range.start,
+                    range.end,
                     &val,
                 );
                 repl.completion_ui.start_completion = true;
@@ -291,13 +315,17 @@ async fn complete_shell_input(
                     use crate::completion::framework::SkimCompletionFramework;
                     let result = SkimCompletionFramework::run_with_skim(candidates, Some(query));
                     Ok(result.map(|text| {
-                        completion_action(text, replacement_range, expected_input, expected_cursor)
+                        let (range, text) = resolve(text);
+                        completion_action(text, range, expected_input, expected_cursor)
                     }))
                 })));
             }
             completion::CompletionSelection::Input(text) => {
                 apply_inline_input(&mut repl.input, input_text, expected_cursor, &text);
                 repl.completion_ui.start_completion = true;
+                return Ok(ReplControlFlow::Continue);
+            }
+            completion::CompletionSelection::None if path_component.is_some() => {
                 return Ok(ReplControlFlow::Continue);
             }
             completion::CompletionSelection::None => {

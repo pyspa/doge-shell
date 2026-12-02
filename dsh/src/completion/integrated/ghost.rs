@@ -31,9 +31,11 @@ impl IntegratedCompletionEngine {
         {
             return None;
         }
-        if let Some((reference, range)) =
-            reference::Reference::at_cursor(&parsed_command_line, cursor_pos)
-        {
+        let reference_site = reference::Reference::at_cursor(&parsed_command_line, cursor_pos);
+        if matches!(reference_site, reference::ReferenceSite::Protected { .. }) {
+            return None;
+        }
+        if let reference::ReferenceSite::Name(reference, range) = reference_site {
             if range.end != cursor_pos {
                 return None;
             }

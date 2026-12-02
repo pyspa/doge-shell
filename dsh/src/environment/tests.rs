@@ -1813,7 +1813,7 @@ fn ghost_prefix_uses_request_cwd_for_relative_and_empty_path_entries() {
         assert_eq!(
             environment
                 .read()
-                .search_prefix_extension("prefix", root.path())
+                .search_prefix_extension("prefix", root.path(), |_| true)
                 .as_deref(),
             Some(expected)
         );

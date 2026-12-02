@@ -98,11 +98,17 @@ fn outer_editable_range(
         start: offset + word.char_start,
         end: offset + word.char_end,
     };
+    let reference_site =
+        reference::Reference::at_cursor(&parsed, input[..cursor_byte].chars().count());
+    if matches!(reference_site, reference::ReferenceSite::Protected { .. }) {
+        return None;
+    }
     if token_range.start >= editable_start {
         return Some(token_range);
     }
-    let (_, reference_range) =
-        reference::Reference::at_cursor(&parsed, input[..cursor_byte].chars().count())?;
+    let reference::ReferenceSite::Name(_, reference_range) = reference_site else {
+        return None;
+    };
     (reference_range.start >= editable_start).then_some(reference_range)
 }
 

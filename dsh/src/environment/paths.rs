@@ -301,7 +301,12 @@ impl Environment {
 
     /// Find a strictly longer executable name for inline completion. Look
     /// past an exact match while preserving the execution lookup contract.
-    pub(crate) fn search_prefix_extension(&self, prefix: &str, cwd: &Path) -> Option<String> {
+    pub(crate) fn search_prefix_extension(
+        &self,
+        prefix: &str,
+        cwd: &Path,
+        eligible: impl Fn(&str) -> bool,
+    ) -> Option<String> {
         if path_lookup_is_cacheable(&self.variable_state.paths) {
             if self.invocation.interactive && !self.isolated_projection {
                 self.ensure_path_ghost_scan();
@@ -312,7 +317,7 @@ impl Environment {
                 return names[start..]
                     .iter()
                     .take_while(|name| name.starts_with(prefix))
-                    .find(|name| !name.chars().any(char::is_control))
+                    .find(|name| !name.chars().any(char::is_control) && eligible(name))
                     .cloned();
             }
         }
@@ -320,7 +325,7 @@ impl Environment {
         self.variable_state
             .paths
             .iter()
-            .find_map(|path| crate::dirs::search_file_extension(&cwd.join(path), prefix))
+            .find_map(|path| crate::dirs::search_file_extension(&cwd.join(path), prefix, &eligible))
     }
 
     /// Search for an executable name by prefix using the prewarmed cache.

@@ -30,12 +30,14 @@ pub(super) async fn completion_from_current_with_prompt(
     let raw_query = query.unwrap_or_default();
     let query = crate::completion::shell_path::decode_literal_word(raw_query);
     let bare_command = snapshot.command && !query.contains('/') && query != "~";
-    let scoped = snapshot.scoped_commands.is_some();
     let allow_aliases = aliases_enabled(raw_token);
     let mut names = if bare_command {
-        session_command_names(repl.shell, allow_aliases, scoped, |name| {
-            fuzzy_match_score(name, &query).is_some()
-        })
+        session_command_names(
+            repl.shell,
+            allow_aliases,
+            snapshot.assignment_shadowed.is_some(),
+            |name| fuzzy_match_score(name, &query).is_some(),
+        )
     } else {
         Vec::new()
     };
@@ -88,7 +90,7 @@ pub(super) async fn completion_from_current_with_prompt(
     }
     let mut items =
         crate::completion::shell_path::format_candidates_for_token(data.items, raw_token);
-    if scoped && !allow_aliases {
+    if bare_command && !allow_aliases {
         // Escapes and mixed quotes can normalize to a bare word. Preserve
         // the original bypass if that spelling would now activate an alias.
         let environment = repl.shell.environment.read();
@@ -114,7 +116,7 @@ pub(super) async fn completion_from_current_with_prompt(
     )
 }
 
-fn aliases_enabled(raw_token: Option<&str>) -> bool {
+pub(in crate::completion) fn aliases_enabled(raw_token: Option<&str>) -> bool {
     raw_token.is_none_or(|raw| crate::completion::shell_path::decode_literal_word(raw) == raw)
 }
 
@@ -157,6 +159,7 @@ pub(super) struct LegacyCompletionSnapshot {
     pub(super) path_generation: u64,
     command: bool,
     scoped_commands: Option<ScopedCommands>,
+    assignment_shadowed: Option<HashSet<String>>,
     pub(super) session_prefix: bool,
     pub(super) system: Option<(
         crate::completion::generator::SystemCommandCacheTicket,
@@ -166,7 +169,6 @@ pub(super) struct LegacyCompletionSnapshot {
 
 struct ScopedCommands {
     names: Vec<String>,
-    shadowed: HashSet<String>,
     complete: bool,
 }
 
@@ -200,29 +202,33 @@ impl LegacyCompletionSnapshot {
             Self::from_environment(&repl.shell.environment.read(), cwd.to_path_buf())
                 .for_command(true);
         let query = crate::completion::shell_path::decode_literal_word(raw_query);
-        let allow_aliases = aliases_enabled(raw_token);
+        snapshot.set_assignment_context(repl, raw_query, raw_token);
         snapshot.scoped_commands = Some(ScopedCommands {
             names: names
                 .iter()
                 .filter(|name| fuzzy_match_score(name, &query).is_some())
-                .filter(|name| {
-                    super::super::session_commands::scoped_external_name(
-                        repl.shell,
-                        name,
-                        allow_aliases,
-                    )
-                })
                 .cloned()
                 .collect(),
-            shadowed: session_command_names(repl.shell, allow_aliases, false, |name| {
+            complete,
+        });
+        snapshot
+    }
+
+    pub(super) fn set_assignment_context(
+        &mut self,
+        repl: &Repl<'_>,
+        raw_query: &str,
+        raw_token: Option<&str>,
+    ) {
+        let query = crate::completion::shell_path::decode_literal_word(raw_query);
+        self.assignment_shadowed = Some(
+            session_command_names(repl.shell, aliases_enabled(raw_token), false, |name| {
                 fuzzy_match_score(name, &query).is_some()
             })
             .into_iter()
             .map(|item| item.get_display_name().to_owned())
             .collect(),
-            complete,
-        });
-        snapshot
+        );
     }
 
     pub(super) fn from_environment(
@@ -235,6 +241,7 @@ impl LegacyCompletionSnapshot {
             path_generation: environment.completion_state.path_generation,
             command: false,
             scoped_commands: None,
+            assignment_shadowed: None,
             session_prefix: false,
             system: None,
         }
@@ -280,7 +287,7 @@ pub(super) async fn cached_current_context_candidates(
 ) -> Option<CurrentCompletionData> {
     // The local PATH name list already has a request-scoped cache. Recompute
     // the filesystem merge so there is no shared upper result keyed on it.
-    if snapshot.scoped_commands.is_some() {
+    if snapshot.scoped_commands.is_some() || snapshot.assignment_shadowed.is_some() {
         return collect_current_context_candidates(snapshot, raw_query).await;
     }
     let scope = snapshot.cache_scope();
@@ -359,7 +366,11 @@ pub(super) async fn collect_current_context_candidates(
         snapshot
             .scoped_commands
             .as_ref()
-            .is_some_and(|scoped| !scoped.complete || scoped.shadowed.contains(name))
+            .is_some_and(|scoped| !scoped.complete)
+            || snapshot
+                .assignment_shadowed
+                .as_ref()
+                .is_some_and(|shadowed| shadowed.contains(name))
     };
     let descend = exact_directory && !command_prefix && !directory_needs_slash(&query);
 
@@ -417,6 +428,14 @@ fn selection_query(snapshot: &LegacyCompletionSnapshot, raw_query: &str) -> Opti
 }
 
 async fn collect_path_commands(snapshot: &LegacyCompletionSnapshot, query: &str) -> Vec<Candidate> {
+    let mut commands = collect_path_names(snapshot, query).await;
+    if let Some(shadowed) = &snapshot.assignment_shadowed {
+        commands.retain(|candidate| !shadowed.contains(candidate.get_display_name()));
+    }
+    commands
+}
+
+async fn collect_path_names(snapshot: &LegacyCompletionSnapshot, query: &str) -> Vec<Candidate> {
     if let Some(scoped) = &snapshot.scoped_commands {
         return scoped
             .names

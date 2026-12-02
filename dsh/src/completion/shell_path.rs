@@ -205,11 +205,9 @@ pub(crate) fn decode_literal_word(raw: &str) -> String {
             if quote != Some('\'') && chars.next_if_eq(&'\n').is_some() {
                 continue;
             }
-            let escaped = chars.peek().is_some_and(|next| match quote {
-                Some('\'') => *next == '\'',
-                Some('"') => matches!(next, '$' | '"' | '\\' | '`'),
-                _ => true,
-            });
+            let escaped = chars
+                .peek()
+                .is_some_and(|next| is_literal_escape(quote, *next));
             if escaped {
                 result.push(chars.next().unwrap());
             } else {
@@ -224,6 +222,32 @@ pub(crate) fn decode_literal_word(raw: &str) -> String {
         }
     }
     result
+}
+
+pub(super) fn is_literal_escape(quote: Option<char>, next: char) -> bool {
+    match quote {
+        Some('\'') => next == '\'',
+        Some('"') => matches!(next, '$' | '"' | '\\' | '`'),
+        _ => true,
+    }
+}
+
+pub(super) fn encode_fragment(text: &str, quote: Option<char>) -> String {
+    match quote {
+        // Keep single-quote state while encoding final backslashes outside it.
+        Some('\'') if text.ends_with('\\') => {
+            let body = text.trim_end_matches('\\');
+            format!(
+                "{}'{}'",
+                escape_single_quoted(body),
+                escape_unquoted(&text[body.len()..])
+            )
+        }
+        Some('\'') => escape_single_quoted(text),
+        Some('"') => escape_double_quoted(text),
+        _ if text.contains('\n') => format!("\"{}\"", escape_double_quoted(text)),
+        _ => escape_unquoted(text),
+    }
 }
 
 pub(crate) fn escape_unquoted(path: &str) -> String {
@@ -343,6 +367,16 @@ pub(crate) fn query_for_range(input: &str, start: usize, end: usize) -> String {
 /// Inline values can start inside a quote opened by their option name, e.g.
 /// `"--mode=al"`. Encode in that original context without inserting another
 /// opening quote. The raw candidate remains the selector's identity.
+pub(super) fn format_candidate_for_range(
+    candidate: Candidate,
+    input: &str,
+    range: crate::completion::integrated::CompletionReplacementRange,
+) -> Candidate {
+    format_candidates_for_range(vec![candidate], input, range)
+        .pop()
+        .expect("one candidate")
+}
+
 pub(crate) fn format_candidates_for_range(
     candidates: Vec<Candidate>,
     input: &str,

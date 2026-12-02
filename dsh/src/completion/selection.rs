@@ -278,13 +278,19 @@ pub(crate) async fn input_completion_at(
             let word = super::shell_path::decode_literal_word(raw);
             !word.contains('/') && word != "~"
         });
-    let search = if bare {
-        engine.command_search_path_for_input(source, cursor, cwd)
+    let (search, env_prefix) = if bare {
+        engine.command_search_context(source, cursor, cwd)
     } else {
-        CompletionSearchPath::Session
+        (CompletionSearchPath::Session, false)
     };
     let snapshot = match search {
-        CompletionSearchPath::Session => LegacyCompletionSnapshot::capture(repl, cwd, command),
+        CompletionSearchPath::Session => {
+            let mut snapshot = LegacyCompletionSnapshot::capture(repl, cwd, command);
+            if env_prefix {
+                snapshot.set_assignment_context(repl, query.unwrap_or_default(), raw_token);
+            }
+            snapshot
+        }
         CompletionSearchPath::Override(paths) => {
             let Some((names, complete)) = engine.runtime().scoped_path_names(&paths, true) else {
                 return CompletionSelection::None;

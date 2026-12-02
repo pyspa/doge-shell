@@ -1,3 +1,7 @@
+//! REPL suggestions backed by shell command names and filesystem listings.
+//! Resolve the active input region and environment before handing display and
+//! acceptance back to the editor.
+
 use crate::completion::generators::filesystem::{
     FileSystemContext, file_name_matches_extension_filters, normalize_extension_filters,
 };
@@ -22,10 +26,22 @@ mod tests;
 pub(super) fn automatic_shell_region(input: &str) -> bool {
     use crate::ai_task_input::{TabAction, tab_action};
     use crate::completion::command_segment::{CompletionScope, completion_scope};
+    use crate::completion::integrated::{
+        ParameterWord, editable_token_range_at_cursor, parameter_word_at_cursor,
+    };
     let cursor = input.chars().count();
-    completion_scope(input, input.len()) == CompletionScope::Outer
-        && matches!(tab_action(input, cursor), TabAction::Shell)
-        && crate::completion::integrated::editable_token_range_at_cursor(input, cursor, 0).is_some()
+    if completion_scope(input, input.len()) != CompletionScope::Outer
+        || !matches!(tab_action(input, cursor), TabAction::Shell)
+    {
+        return false;
+    }
+    match parameter_word_at_cursor(input, cursor) {
+        ParameterWord::Inside => false,
+        // Append-only history can continue after a closed expansion, while
+        // ordinary completion still protects the containing shell word.
+        ParameterWord::Outside => true,
+        ParameterWord::None => editable_token_range_at_cursor(input, cursor, 0).is_some(),
+    }
 }
 
 pub(super) fn filesystem_suggestion(
@@ -39,14 +55,14 @@ pub(super) fn filesystem_suggestion(
     let cursor = input.chars().count();
     let (filesystem, policy, token) =
         engine.filesystem_context_for_input(input, cursor, current_dir)?;
-    let search = if policy == GenericCompletion::Command {
-        engine.command_search_path_for_input(input, cursor, filesystem.current_dir())
+    let (search, env_prefix) = if policy == GenericCompletion::Command {
+        engine.command_search_context(input, cursor, filesystem.current_dir())
     } else {
-        CompletionSearchPath::Session
+        (CompletionSearchPath::Session, false)
     };
     let session_path = matches!(search, CompletionSearchPath::Session);
     if policy == GenericCompletion::Command
-        && let Some(full) = session_command_suggestion(repl.shell, input, token, !session_path)
+        && let Some(full) = session_command_suggestion(repl.shell, input, token, env_prefix)
     {
         return Some(full);
     }
@@ -58,15 +74,25 @@ pub(super) fn filesystem_suggestion(
             return Some(full);
         }
     }
-    completion_suggestion(
-        &repl.input,
-        input,
-        token,
-        &repl.shell.environment,
-        &filesystem,
-        &policy,
-        session_path,
-    )
+    completion_suggestion(&repl.input, input, token, &filesystem, &policy, |word| {
+        if !session_path {
+            return None;
+        }
+        let allow_aliases = word == decode_literal_word(word);
+        path_command_suggestion(
+            &repl.shell.environment,
+            input,
+            word,
+            filesystem.current_dir(),
+            |env, name| {
+                !env_prefix
+                    || ((!allow_aliases || !env.variable_state.alias.contains_key(name))
+                        && !crate::completion::session_commands::rejects_env_prefix(
+                            repl.shell, name,
+                        ))
+            },
+        )
+    })
     .map(|suggestion| suggestion.full)
 }
 
@@ -101,10 +127,9 @@ pub(super) fn completion_suggestion(
     input_state: &Input,
     input: &str,
     token: &str,
-    environment: &Arc<RwLock<Environment>>,
     filesystem: &FileSystemContext,
     policy: &GenericCompletion,
-    use_session_path: bool,
+    command_suggestion: impl FnOnce(&str) -> Option<WordCompletion>,
 ) -> Option<SuggestionState> {
     if input.is_empty()
         || input_state.cursor() != input_state.len()
@@ -116,15 +141,12 @@ pub(super) fn completion_suggestion(
         return None;
     }
     let mut full = None;
-    if use_session_path
-        && matches!(
-            policy,
-            GenericCompletion::Command | GenericCompletion::ExternalCommand
-        )
-        && let Some(word) = literal_command_word(token)
+    if matches!(
+        policy,
+        GenericCompletion::Command | GenericCompletion::ExternalCommand
+    ) && let Some(word) = literal_command_word(token)
     {
-        full = path_command_suggestion(environment, input, word, filesystem.current_dir())
-            .map(|completion| completion.full);
+        full = command_suggestion(word).map(|completion| completion.full);
     }
     let full = full
         .or_else(|| {
@@ -167,12 +189,14 @@ fn path_command_suggestion(
     input: &str,
     raw_prefix: &str,
     cwd: &std::path::Path,
+    eligible: impl Fn(&Environment, &str) -> bool,
 ) -> Option<WordCompletion> {
     let prefix = decode_literal_word(raw_prefix);
     if prefix.contains('/') || prefix.starts_with('~') || prefix.contains('$') {
         return None;
     }
-    let name = environment.read().search_prefix_extension(&prefix, cwd)?;
+    let env = environment.read();
+    let name = env.search_prefix_extension(&prefix, cwd, |name| eligible(&env, name))?;
     if name.chars().any(char::is_control) {
         return None;
     }

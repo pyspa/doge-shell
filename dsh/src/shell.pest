@@ -234,9 +234,11 @@ scan_group = { "(" ~ scan_body ~ (")" | EOI) }
 scan_single = _{ "'" ~ ("\\'" | (!"'" ~ ANY))* ~ ("'" | EOI) }
 scan_double = _{ "\"" ~ (scan_arithmetic | scan_parameter | scan_substitution
     | scan_escape | (!"\"" ~ ANY))* ~ ("\"" | EOI) }
-scan_parameter = { "$" ~ line_continuation* ~ "{" ~ (scan_arithmetic | scan_parameter | scan_substitution
+scan_parameter = { "$" ~ line_continuation* ~ "{" ~ scan_parameter_tail }
+scan_parameter_tail = _{ scan_parameter_contents ~ ("}" | EOI) }
+scan_parameter_contents = _{ (scan_arithmetic | scan_parameter | scan_substitution
     | scan_process | (&subshell ~ scan_group) | scan_single | scan_double
-    | scan_escape | (!"}" ~ ANY))* ~ ("}" | EOI) }
+    | scan_escape | (!"}" ~ ANY))* }
 scan_arithmetic_end = _{ ")" ~ line_continuation* ~ ")" }
 scan_arithmetic = { "$" ~ line_continuation* ~ "(" ~ line_continuation* ~ "("
     ~ (scan_arithmetic | scan_parameter | scan_substitution
@@ -269,8 +271,11 @@ completion_unsupported = { ("|" ~ line_continuation* ~ "&") | ")" }
 completion_reference_word = { SOI ~ (completion_ref_double | completion_ref_dollar | scan_part)* ~ EOI }
 completion_ref_double = _{ "\"" ~ (completion_ref_dollar | scan_escape | (!"\"" ~ ANY))* ~ (completion_ref_close_quote | EOI) }
 completion_ref_close_quote = { "\"" }
-completion_ref_dollar = _{ scan_arithmetic | scan_substitution | completion_ref_braced | scan_parameter
+completion_ref_dollar = _{ scan_arithmetic | scan_substitution | completion_ref_parameter | completion_ref_braced | scan_parameter
     | ("$" ~ line_continuation* ~ (invocation_special | special_var | ASCII_DIGIT)) | completion_ref_plain }
+completion_ref_parameter = { "$" ~ line_continuation* ~ "{" ~ line_continuation* ~ &parameter_name ~ completion_ref_name ~ completion_parameter_operator ~ scan_parameter_contents ~ (completion_parameter_close | EOI) }
+completion_parameter_close = { "}" }
+completion_parameter_operator = _{ (":" ~ line_continuation* ~ ("-" | "=" | "?" | "+")) | parameter_operator }
 completion_ref_braced = { "$" ~ line_continuation* ~ "{" ~ completion_ref_name ~ ("}" | &("\"" ~ EOI) | EOI) }
 completion_ref_plain = { "$" ~ completion_ref_name }
 completion_ref_name = @{ line_continuation* ~ ((ASCII_ALPHA | "_") ~ (line_continuation* ~ var_name_char)*)? ~ line_continuation* }

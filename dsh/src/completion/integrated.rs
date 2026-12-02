@@ -40,10 +40,12 @@ pub(crate) use generic::GenericCompletion;
 mod ghost;
 mod git_directory;
 mod nested;
+mod path_component;
 mod predicates;
 mod providers;
 mod range;
 mod reference;
+pub(crate) use reference::{ParameterWord, parameter_word_at_cursor};
 mod scoring;
 mod sources;
 mod timing;
@@ -153,6 +155,7 @@ pub struct CompletionResult {
     pub candidates: Vec<EnhancedCandidate>,
     pub framework: CompletionFrameworkKind,
     pub replacement_range: Option<CompletionReplacementRange>,
+    pub(crate) path_component: Option<path_component::PathComponent>,
 }
 
 impl CompletionResult {
@@ -162,6 +165,7 @@ impl CompletionResult {
             candidates: Vec::new(),
             framework: super::default_completion_framework(),
             replacement_range: None,
+            path_component: None,
         }
     }
 }
@@ -220,16 +224,8 @@ impl<'a> CandidateAggregator<'a> {
         // Determine framework based on candidate types:
         // - If all candidates are File or Directory, use Inline
         // - Otherwise, use the batch framework or default
-        let all_file_or_dir = !candidates.is_empty()
-            && candidates.iter().all(|c| {
-                matches!(
-                    c.candidate_type,
-                    CandidateType::File
-                        | CandidateType::Directory
-                        | CandidateType::HomeFile
-                        | CandidateType::HomeDirectory
-                )
-            });
+        let all_file_or_dir =
+            !candidates.is_empty() && candidates.iter().all(|c| c.candidate_type.is_path());
 
         let framework = if all_file_or_dir {
             CompletionFrameworkKind::Inline
@@ -243,6 +239,7 @@ impl<'a> CandidateAggregator<'a> {
             candidates,
             framework,
             replacement_range: None,
+            path_component: None,
         }
     }
 }
@@ -480,8 +477,11 @@ impl IntegratedCompletionEngine {
         // uniformly across all commands, independent of per-command definitions.
         // Handled before the cache so freshly `export`ed variables show up
         // immediately, and the active name owns its own replacement range.
-        if let Some((reference, range)) =
-            reference::Reference::at_cursor(&parsed_command_line, cursor_pos)
+        let reference_site = reference::Reference::at_cursor(&parsed_command_line, cursor_pos);
+        if matches!(reference_site, reference::ReferenceSite::Protected { .. }) {
+            return CompletionResult::suppressed();
+        }
+        if let reference::ReferenceSite::Name(reference, range) = reference_site
             && let Some(mut candidates) = reference.candidates(self)
         {
             candidates.truncate(max_results);
@@ -495,6 +495,7 @@ impl IntegratedCompletionEngine {
                 candidates,
                 framework: CompletionFrameworkKind::Skim,
                 replacement_range: Some(range),
+                path_component: None,
             };
         }
 
@@ -549,6 +550,7 @@ impl IntegratedCompletionEngine {
                     candidates: hit.candidates,
                     framework,
                     replacement_range,
+                    path_component: None,
                 };
             }
         } else {
@@ -565,8 +567,15 @@ impl IntegratedCompletionEngine {
             CandidateAggregator::new(self, request.max_results, command_context.clone());
 
         // 1. Project-aware dynamic completion
+        let argument_type = self.argument_type_for_completion_context(&target);
+        let component =
+            self.path_component_at(&request, &target, replacement_range, argument_type.as_ref());
         let (dynamic_batch, cold_pending) = DynamicCompletionProvider::observe_pending(|| {
-            self.collect_dynamic_candidates(&request, &parsed_command_line)
+            self.collect_dynamic_candidates_with_files(
+                &request,
+                &parsed_command_line,
+                component.is_none(),
+            )
         });
         // Empty while loading is not a settled "no matches" result. Preserve
         // that distinction through Tab selection, including a refresh that
@@ -575,18 +584,14 @@ impl IntegratedCompletionEngine {
         // (e.g. git aliases) must not hide the JSON subcommands that follow.
         if dynamic_batch.candidates.is_empty()
             && cold_pending
-            && matches!(
-                self.argument_type_for_completion_context(
-                    &self.dynamic_provider_target(&parsed_command_line)
-                ),
-                Some(ArgumentType::Dynamic { .. })
-            )
+            && matches!(argument_type, Some(ArgumentType::Dynamic { .. }))
         {
             return CompletionResult {
                 disposition: CompletionDisposition::Pending,
                 candidates: Vec::new(),
                 framework: super::default_completion_framework(),
                 replacement_range,
+                path_component: None,
             };
         }
         // The pre-collection `cache_allowed` is only ever narrowed here, never
@@ -597,8 +602,47 @@ impl IntegratedCompletionEngine {
             && dynamic_generation == self.dynamic.refresh_generation()
             && !self.dynamic.has_pending_refresh();
         timing.mark("dynamic");
+        // A Dynamic argument can be a logical value (e.g. a branch or an
+        // archive member) or a path. Use the provider's typed results and
+        // Git's declared mixed target alongside the explicitly path slots.
+        let component = component.filter(|_| {
+            !matches!(&argument_type, Some(ArgumentType::Dynamic { .. }))
+                || matches!(&argument_type, Some(ArgumentType::Dynamic { provider, .. }) if provider == "git.changed_path")
+                || git_subcommand_accepts_paths(&target)
+                || dynamic_batch.candidates.iter().any(|c| c.candidate_type.is_path())
+        });
+        let has_path_component = component.is_some();
+        let finish = |mut aggregator: CandidateAggregator<'_>| {
+            if let Some(component) = component {
+                // Keep provider values on their original whole-word contract.
+                // Physical candidates are rebuilt as directories for this slot.
+                aggregator
+                    .collected
+                    .retain(|candidate| !candidate.candidate_type.is_path());
+                if let Some(component) = &component {
+                    aggregator.collected.extend(
+                        self.directory_component_candidates(component, request.current_dir),
+                    );
+                }
+                let mut results = aggregator.finalize(history);
+                if results.candidates.is_empty() {
+                    return CompletionResult::suppressed();
+                }
+                results.path_component = component;
+                if results
+                    .candidates
+                    .iter()
+                    .all(|candidate| candidate.candidate_type.is_path())
+                {
+                    results.framework = super::default_completion_framework();
+                }
+                results
+            } else {
+                aggregator.finalize(history)
+            }
+        };
         if !aggregator.extend(dynamic_batch) {
-            let mut results = aggregator.finalize(history);
+            let mut results = finish(aggregator);
             timing.mark("finalize");
             results.replacement_range = replacement_range;
             if cache_allowed {
@@ -614,7 +658,17 @@ impl IntegratedCompletionEngine {
         }
 
         // 2. JSON-based command completion
-        let command_batch = self.collect_command_candidates(&request, &parsed_command_line);
+        let command_batch = if has_path_component
+            && matches!(
+                &argument_type,
+                Some(ArgumentType::Command | ArgumentType::CommandWithArgs)
+            ) {
+            // The full source word explicitly contains a path separator.
+            // A bare executable name from the left-side query is ineligible.
+            CandidateBatch::empty()
+        } else {
+            self.collect_command_candidates(&request, &parsed_command_line)
+        };
         timing.mark("json");
         // Untyped providers cannot enforce a closed value set or a path filter.
         let generic = self.generic_completion(&target);
@@ -622,7 +676,7 @@ impl IntegratedCompletionEngine {
             || generic.owns_candidates()
             || generic == GenericCompletion::Command
         {
-            let mut results = aggregator.finalize(history);
+            let mut results = finish(aggregator);
             timing.mark("finalize");
             results.replacement_range = replacement_range;
             if cache_allowed {
@@ -644,7 +698,7 @@ impl IntegratedCompletionEngine {
             self.collect_external_candidates(&source_request, &parsed_command_line);
         timing.mark("external");
         if !aggregator.extend(external_batch) {
-            let mut results = aggregator.finalize(history);
+            let mut results = finish(aggregator);
             timing.mark("finalize");
             results.replacement_range = replacement_range;
             if cache_allowed {
@@ -662,11 +716,21 @@ impl IntegratedCompletionEngine {
         // 4. Optional fish-compatible fallback. This is deliberately lower priority than
         // project-aware dynamic and JSON completion, but it can supply broad fish-style
         // candidates for commands without built-in definitions.
-        let fish_batch =
+        let mut fish_batch =
             self.collect_fish_fallback_candidates(&source_request, &parsed_command_line);
+        if has_path_component {
+            // Fish's text protocol does not tag regular files. An existing
+            // path from its fallback must not replace the rest of the word.
+            let filesystem = self.filesystem_context(source_request.current_dir);
+            fish_batch.candidates.retain(|candidate| {
+                !filesystem
+                    .lookup_directory(&candidate.text, candidate.text.starts_with("~/"))
+                    .is_file()
+            });
+        }
         timing.mark("fish");
         if !aggregator.extend(fish_batch) {
-            let mut results = aggregator.finalize(history);
+            let mut results = finish(aggregator);
             timing.mark("finalize");
             results.replacement_range = replacement_range;
             if cache_allowed {
@@ -681,7 +745,7 @@ impl IntegratedCompletionEngine {
             return results;
         }
 
-        let mut results = aggregator.finalize(history);
+        let mut results = finish(aggregator);
         timing.mark("finalize");
         results.replacement_range = replacement_range;
         if cache_allowed {

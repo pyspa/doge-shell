@@ -654,3 +654,152 @@ async fn right_arrow_can_extend_an_exact_completion_match() {
         assert_eq!(repl.input.as_str(), format!("{input}{suffix}"));
     }
 }
+
+#[tokio::test]
+async fn scoped_path_tab_and_right_arrow_use_the_current_command_path() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut shell = fixture_shell();
+    for (directory, name) in [("localbin", "zzonly-local"), ("globalbin", "zzonly-global")] {
+        let bin = dir.path().join(directory);
+        std::fs::create_dir(&bin).unwrap();
+        let executable = bin.join(name);
+        std::fs::write(&executable, "").unwrap();
+        std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    {
+        let mut environment = shell.environment.write();
+        environment.variable_state.paths = vec![dir.path().join("globalbin").display().to_string()];
+        environment.set_executable_names(vec!["zzonly-global".into()]);
+    }
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    let runtime = repl.completion_ui.integrated_completion.runtime();
+
+    for key in [KeyCode::Tab, KeyCode::Right] {
+        for (input, expected) in [
+            ("zzonly-", "zzonly-global"),
+            ("PATH=./localbin zzonly-", "PATH=./localbin zzonly-local"),
+            ("zzonly-", "zzonly-global"),
+        ] {
+            let mut refresh = runtime.subscribe_refresh();
+            repl.input.reset(input.into());
+            repl.print_input(&mut Vec::new(), false, true);
+            if input.starts_with("PATH=") && repl.inline_suggestion_suffix().is_none() {
+                tokio::time::timeout(std::time::Duration::from_secs(2), refresh.changed())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                repl.print_input(&mut Vec::new(), false, true);
+            }
+            repl.handle_key_event(&KeyEvent::new(key, KeyModifiers::NONE))
+                .await
+                .unwrap();
+            assert_eq!(repl.input.as_str(), expected, "{key:?}, {input}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn scoped_path_skips_alias_shadowed_executables_but_quoted_tab_can_select_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("zztool");
+    std::fs::write(&executable, "").unwrap();
+    std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut shell = fixture_shell();
+    shell
+        .environment
+        .write()
+        .variable_state
+        .alias
+        .insert("zztool".into(), "cd .".into());
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    let runtime = repl.completion_ui.integrated_completion.runtime();
+    let mut refresh = runtime.subscribe_refresh();
+    repl.input.reset("PATH=. zzto".into());
+    handle_trigger_completion(&mut repl).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), refresh.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(repl.input.as_str(), "PATH=. zzto");
+    repl.print_input(&mut Vec::new(), false, true);
+    assert_eq!(repl.inline_suggestion_suffix(), None);
+    handle_trigger_completion(&mut repl).await.unwrap();
+    assert_eq!(repl.input.as_str(), "PATH=. zzto");
+    for alias in ["$CMD", "nopty cd ."] {
+        {
+            let mut env = repl.shell.environment.write();
+            env.set_shell_var("CMD".into(), "cd".into());
+            env.variable_state
+                .alias
+                .insert("zztool".into(), alias.into());
+        }
+        repl.input.reset("PATH=. zzto".into());
+        repl.print_input(&mut Vec::new(), false, true);
+        assert_eq!(repl.inline_suggestion_suffix(), None, "{alias}");
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), "PATH=. zzto", "{alias}");
+    }
+    for (token, expected) in [
+        ("'zzto'", "'zztool'"),
+        (r"\zzto", r#""zztool""#),
+        (r#""zz"to"#, r#""zztool""#),
+    ] {
+        repl.input.reset(format!("PATH=. {token}"));
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), format!("PATH=. {expected}"));
+    }
+}
+
+#[tokio::test]
+async fn unresolved_path_inserts_an_explicit_directory_without_expanding_the_assignment() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("zzcollision/child")).unwrap();
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    for prefix in ["zzcolli", "zzcollision"] {
+        let before = format!("PATH=$(touch unexpected) {prefix}");
+        repl.input.reset(before.clone());
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), "PATH=$(touch unexpected) zzcollision/");
+        assert!(!dir.path().join("unexpected").exists());
+        assert!(repl.input.undo());
+        assert_eq!(repl.input.as_str(), before);
+    }
+}
+
+#[tokio::test]
+async fn scoped_path_uses_explicit_directories_for_shadowing_builtins_and_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    for directory in ["zzalias/child", "cd/child", "emptybin"] {
+        std::fs::create_dir_all(dir.path().join(directory)).unwrap();
+    }
+    let mut shell = fixture_shell();
+    shell
+        .environment
+        .write()
+        .variable_state
+        .alias
+        .insert("zzalias".into(), "cd zzalias".into());
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    let runtime = repl.completion_ui.integrated_completion.runtime();
+    let mut refresh = runtime.subscribe_refresh();
+    repl.input.reset("PATH=emptybin zzal".into());
+    handle_trigger_completion(&mut repl).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), refresh.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    for (prefix, directory) in [("zzal", "zzalias"), ("zzalias", "zzalias"), ("cd", "cd")] {
+        repl.input.reset(format!("PATH=emptybin {prefix}"));
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), format!("PATH=emptybin {directory}/"));
+    }
+}

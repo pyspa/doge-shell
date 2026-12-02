@@ -36,7 +36,15 @@ fn fallback_suggestion(
         input.chars().count(),
         &std::env::current_dir().unwrap(),
     )?;
-    completion_suggestion(input_state, input, token, environment, &filesystem, &policy)
+    completion_suggestion(
+        input_state,
+        input,
+        token,
+        environment,
+        &filesystem,
+        &policy,
+        true,
+    )
 }
 
 #[test]

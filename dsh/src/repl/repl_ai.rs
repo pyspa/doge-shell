@@ -202,29 +202,7 @@ impl<'a> Repl<'a> {
                     self.shell.cmd_history.as_ref(),
                 )
                 .or_else(|| {
-                    let (filesystem, policy, token) = engine.filesystem_context_for_input(
-                        &completion_input,
-                        completion_cursor,
-                        &current_dir,
-                    )?;
-                    if policy == crate::completion::integrated::GenericCompletion::Command
-                        && let Some(full) = super::completion::session_command_suggestion(
-                            self.shell,
-                            &completion_input,
-                            token,
-                        )
-                    {
-                        return Some(full);
-                    }
-                    super::completion::completion_suggestion(
-                        &self.input,
-                        &completion_input,
-                        token,
-                        &self.shell.environment,
-                        &filesystem,
-                        &policy,
-                    )
-                    .map(|suggestion| suggestion.full)
+                    super::completion::filesystem_suggestion(self, &completion_input, &current_dir)
                 })
                 .and_then(|full| {
                     let suffix = full.strip_prefix(completion_input.as_ref())?;

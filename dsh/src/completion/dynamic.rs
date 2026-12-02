@@ -36,6 +36,7 @@ mod project;
 mod registry;
 mod runner;
 mod runtime;
+mod scoped_path;
 mod specs;
 mod system;
 mod task_refresh;
@@ -50,7 +51,7 @@ use inventory::*;
 use system::*;
 
 use external::pacman_sync_mode;
-pub(crate) use runtime::CompletionRuntime;
+pub(crate) use runtime::{CompletionRuntime, PathScanReceipt};
 use specs::CORE_LOCAL_SPECS;
 
 use cache::{

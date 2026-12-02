@@ -29,13 +29,13 @@ pub(super) async fn completion_from_current_with_prompt(
 ) -> CompletionSelection {
     let raw_query = query.unwrap_or_default();
     let query = crate::completion::shell_path::decode_literal_word(raw_query);
-    let mut names = if snapshot.command && !query.contains('/') && query != "~" {
-        session_command_names(
-            repl.shell,
-            raw_token
-                .is_none_or(|raw| crate::completion::shell_path::decode_literal_word(raw) == raw),
-            |name| fuzzy_match_score(name, &query).is_some(),
-        )
+    let bare_command = snapshot.command && !query.contains('/') && query != "~";
+    let scoped = snapshot.scoped_commands.is_some();
+    let allow_aliases = aliases_enabled(raw_token);
+    let mut names = if bare_command {
+        session_command_names(repl.shell, allow_aliases, scoped, |name| {
+            fuzzy_match_score(name, &query).is_some()
+        })
     } else {
         Vec::new()
     };
@@ -45,24 +45,66 @@ pub(super) async fn completion_from_current_with_prompt(
             .any(|item| item.get_display_name().starts_with(&query)),
         ..snapshot
     };
+    let observed = snapshot
+        .system
+        .as_ref()
+        .map(|_| crate::completion::generators::system::system_command_scan_status());
     let Some(mut data) =
         cached_current_context_candidates(&snapshot, raw_query, &LEGACY_COMPLETION_CACHE).await
     else {
         return CompletionSelection::None;
     };
-    if snapshot.command && !query.contains('/') && query != "~" {
-        names.append(&mut data.items);
-        let mut seen = HashSet::new();
-        names.retain(|item| seen.insert(item.get_display_name().to_owned()));
-        if names
-            .iter()
-            .any(|item| item.get_display_name().starts_with(&query))
-        {
-            names.retain(|item| item.get_display_name().starts_with(&query));
+    if bare_command {
+        if let (Some(before), Some((_, runtime))) = (observed, &snapshot.system) {
+            use crate::completion::generators::system::system_command_scan_status;
+            let after = system_command_scan_status();
+            if before.generation != after.generation {
+                return CompletionSelection::None;
+            }
+            if before.published != after.published {
+                let Some(settled) = cached_current_context_candidates(
+                    &snapshot,
+                    raw_query,
+                    &LEGACY_COMPLETION_CACHE,
+                )
+                .await
+                else {
+                    return CompletionSelection::None;
+                };
+                data = settled;
+                if system_command_scan_status() != after {
+                    return CompletionSelection::None;
+                }
+            }
+            if after.pending.is_some() && data.items.iter().any(is_directory) {
+                // A legacy cache hit can skip the generator. Renew this
+                // Tab's receipt so repeated Tab retains the scanning hint.
+                runtime.record_path_request(after);
+                return CompletionSelection::None;
+            }
         }
-        data.items = names;
+        names.append(&mut data.items);
+        data.items = merge_bare_command_candidates(names, &query);
     }
-    let items = crate::completion::shell_path::format_candidates_for_token(data.items, raw_token);
+    let mut items =
+        crate::completion::shell_path::format_candidates_for_token(data.items, raw_token);
+    if scoped && !allow_aliases {
+        // Escapes and mixed quotes can normalize to a bare word. Preserve
+        // the original bypass if that spelling would now activate an alias.
+        let environment = repl.shell.environment.read();
+        for item in &mut items {
+            if let Candidate::Prepared {
+                candidate,
+                insertion,
+            } = item
+                && candidate.get_display_name() == insertion
+                && environment.variable_state.alias.contains_key(insertion)
+            {
+                *insertion = crate::completion::shell_path::ShellPathToken::from_raw(r#""""#)
+                    .encode(insertion);
+            }
+        }
+    }
     select_completion_items(
         items,
         data.selection_query.as_deref(),
@@ -70,6 +112,40 @@ pub(super) async fn completion_from_current_with_prompt(
         input_text,
         framework,
     )
+}
+
+fn aliases_enabled(raw_token: Option<&str>) -> bool {
+    raw_token.is_none_or(|raw| crate::completion::shell_path::decode_literal_word(raw) == raw)
+}
+
+fn is_directory(item: &Candidate) -> bool {
+    matches!(item, Candidate::File { is_dir: true, .. })
+}
+
+fn merge_bare_command_candidates(mut items: Vec<Candidate>, query: &str) -> Vec<Candidate> {
+    let mut command_names = HashSet::new();
+    for item in &items {
+        if !is_directory(item) {
+            command_names.insert(item.get_display_name().to_owned());
+        }
+    }
+    for item in &mut items {
+        if let Candidate::File { path, is_dir: true } = item
+            && command_names.contains(path.as_str())
+            && !path.ends_with('/')
+        {
+            path.push('/');
+        }
+    }
+    let mut seen = HashSet::new();
+    items.retain(|item| seen.insert(item.get_display_name().to_owned()));
+    if items
+        .iter()
+        .any(|item| item.get_display_name().starts_with(query))
+    {
+        items.retain(|item| item.get_display_name().starts_with(query));
+    }
+    items
 }
 
 /// The cache identity and collection inputs come from the same logical state.
@@ -80,11 +156,18 @@ pub(super) struct LegacyCompletionSnapshot {
     home: Option<String>,
     pub(super) path_generation: u64,
     command: bool,
+    scoped_commands: Option<ScopedCommands>,
     pub(super) session_prefix: bool,
     pub(super) system: Option<(
         crate::completion::generator::SystemCommandCacheTicket,
         Arc<crate::completion::dynamic::CompletionRuntime>,
     )>,
+}
+
+struct ScopedCommands {
+    names: Vec<String>,
+    shadowed: HashSet<String>,
+    complete: bool,
 }
 
 impl LegacyCompletionSnapshot {
@@ -106,6 +189,42 @@ impl LegacyCompletionSnapshot {
         snapshot
     }
 
+    pub(super) fn scoped(
+        repl: &Repl<'_>,
+        cwd: &Path,
+        (names, complete): (&[String], bool),
+        raw_query: &str,
+        raw_token: Option<&str>,
+    ) -> Self {
+        let mut snapshot =
+            Self::from_environment(&repl.shell.environment.read(), cwd.to_path_buf())
+                .for_command(true);
+        let query = crate::completion::shell_path::decode_literal_word(raw_query);
+        let allow_aliases = aliases_enabled(raw_token);
+        snapshot.scoped_commands = Some(ScopedCommands {
+            names: names
+                .iter()
+                .filter(|name| fuzzy_match_score(name, &query).is_some())
+                .filter(|name| {
+                    super::super::session_commands::scoped_external_name(
+                        repl.shell,
+                        name,
+                        allow_aliases,
+                    )
+                })
+                .cloned()
+                .collect(),
+            shadowed: session_command_names(repl.shell, allow_aliases, false, |name| {
+                fuzzy_match_score(name, &query).is_some()
+            })
+            .into_iter()
+            .map(|item| item.get_display_name().to_owned())
+            .collect(),
+            complete,
+        });
+        snapshot
+    }
+
     pub(super) fn from_environment(
         environment: &crate::environment::Environment,
         cwd: PathBuf,
@@ -115,6 +234,7 @@ impl LegacyCompletionSnapshot {
             home: environment.lookup_variable("HOME"),
             path_generation: environment.completion_state.path_generation,
             command: false,
+            scoped_commands: None,
             session_prefix: false,
             system: None,
         }
@@ -158,6 +278,11 @@ pub(super) async fn cached_current_context_candidates(
     raw_query: &str,
     cache: &CompletionCache<Candidate>,
 ) -> Option<CurrentCompletionData> {
+    // The local PATH name list already has a request-scoped cache. Recompute
+    // the filesystem merge so there is no shared upper result keyed on it.
+    if snapshot.scoped_commands.is_some() {
+        return collect_current_context_candidates(snapshot, raw_query).await;
+    }
     let scope = snapshot.cache_scope();
     // A longer query can cross into an explicit path or match a different
     // subset of fuzzy candidates, so cache only the exact source spelling.
@@ -168,7 +293,14 @@ pub(super) async fn cached_current_context_candidates(
         });
     }
     let data = collect_current_context_candidates(snapshot, raw_query).await?;
-    if !data.items.is_empty() {
+    if !data.items.is_empty()
+        && snapshot.system.as_ref().is_none_or(|_| {
+            crate::completion::generators::system::system_command_scan_status()
+                .pending
+                .is_none()
+                && snapshot.cache_scope() == scope
+        })
+    {
         cache.set_scoped(scope, raw_query.to_string(), data.items.clone());
     }
     Some(data)
@@ -223,7 +355,13 @@ pub(super) async fn collect_current_context_candidates(
         || commands
             .iter()
             .any(|candidate| candidate.get_display_name().starts_with(&query));
-    let descend = exact_directory && !command_prefix;
+    let directory_needs_slash = |name: &str| {
+        snapshot
+            .scoped_commands
+            .as_ref()
+            .is_some_and(|scoped| !scoped.complete || scoped.shadowed.contains(name))
+    };
+    let descend = exact_directory && !command_prefix && !directory_needs_slash(&query);
 
     let (search_path, path_query) = if descend || expanded.ends_with('/') {
         (expanded_path, "")
@@ -236,14 +374,13 @@ pub(super) async fn collect_current_context_candidates(
     // Canonicalize the path for consistent resolution
     let lookup_dir = current_dir.join(search_path);
     let canonical_path = lookup_dir.canonicalize().unwrap_or(lookup_dir);
-    let canonical_str = canonical_path.display().to_string();
     let search_path_str = search_path.to_str()?.to_string();
 
     // Bare command names resolve through the session/PATH. Directories also
     // work through implicit cd. Files need an explicit path here.
     let command_files = snapshot.command.then_some(query.contains('/'));
     let mut items = get_file_completions_with_filter(
-        &canonical_str,
+        &canonical_path,
         &search_path_str,
         (!path_query.is_empty()).then_some(path_query),
         command_files,
@@ -251,13 +388,14 @@ pub(super) async fn collect_current_context_candidates(
     .await;
 
     if !descend {
-        if exact_directory && bare_command && command_prefix {
+        if bare_command {
             for item in &mut items {
                 if let Candidate::File { path, is_dir: true } = item
-                    && path == &query
+                    && (directory_needs_slash(path)
+                        || (exact_directory && command_prefix && path == &query))
                 {
-                    // Give the directory a distinct insertion from the bare
-                    // executable name when both are eligible.
+                    // Keep the directory explicit when execution could
+                    // interpret its bare name as a different command.
                     path.push('/');
                 }
             }
@@ -279,6 +417,13 @@ fn selection_query(snapshot: &LegacyCompletionSnapshot, raw_query: &str) -> Opti
 }
 
 async fn collect_path_commands(snapshot: &LegacyCompletionSnapshot, query: &str) -> Vec<Candidate> {
+    if let Some(scoped) = &snapshot.scoped_commands {
+        return scoped
+            .names
+            .iter()
+            .map(|name| Candidate::Item(name.clone(), "(command)".into()))
+            .collect();
+    }
     if let Some((ticket, runtime)) = &snapshot.system {
         return crate::completion::generators::system::SystemCommandGenerator::from_activation(
             ticket.clone(),
@@ -310,12 +455,12 @@ async fn collect_path_commands(snapshot: &LegacyCompletionSnapshot, query: &str)
 }
 
 async fn get_file_completions_with_filter(
-    dir: &str,
+    dir: &Path,
     prefix: &str,
     filter_prefix: Option<&str>,
     command_files: Option<bool>,
 ) -> Vec<Candidate> {
-    let dir_owned = dir.to_string();
+    let dir_owned = dir.to_path_buf();
     let prefix_owned = prefix.to_string();
     let filter_prefix_owned = filter_prefix.map(|s| s.to_string());
 
@@ -337,17 +482,17 @@ pub(super) fn get_file_completions_with_filter_sync(
     prefix: &str,
     filter_prefix: Option<&str>,
 ) -> Vec<Candidate> {
-    collect_legacy_files(dir, prefix, filter_prefix, None)
+    collect_legacy_files(Path::new(dir), prefix, filter_prefix, None)
 }
 
 fn collect_legacy_files(
-    dir: &str,
+    dir: &Path,
     prefix: &str,
     filter_prefix: Option<&str>,
     command_files: Option<bool>,
 ) -> Vec<Candidate> {
     debug!(
-        "get_file_completions_with_filter: dir={}, prefix={}, filter_prefix={:?}",
+        "get_file_completions_with_filter: dir={:?}, prefix={}, filter_prefix={:?}",
         dir, prefix, filter_prefix
     );
     let mut candidates = Vec::new();
@@ -357,7 +502,7 @@ fn collect_legacy_files(
         prefix.to_string()
     };
 
-    debug!("reading directory: {}", dir);
+    debug!("reading directory: {:?}", dir);
     match read_dir(dir) {
         Ok(entries) => {
             let mut entries: Vec<std::fs::DirEntry> = entries.flatten().collect();

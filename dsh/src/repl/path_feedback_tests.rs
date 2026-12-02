@@ -43,6 +43,8 @@ fn path_feedback_tab_pending_then_ready_including_empty() {
                 started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
                 let mut shell = Shell::new(env);
                 let mut repl = Repl::new(&mut shell);
+                repl.terminal_ui.prompt.write().set_current(dir.path());
+                std::fs::create_dir(dir.path().join("zz-feedback-no-matching-dir")).unwrap();
                 repl.terminal_ui.columns = 120;
                 repl.input.reset("zz-feedback-no-match".into());
                 key_handlers::completion::handle_trigger_completion(&mut repl)
@@ -55,6 +57,15 @@ fn path_feedback_tab_pending_then_ready_including_empty() {
                     "{}",
                     String::from_utf8_lossy(&out)
                 );
+                // A matching directory is already available. Neither the
+                // first Tab nor a repeat may insert it before PATH settles.
+                key_handlers::completion::handle_trigger_completion(&mut repl)
+                    .await
+                    .unwrap();
+                out.clear();
+                repl.print_input(&mut out, false, false);
+                assert!(String::from_utf8_lossy(&out).contains("PATH scanning…"));
+                assert_eq!(repl.input.as_str(), "zz-feedback-no-match");
                 // An unrelated provider notification must keep the scan pending.
                 repl.handle_completion_refresh();
                 out.clear();

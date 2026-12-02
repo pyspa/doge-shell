@@ -422,7 +422,14 @@ pub fn print_input(
                 .read()
                 .completion_state
                 .path_generation,
-            crate::completion::generators::system::system_command_scan_status(),
+            if repl.completion_ui.path_feedback.uses_scoped_scan() {
+                repl.completion_ui
+                    .integrated_completion
+                    .runtime()
+                    .scoped_path_status()
+            } else {
+                crate::completion::generators::system::system_command_scan_status()
+            },
         )
     } else {
         None

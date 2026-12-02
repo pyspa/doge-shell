@@ -32,6 +32,22 @@ impl IntegratedCompletionEngine {
         ))
     }
 
+    pub(crate) fn command_search_path_for_input(
+        &self,
+        input: &str,
+        cursor: usize,
+        cwd: &Path,
+    ) -> crate::completion::scoped_path::CompletionSearchPath {
+        use crate::completion::scoped_path::{CompletionSearchPath, command_search_path};
+        let parsed = self.convert_to_parsed_command_line(input, cursor);
+        parsed
+            .source
+            .as_ref()
+            .map_or(CompletionSearchPath::Session, |source| {
+                command_search_path(source, &self.environment.read(), cwd)
+            })
+    }
+
     pub(crate) fn generic_completion_at(&self, input: &str, cursor: usize) -> GenericCompletion {
         let parsed = self.convert_to_parsed_command_line(input, cursor);
         self.generic_completion(&self.dynamic_provider_target(&parsed))

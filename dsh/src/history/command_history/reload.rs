@@ -7,7 +7,7 @@ fn history_entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
     decode_entry::<false>(row)
 }
 
-fn decode_entry<const STRICT: bool>(row: &Row<'_>) -> rusqlite::Result<Entry> {
+pub(super) fn decode_entry<const STRICT: bool>(row: &Row<'_>) -> rusqlite::Result<Entry> {
     fn optional<T: FromSql, const STRICT: bool>(
         row: &Row<'_>,
         index: usize,
@@ -33,55 +33,6 @@ fn decode_entry<const STRICT: bool>(row: &Row<'_>) -> rusqlite::Result<Entry> {
 }
 
 impl History {
-    /// Search the saved aggregate from newest to oldest, applying the result
-    /// limit after matching. Older files get the same defaults as a migration.
-    pub(crate) fn search_saved_entries(&self, query: &HistoryQuery) -> Result<Vec<Entry>> {
-        let Some(db) = &self.db else {
-            return Ok(Vec::new());
-        };
-        if query.limit == Some(0) {
-            return Ok(Vec::new());
-        }
-        let conn = db.get_connection();
-        let schema = conn.prepare("SELECT * FROM command_history LIMIT 0")?;
-        let columns: Vec<_> = schema.column_names().collect();
-        let optional_fields = [
-            ("count", "1"),
-            ("context", "NULL"),
-            ("exit_code", "NULL"),
-            ("duration_ms", "NULL"),
-            ("cwd", "NULL"),
-            ("session_id", "NULL"),
-            ("hostname", "NULL"),
-        ]
-        .map(|(column, fallback)| {
-            if columns.contains(&column) {
-                column
-            } else {
-                fallback
-            }
-        })
-        .join(", ");
-        let filter = history_command_filter(columns.contains(&"is_command"));
-        let mut stmt = conn.prepare(&format!(
-            "SELECT command, timestamp, {optional_fields} FROM command_history
-             WHERE {filter} ORDER BY timestamp DESC, id DESC"
-        ))?;
-        let rows = stmt.query_map([], decode_entry::<true>)?;
-        let matcher = EntryMatcher::new(query);
-        let mut matched = Vec::new();
-        for row in rows {
-            let entry = row?;
-            if matcher.matches(&entry, None) {
-                matched.push(entry);
-                if query.limit.is_some_and(|limit| matched.len() >= limit) {
-                    break;
-                }
-            }
-        }
-        Ok(matched)
-    }
-
     /// Load all history entries.
     pub fn load(&mut self) -> Result<usize> {
         self.load_recent(10000).map(|_| self.histories.len())
@@ -310,23 +261,7 @@ impl History {
             pending_entries
                 .into_iter()
                 .enumerate()
-                .map(|(index, pending)| {
-                    let failed = failed_occurrences.get(&pending.entry.entry);
-                    // A historical failure changes the count only. A new
-                    // successful write already has an authoritative SQLite id.
-                    let advance_tie = failed.is_some_and(|f| {
-                        Some(f.latest) == pending.last_occurrence
-                            && f.latest.0 == pending.entry.when
-                    });
-                    (
-                        index,
-                        pending.entry,
-                        super::merge::CountMerge::Pending {
-                            failed: failed.map_or(0, |f| f.count),
-                            advance_tie,
-                        },
-                    )
-                }),
+                .map(|(index, pending)| pending.into_update(index, failed_occurrences)),
         );
         let normalized_entries = histories
             .iter()

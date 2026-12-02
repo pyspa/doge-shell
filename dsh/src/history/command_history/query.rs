@@ -1,6 +1,7 @@
 //! Read-only queries over `History`: prefix search, the `HistoryQuery`/`EntryMatcher`-driven `search_entries`, event log reads for `shell_history`, and the test-only entry injector.
 use super::*;
 use anyhow::Context as _;
+use rusqlite::OptionalExtension;
 
 impl History {
     pub fn command_events(&self, author: Option<&str>, limit: usize) -> Result<Vec<CommandEvent>> {
@@ -163,6 +164,141 @@ impl History {
             .take(limit)
             .map(|e| e.entry.clone())
             .collect()
+    }
+
+    /// Explicit history searches include the archive and the session's unpersisted edits.
+    pub(crate) fn search_all_entries(&mut self, query: &HistoryQuery) -> Result<Vec<Entry>> {
+        if query.limit == Some(0) {
+            return Ok(Vec::new());
+        }
+        let Some(db) = self.db.clone() else {
+            if self.startup_writes.is_some()
+                && let Some(db) = Self::open_saved()?.db
+            {
+                return self.search_during_startup(&db, query);
+            }
+            return Ok(self.search_entries(query));
+        };
+
+        self.drain_persistence_acks();
+        let updates = if self.pending_persistence.is_empty() {
+            Vec::new()
+        } else {
+            // A FIFO barrier separates committed entries from memory-only
+            // failures, including when both refer to the same command.
+            let failed = self.flush_writer()?;
+            self.pending_entries_snapshot()
+                .into_iter()
+                .enumerate()
+                .map(|(i, pending)| pending.into_update(i, &failed))
+                .collect()
+        };
+        Self::search_archive(&db, query, updates)
+    }
+
+    pub(super) fn search_during_startup(
+        &self,
+        db: &Db,
+        query: &HistoryQuery,
+    ) -> Result<Vec<Entry>> {
+        // The loader creates the file before publishing its first table.
+        let ready = db.get_connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'command_history')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !ready {
+            return Ok(self.search_entries(query));
+        }
+
+        // The publisher needs the live lock before it can enqueue these deltas.
+        let updates = self
+            .histories
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, entry)| (i, entry, super::merge::CountMerge::Add))
+            .collect();
+        Self::search_archive(db, query, updates)
+    }
+
+    fn search_archive(
+        db: &Db,
+        query: &HistoryQuery,
+        updates: Vec<(usize, Entry, super::merge::CountMerge)>,
+    ) -> Result<Vec<Entry>> {
+        let conn = db.get_connection();
+        let snapshot = conn.unchecked_transaction()?;
+        let schema = snapshot.prepare("SELECT * FROM command_history LIMIT 0")?;
+        let columns: Vec<_> = schema.column_names().collect();
+        let optional_fields = [
+            ("count", "1"),
+            ("context", "NULL"),
+            ("exit_code", "NULL"),
+            ("duration_ms", "NULL"),
+            ("cwd", "NULL"),
+            ("session_id", "NULL"),
+            ("hostname", "NULL"),
+        ]
+        .map(|(column, fallback)| {
+            if columns.contains(&column) {
+                column
+            } else {
+                fallback
+            }
+        })
+        .join(", ");
+        let filter = history_command_filter(columns.contains(&"is_command"));
+        let select =
+            format!("SELECT command, timestamp, {optional_fields}, id FROM command_history");
+        let decode = |row: &rusqlite::Row<'_>| {
+            Ok((
+                row.get::<_, i64>(9)?,
+                super::reload::decode_entry::<true>(row)?,
+            ))
+        };
+        let mut stored = Vec::new();
+        let mut baseline_ids = std::collections::HashSet::new();
+        if !updates.is_empty() {
+            // Resolve each local change through the command index. A new command
+            // has no baseline and should not force a full scan for a limited query.
+            let mut lookup =
+                snapshot.prepare(&format!("{select} WHERE command = ?1 AND {filter}"))?;
+            for (_, entry, _) in &updates {
+                if let Some((id, baseline)) = lookup.query_row([&entry.entry], decode).optional()? {
+                    baseline_ids.insert(id);
+                    stored.push((id, baseline));
+                }
+            }
+        }
+        let mut recent = snapshot.prepare(&format!(
+            "{select} WHERE {filter} ORDER BY timestamp DESC, id DESC"
+        ))?;
+        let rows = recent.query_map([], decode)?;
+        let matcher = EntryMatcher::new(query);
+        let limit = query.limit.unwrap_or(usize::MAX);
+        let mut matches = 0;
+        for row in rows {
+            let (id, entry) = row?;
+            if !baseline_ids.contains(&id) && matcher.matches(&entry, None) {
+                stored.push((id, entry));
+                matches += 1;
+                if matches == limit {
+                    break;
+                }
+            }
+        }
+        if updates.is_empty() {
+            return Ok(stored.into_iter().map(|(_, entry)| entry).collect());
+        }
+        stored.sort_unstable_by_key(|(id, entry)| (entry.when, *id));
+        let stored = stored.into_iter().map(|(_, entry)| entry).collect();
+        Ok(super::merge::merge_entries(stored, updates.into_iter())
+            .into_iter()
+            .rev()
+            .filter(|entry| matcher.matches(entry, None))
+            .take(limit)
+            .collect())
     }
 
     pub fn search_entries(&self, query: &HistoryQuery) -> Vec<Entry> {

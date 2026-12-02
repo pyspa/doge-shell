@@ -8,6 +8,28 @@ pub(super) enum CountMerge {
     Pending { advance_tie: bool, failed: i64 },
 }
 
+impl PendingHistoryEntry {
+    pub(super) fn into_update(
+        self,
+        index: usize,
+        failures: &HashMap<String, FailedOccurrences>,
+    ) -> (usize, Entry, CountMerge) {
+        let failure = failures.get(&self.entry.entry);
+        // Only an unpersisted occurrence advances the row within a timestamp tie.
+        let advance_tie = failure.is_some_and(|f| {
+            Some(f.latest) == self.last_occurrence && f.latest.0 == self.entry.when
+        });
+        (
+            index,
+            self.entry,
+            CountMerge::Pending {
+                advance_tie,
+                failed: failure.map_or(0, |f| f.count),
+            },
+        )
+    }
+}
+
 /// Keep the source order within each second. New occurrences in a tie follow
 /// baseline rows. Older occurrences can increment a count without moving a row.
 pub(super) fn merge_entries(

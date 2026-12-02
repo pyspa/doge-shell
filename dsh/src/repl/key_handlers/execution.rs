@@ -1,3 +1,4 @@
+//! Submit the interactive command, track its outcome, and handle interrupt and EOF.
 use super::super::handler::get_tmode_safe;
 use crate::command_timing;
 use crate::errors::display_user_error;
@@ -28,6 +29,33 @@ fn write_command_boundary(bytes: &[u8]) {
     }
 }
 
+/// Collect another physical line, or promote the complete logical command for submission.
+fn continue_incomplete_input(repl: &mut Repl<'_>) -> bool {
+    let line = repl.input.as_str();
+    let command = repl.state.logical_input(line);
+    if crate::ai_task_input::classify(&command).is_none()
+        && crate::parser::is_incomplete_input(&command)
+    {
+        repl.state.multiline_buffer.push_str(line);
+        repl.state.multiline_buffer.push('\n');
+        repl.input.clear();
+        repl.completion_ui.completion.clear();
+        repl.ai_ui.suggestion_manager.clear();
+
+        write_command_boundary(b"\r\n");
+        let mut renderer = TerminalRenderer::new();
+        repl.print_prompt(&mut renderer);
+        renderer.flush().ok();
+        return true;
+    }
+    if !repl.state.multiline_buffer.is_empty() {
+        repl.input
+            .prepend_continuation(&repl.state.multiline_buffer);
+        repl.state.multiline_buffer.clear();
+    }
+    false
+}
+
 /// Execute the current content of the input buffer.
 pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
     debug!(
@@ -35,31 +63,8 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
         repl.input.as_str()
     );
 
-    // Multiline Check
-    {
-        let current_input = repl.input.as_str().to_string();
-        let combined_input = repl.state.logical_input(&current_input);
-
-        if crate::ai_task_input::classify(&combined_input).is_none()
-            && crate::parser::is_incomplete_input(&combined_input)
-        {
-            repl.state.multiline_buffer.push_str(&current_input);
-            repl.state.multiline_buffer.push('\n');
-            repl.input.clear();
-            repl.completion_ui.completion.clear();
-            repl.ai_ui.suggestion_manager.clear();
-
-            write_command_boundary(b"\r\n");
-            let mut renderer = TerminalRenderer::new();
-            repl.print_prompt(&mut renderer);
-            renderer.flush().ok();
-            return Ok(());
-        } else if !repl.state.multiline_buffer.is_empty() {
-            // Complete!
-            repl.input
-                .prepend_continuation(&repl.state.multiline_buffer);
-            repl.state.multiline_buffer.clear();
-        }
+    if continue_incomplete_input(repl) {
+        return Ok(());
     }
 
     let task_shortcut = crate::ai_task_input::classify(repl.input.as_str()).is_some();
@@ -448,6 +453,9 @@ fn apply_observed_output_to_block(block: &mut CommandBlock, output: &ObservedOut
 
 /// Execute the current content of the input buffer in the background.
 pub(crate) async fn handle_execute_background(repl: &mut Repl<'_>) -> Result<()> {
+    if continue_incomplete_input(repl) {
+        return Ok(());
+    }
     repl.input.completion.take();
     repl.stop_history_mode();
     print!("\r\n");
@@ -601,12 +609,12 @@ pub(crate) fn handle_interrupt(repl: &mut Repl<'_>) -> Result<()> {
         // 130 is the standard exit code for SIGINT
         write_terminal_control(&super::super::shell_integration::command_finished(130));
 
-        repl.print_prompt(&mut renderer);
-        renderer.flush().ok();
         repl.input.clear();
         repl.state.multiline_buffer.clear();
         repl.ai_ui.suggestion_manager.clear();
         repl.stop_history_mode();
+        repl.print_prompt(&mut renderer);
+        renderer.flush().ok();
         Ok(())
     }
 }

@@ -57,17 +57,7 @@ fn count(bytes: &[u8], needle: &[u8]) -> usize {
     bytes.windows(needle.len()).filter(|w| *w == needle).count()
 }
 
-#[test]
-fn hostile_cwd_is_data_on_owned_pty_and_redraw_keeps_markers() {
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("config/dogesh");
-    fs::create_dir_all(&config).unwrap();
-    fs::write(config.join("config.lisp"), "(pref-status-line t)\n").unwrap();
-    let cwd = root
-        .path()
-        .join("repo\x07\x1b]52;c;payload\x1b\\\r\n\u{85}\u{9c}日本 %?#");
-    fs::create_dir(&cwd).unwrap();
-    fs::create_dir(cwd.join(".git")).unwrap();
+fn start_capture(root: &tempfile::TempDir, cwd: &std::path::Path) -> Capture {
     let pty = openpty(
         Some(&Winsize {
             ws_row: 40,
@@ -81,10 +71,10 @@ fn hostile_cwd_is_data_on_owned_pty_and_redraw_keeps_markers() {
     let master = File::from(pty.master);
     let slave = File::from(pty.slave);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_dogesh"));
-    cmd.current_dir(&cwd)
+    cmd.current_dir(cwd)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .envs(common::process::contract_env(&root))
+        .envs(common::process::contract_env(root))
         .env("TERM", "xterm")
         .env("VISUAL", "true")
         .stdin(Stdio::from(slave.try_clone().unwrap()))
@@ -101,12 +91,26 @@ fn hostile_cwd_is_data_on_owned_pty_and_redraw_keeps_markers() {
         assert!(flags >= 0);
         assert!(libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0);
     }
-    let mut capture = Capture {
+    Capture {
         child: cmd.spawn().unwrap(),
         master,
         bytes: vec![],
         file: File::create(root.path().join("terminal.bin")).unwrap(),
-    };
+    }
+}
+
+#[test]
+fn hostile_cwd_is_data_on_owned_pty_and_redraw_keeps_markers() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/dogesh");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.lisp"), "(pref-status-line t)\n").unwrap();
+    let cwd = root
+        .path()
+        .join("repo\x07\x1b]52;c;payload\x1b\\\r\n\u{85}\u{9c}日本 %?#");
+    fs::create_dir(&cwd).unwrap();
+    fs::create_dir(cwd.join(".git")).unwrap();
+    let mut capture = start_capture(&root, &cwd);
     let a = b"\x1b]133;A\x1b\\";
     let b = b"\x1b]133;B\x1b\\";
     let scroll_region = b"\x1b[1;39r";
@@ -160,4 +164,64 @@ fn hostile_cwd_is_data_on_owned_pty_and_redraw_keeps_markers() {
     assert_eq!(count(&capture.bytes, a), 1);
     assert_eq!(count(&capture.bytes, b), 1);
     assert!(cwd.is_dir());
+}
+
+#[test]
+fn background_submit_respects_continuation_and_short_circuit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell.master.write_all(b"false &&\x1b\r").unwrap();
+    shell.pump(|b| count(b, b"..> ") > 0);
+    shell
+        .master
+        .write_all(b"echo wrong > skipped\x1b\r")
+        .unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+    shell.master.write_all(b"wait\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 3);
+    assert!(!root.path().join("skipped").exists());
+    let before = shell.bytes.len();
+    shell.master.write_all(b"true &&\r").unwrap();
+    shell.pump(|b| count(&b[before..], b"..> ") > 0);
+    shell.master.write_all(b"echo yes > ran\x1b\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 4);
+    shell.master.write_all(b"wait\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 5);
+    assert_eq!(
+        fs::read_to_string(root.path().join("ran")).unwrap(),
+        "yes\n"
+    );
+}
+
+#[test]
+fn clearing_and_interrupting_restore_the_right_draft_and_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    // Undo the X after clearing. The cursor should return between a and b.
+    shell
+        .master
+        .write_all(b"echo ab\x1b[DX\x0c\x1fY\x05 > result\r")
+        .unwrap();
+    shell.pump(|b| count(b, prompt) >= 2);
+    assert_eq!(
+        fs::read_to_string(root.path().join("result")).unwrap(),
+        "aYb\n"
+    );
+    assert_eq!(count(&shell.bytes, prompt), 2);
+    shell.master.write_all(b"false &&\r").unwrap();
+    shell.pump(|b| count(b, b"..> ") > 0);
+    let before = shell.bytes.len();
+    shell.master.write_all(b"\x03").unwrap();
+    shell.pump(|b| count(&b[before..], prompt) == 1);
+    assert_eq!(count(&shell.bytes[before..], b"..> "), 0);
+    shell.master.write_all(b"echo fresh > next\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 4);
+    assert_eq!(
+        fs::read_to_string(root.path().join("next")).unwrap(),
+        "fresh\n"
+    );
 }

@@ -280,7 +280,7 @@ async fn external_editor_reads_the_full_draft_and_preserves_unmodified_newlines(
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
-    let editor = dir.path().join("fixture-editor");
+    let editor = dir.path().join("fixture editor");
     // Capture the input beside the helper. Simulate editors that rewrite the
     // file by rename, append a final newline, clear it, or exit unsuccessfully.
     std::fs::write(
@@ -313,8 +313,10 @@ esac
         repl.input.move_to(1);
         let (_, spans) = placeholder::expand("{{first}} / {{second}}");
         repl.state.placeholders = placeholder::PlaceholderState::new(&spans, 0);
-        env.write()
-            .set_shell_var("VISUAL".into(), format!("{} {mode}", editor.display()));
+        env.write().set_shell_var(
+            "VISUAL".into(),
+            shell_words::join([editor.to_str().unwrap(), mode]),
+        );
         let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
         repl.handle_key_event(&ctrl('x')).await.unwrap();
         let ReplControlFlow::RunInteractive(edit) =
@@ -344,4 +346,19 @@ esac
             assert_eq!(repl.input.cursor(), spans[1].start, "{mode}");
         }
     }
+}
+
+#[tokio::test]
+async fn clear_screen_allows_the_current_argument_hint_to_be_repainted() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut shell = Shell::new(Environment::new_synthetic());
+    let mut repl = Repl::new(&mut shell);
+    repl.input.reset("git log --oneline".into());
+    repl.ai_ui.last_explanation = Some("display one line per commit".into());
+    repl.handle_key_event(&KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(repl.ai_ui.last_explanation.is_none());
+    assert_eq!(repl.input.as_str(), "git log --oneline");
 }

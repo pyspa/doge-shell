@@ -423,7 +423,9 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
             return Ok(ReplControlFlow::ExecuteCurrentInput);
         }
         KeyAction::ExecuteBackground => {
-            if crate::ai_task_input::classify(repl.input.as_str()).is_some() {
+            if crate::ai_task_input::classify(&repl.state.logical_input(repl.input.as_str()))
+                .is_some()
+            {
                 return Ok(ReplControlFlow::ExecuteCurrentInput);
             }
             execution::handle_execute_background(repl).await?;

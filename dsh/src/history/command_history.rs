@@ -172,8 +172,8 @@ pub struct CommandEvent {
 
 /// Message types for background history writer.
 enum HistoryMsg {
-    /// Wait for earlier live writes before a synchronous import transaction.
-    Flush(Sender<()>),
+    /// Wait for queued writes and return the occurrence deltas that remained in memory.
+    Flush(Sender<HashMap<String, FailedOccurrences>>),
     WriteBatch {
         entries: Vec<(String, i64)>,
         context: Option<String>,

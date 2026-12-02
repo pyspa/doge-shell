@@ -77,10 +77,11 @@ pub(crate) fn handle_open_block_browser(repl: &mut Repl<'_>) -> Result<ReplContr
 pub(crate) fn handle_clear_screen(repl: &mut Repl<'_>) -> Result<ReplControlFlow> {
     let mut renderer = TerminalRenderer::new();
     queue!(renderer, Clear(ClearType::All), cursor::MoveTo(0, 0)).ok();
-    repl.print_prompt(&mut renderer);
+    // The explanation is drawn below the draft and was erased too.
+    repl.ai_ui.last_explanation = None;
+    crate::repl::render::redraw_prompt(repl, &mut renderer);
+    repl.print_input(&mut renderer, false, false);
     renderer.flush().ok();
-    repl.input.clear();
-    repl.ai_ui.suggestion_manager.clear();
     // `Clear(All)` wipes the status line's reserved row as well — the scroll
     // region does not protect against erasure — so force a repaint.
     repl.terminal_ui.status_line.borrow_mut().invalidate();

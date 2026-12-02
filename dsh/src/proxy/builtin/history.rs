@@ -36,33 +36,26 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
 
     if let Some(history) = &shell.cmd_history {
         let mut history = history.lock();
-        let result = write_query(&history, ctx, &options, &query, false);
+        let result = write_query(&mut history, ctx, &options, &query);
         if result.is_ok() {
             history.reset_index();
         }
         return result;
     }
 
-    let history = if shell.allow_saved_history_query {
+    let mut history = if shell.allow_saved_history_query {
         History::open_saved()?
     } else {
         History::new()
     };
-    write_query(
-        &history,
-        ctx,
-        &options,
-        &query,
-        shell.allow_saved_history_query,
-    )
+    write_query(&mut history, ctx, &options, &query)
 }
 
 fn write_query(
-    history: &History,
+    history: &mut History,
     ctx: &Context,
     options: &HistoryOptions,
     query: &HistoryQuery,
-    saved: bool,
 ) -> Result<()> {
     if let Some(author) = options.author.as_deref() {
         let events = history.search_command_events(Some(author), query)?;
@@ -76,13 +69,9 @@ fn write_query(
         return Ok(());
     }
 
-    let entries = if saved {
-        history
-            .search_saved_entries(query)
-            .context("cannot read saved history")?
-    } else {
-        history.search_entries(query)
-    };
+    let entries = history
+        .search_all_entries(query)
+        .context("cannot read saved history")?;
     if options.json {
         ctx.write_stdout(&serde_json::to_string(&entries)?)?;
     } else {

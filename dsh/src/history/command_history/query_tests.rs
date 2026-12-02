@@ -7,6 +7,127 @@ fn history_at(dir: &std::path::Path) -> History {
 }
 
 #[test]
+fn explicit_search_during_startup_includes_local_commands_before_and_after_schema_creation()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.db");
+    std::fs::File::create(&path)?;
+    let reader = Db::open_read_only(&path)?;
+    let mut startup = History::new_for_startup();
+    startup.write_batch(vec![("overlap".into(), 3), ("local".into(), 4)])?;
+    let query = HistoryQuery::default();
+    let entries = |rows: Vec<Entry>| {
+        rows.into_iter()
+            .map(|e| (e.entry, e.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        entries(startup.search_during_startup(&reader, &query)?),
+        [("local".into(), 1), ("overlap".into(), 1)]
+    );
+    let mut saved = history_at(dir.path());
+    saved.write_batch(vec![("old".into(), 1), ("overlap".into(), 2)])?;
+    assert_eq!(
+        entries(startup.search_during_startup(&reader, &query)?),
+        [
+            ("local".into(), 1),
+            ("overlap".into(), 2),
+            ("old".into(), 1)
+        ]
+    );
+    // An absent local baseline must not make a limited search decode older rows.
+    saved.db.as_ref().unwrap().get_connection().execute(
+        "UPDATE command_history SET duration_ms = 'malformed' WHERE command = 'old'",
+        [],
+    )?;
+    saved.write_batch(vec![("valid recent".into(), 5)])?;
+    let limited = HistoryQuery {
+        limit: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        startup.search_during_startup(&reader, &limited)?[0].entry,
+        "valid recent"
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_search_reads_beyond_the_live_window_and_observes_new_writes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut history = history_at(dir.path());
+    history.write_batch(vec![("old unique".into(), 1), ("recent".into(), 2)])?;
+    history.load_recent(1)?;
+    history.start_background_writer();
+    history.write_batch(vec![("queued".into(), 3)])?;
+    let query = HistoryQuery {
+        text: Some("old unique".into()),
+        limit: Some(1),
+        ..Default::default()
+    };
+    assert!(history.search_entries(&query).is_empty());
+    assert_eq!(history.search_all_entries(&query)?[0].entry, "old unique");
+    let all = history.search_all_entries(&HistoryQuery::default())?;
+    assert_eq!(
+        all.iter().map(|e| e.entry.as_str()).collect::<Vec<_>>(),
+        ["queued", "recent", "old unique"]
+    );
+    assert_eq!(all[0].count, 1);
+    Ok(())
+}
+
+#[test]
+fn explicit_search_merges_failed_writes_before_filtering_and_limiting() -> Result<()> {
+    for background in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let mut history = history_at(dir.path());
+        history.write_batch(vec![
+            ("same".into(), 1),
+            ("same".into(), 2),
+            ("other".into(), 3),
+        ])?;
+        history.load_recent(1)?;
+        let db = history.db.clone().unwrap();
+        db.get_connection().execute_batch(
+            "CREATE TRIGGER refuse_insert BEFORE INSERT ON command_history BEGIN SELECT RAISE(ABORT, 'fixture'); END;
+             CREATE TRIGGER refuse_update BEFORE UPDATE ON command_history BEGIN SELECT RAISE(ABORT, 'fixture'); END;")?;
+        if background {
+            history.start_background_writer();
+        }
+        let write = history.write_batch(vec![("same".into(), 4), ("new".into(), 4)]);
+        assert_eq!(write.is_ok(), background);
+        history.record_outcome(
+            "same",
+            HistoryMetadata {
+                exit_code: Some(9),
+                ..Default::default()
+            },
+        )?;
+        let query = HistoryQuery {
+            status: HistoryStatusFilter::Failure,
+            limit: Some(1),
+            ..Default::default()
+        };
+        let failed = history.search_all_entries(&query)?;
+        assert_eq!(failed.len(), 1);
+        assert_eq!(
+            (
+                failed[0].entry.as_str(),
+                failed[0].count,
+                failed[0].exit_code
+            ),
+            ("same", 3, Some(9))
+        );
+        let all = history.search_all_entries(&HistoryQuery::default())?;
+        assert_eq!(
+            all.iter().map(|e| e.entry.as_str()).collect::<Vec<_>>(),
+            ["new", "same", "other"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn event_query_missing_context_and_limit_follow_entry_matcher() {
     let dir = tempfile::tempdir().unwrap();
     let history = history_at(dir.path());

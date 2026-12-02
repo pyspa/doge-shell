@@ -430,7 +430,8 @@ history --author human --json
 
 `--scope` accepts `global`, `session`, `cwd`, and `project`. Search words form one phrase, so `history git status` and `history --query "git status"` return the same matches.
 Use `history -- --status` to search for a literal flag. Invalid filters produce a diagnostic and exit status 1.
-The default result limit is 200, with a minimum of one.
+The aggregate search includes the full saved history and any entries still in memory.
+The limit applies after filtering and defaults to 200, with a minimum of one.
 
 The aggregate history remains the default. To opt in to the append-only command
 ledger, add `(pref-command-ledger "metadata")` to `config.lisp`; use `"output"`
@@ -517,7 +518,7 @@ include setup.sh
 - `Ctrl+D` - End of input (exit) on an empty line, delete the character under the cursor otherwise
 - `Ctrl+Z` - Suspend the running command; on an empty prompt, resume the most recently stopped job
 - `Ctrl+O` - Open the [Block Browser](#block-browser) over this session's commands and their output
-- `Ctrl+L` - Clear screen
+- `Ctrl+L` - Clear the screen and redraw the current draft, preserving the cursor and undo history
 - `Home` / `End` - Move to the beginning / end of the line (same as `Ctrl+A` / `Ctrl+E`)
 - `Delete` - Delete the character under the cursor
 - `Ctrl+K` - Delete from cursor to end of line
@@ -531,11 +532,11 @@ include setup.sh
 - `Alt+n` / `Alt+p` - Jump to the next / previous `{{placeholder}}` of an inserted snippet
 - `Alt+x` - Open Command Palette
 - `Esc` (double press) - Toggle `sudo` prefix for the current command
-- `Ctrl+x Ctrl+e` - Edit the complete command, including continuation lines, in `$VISUAL` or `$EDITOR`. Closing without changes preserves the cursor and undo history
+- `Ctrl+x Ctrl+e` - Edit the complete command, including continuation lines, in `$VISUAL` or `$EDITOR`. Quote paths or arguments containing spaces in the editor setting. Closing without changes preserves the cursor and undo history
 
 All of the above are defaults and can be changed — see [Custom Key Bindings](#custom-key-bindings).
 
-- `Alt+Enter` - Execute command in background
+- `Alt+Enter` - Run the complete command in the background. An unfinished command opens a continuation prompt
 - `Alt+s` - Force AI suggestion
 - `Alt+e` - Explain the current command with AI
 - `Alt+[` / `Alt+]` - Rotate through suggestions

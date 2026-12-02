@@ -10,7 +10,9 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let mut history = crate::history::History::new();
         history.db = Some(crate::db::Db::new(dir.path().join("history.db")).unwrap());
-        history.add_test_entry("aggregate control");
+        history
+            .write_batch(vec![("aggregate control".into(), 1)])
+            .unwrap();
         let mut shell = Shell::new(crate::environment::Environment::new());
         shell.session_id = "current-session".into();
         shell.cmd_history = Some(std::sync::Arc::new(parking_lot::Mutex::new(history)));

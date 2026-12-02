@@ -53,14 +53,7 @@ impl History {
             return Ok(count);
         };
 
-        if let Some(sender) = &self.sender {
-            let (done, waited) = mpsc::channel();
-            sender
-                .send(HistoryMsg::Flush(done))
-                .map_err(|_| anyhow::anyhow!("command history writer disconnected"))?;
-            waited.recv()?;
-        }
-        self.drain_persistence_acks();
+        self.flush_writer()?;
         let context = get_current_context();
         let mut conn = db.get_connection();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

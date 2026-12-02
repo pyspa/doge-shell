@@ -79,6 +79,19 @@ impl History {
         entries
     }
 
+    pub(super) fn flush_writer(&mut self) -> Result<HashMap<String, FailedOccurrences>> {
+        let Some(sender) = &self.sender else {
+            return Ok(self.failed_occurrences.clone());
+        };
+        let (done, waited) = mpsc::channel();
+        sender
+            .send(HistoryMsg::Flush(done))
+            .map_err(|_| anyhow::anyhow!("command history writer disconnected"))?;
+        let failed = waited.recv()?;
+        self.drain_persistence_acks();
+        Ok(failed)
+    }
+
     /// Start the background writer thread.
     pub fn start_background_writer(&mut self) {
         if let Some(db_clone) = self.db.clone() {
@@ -93,7 +106,7 @@ impl History {
                 while let Ok(msg) = rx.recv() {
                     match msg {
                         HistoryMsg::Flush(complete) => {
-                            let _ = complete.send(());
+                            let _ = complete.send(failed_occurrences.clone());
                         }
                         HistoryMsg::WriteBatch {
                             entries,

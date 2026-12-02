@@ -42,22 +42,21 @@ pub fn launch_editor(
     editor: Option<&str>,
     path: &std::path::Path,
 ) -> Result<()> {
-    // Determine the editor command
-    // Order: $VISUAL -> $EDITOR -> emacsclient -nw -> vim -> nano
     let editor_cmd = editor_command_for(snapshot, visual, editor);
-
-    // Validated launch: keep the existing whitespace split, so editor
-    // commands with arguments (`emacsclient -nw`, `code -n`) keep working.
-    // Only the executable resolution moved to the runtime authority.
-    let parts: Vec<&str> = editor_cmd.split_whitespace().collect();
-    if parts.is_empty() {
-        return Err(anyhow::anyhow!("No editor found"));
-    }
-
+    anyhow::ensure!(!editor_cmd.contains('\0'), "NUL in editor command");
+    // An editor setting is an argv list. Protect literal '#' from shell_words'
+    // comment handling with a byte that cannot occur in a process argument.
+    let protected = editor_cmd.replace('#', "\0");
+    let parts = shell_words::split(&protected)
+        .context("Invalid quoting in editor command")?
+        .into_iter()
+        .map(|part| part.replace('\0', "#"))
+        .collect::<Vec<_>>();
+    let (program, args) = parts.split_first().context("No editor found")?;
     let status = snapshot
-        .std_command(parts[0])
-        .ok_or_else(|| anyhow::anyhow!("No editor found"))?
-        .args(&parts[1..])
+        .std_command(program)
+        .context("No editor found")?
+        .args(args)
         .arg(path)
         .status()
         .context("Failed to launch editor")?;
@@ -133,6 +132,27 @@ mod tests {
         let snapshot = empty_snapshot();
         // No logical editor and nothing on the empty logical PATH: nano.
         assert_eq!(editor_command_for(&snapshot, Some("  "), Some("")), "nano");
+    }
+
+    #[test]
+    fn editor_receives_quoted_and_empty_arguments_without_interpretation() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let editor = dir.path().join("test editor");
+        std::fs::write(
+            &editor,
+            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" > \"$6\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = format!(
+            "{} $HOME #draft --wait",
+            shell_words::join([editor.to_str().unwrap(), "two words", ""])
+        );
+        let text = edit_file(&empty_snapshot(), Some(&command), None, "", "sh").unwrap();
+        assert_eq!(text, "6\ntwo words\n\n$HOME\n#draft\n--wait\n");
+        let bad = edit_file(&empty_snapshot(), Some("'unclosed"), None, "", "sh").unwrap_err();
+        assert!(bad.to_string().contains("quoting"));
     }
 
     #[test]

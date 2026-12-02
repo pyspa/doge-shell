@@ -530,3 +530,127 @@ async fn automatic_completion_respects_input_regions_and_history_context() {
         assert_eq!(repl.state.multiline_buffer, prefix);
     }
 }
+
+#[tokio::test]
+async fn tab_edits_only_the_active_command_substitution_word() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("$(rg --context-local"), "").unwrap();
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+
+    let hook_calls = Rc::new(RefCell::new(0));
+    let calls = Rc::clone(&hook_calls);
+    let hook = Value::NativeClosure(Rc::new(RefCell::new(move |_, _| {
+        *calls.borrow_mut() += 1;
+        Ok(Value::NIL)
+    })));
+    repl.shell.lisp_engine.borrow().env.borrow_mut().define(
+        "*completion-hooks*".into(),
+        Value::List([hook].into_iter().collect()),
+    );
+
+    for (prefix, marked, expected) in [
+        ("", "cat $(rg --context-§)", "cat $(rg --context-separator)"),
+        (
+            "",
+            "cat \"$(rg --context-§)\"",
+            "cat \"$(rg --context-separator)\"",
+        ),
+        (
+            "",
+            "echo 界$(echo | rg --context-§)後",
+            "echo 界$(echo | rg --context-separator)後",
+        ),
+        (
+            "",
+            "echo $(echo $(sudo rg --context-§))",
+            "echo $(echo $(sudo rg --context-separator))",
+        ),
+        ("", "cat $(rg --context-§", "cat $(rg --context-separator"),
+        ("cat $(rg \\\n", "--context-§)", "--context-separator)"),
+        ("", "cat $(rg --context-)§", "cat $(rg --context-)"),
+        ("", "cat '$(rg --context-§", "cat '$(rg --context-local"),
+        (
+            "",
+            r"cat \$\(rg\ --context-§",
+            r"cat \$\(rg\ --context-local",
+        ),
+    ] {
+        repl.state.multiline_buffer = prefix.into();
+        let cursor = marked[..marked.find('§').unwrap()].chars().count();
+        let original = marked.replace('§', "");
+        repl.input.reset(original.clone());
+        repl.input.move_to(cursor);
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), expected, "{marked}");
+        assert_eq!(repl.state.multiline_buffer, prefix);
+        if expected != original {
+            assert!(repl.input.undo());
+            assert_eq!(repl.input.as_str(), original);
+            assert_eq!(repl.input.cursor(), cursor);
+        }
+    }
+    assert_eq!(
+        *hook_calls.borrow(),
+        2,
+        "only the literal cases use the outer hook"
+    );
+}
+
+#[tokio::test]
+async fn tab_protects_dash_prefixed_legacy_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("-zzdir-only")).unwrap();
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    repl.input.reset("zzdir".into());
+    handle_trigger_completion(&mut repl).await.unwrap();
+    assert_eq!(repl.input.as_str(), "./-zzdir-only");
+}
+
+#[tokio::test]
+async fn right_arrow_can_extend_an_exact_completion_match() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("zzfile"), "").unwrap();
+    std::fs::write(dir.path().join("zzfile-long"), "").unwrap();
+    std::fs::write(dir.path().join("zzfile\n"), "").unwrap();
+    std::fs::write(dir.path().join("zzquoted-\\"), "").unwrap();
+    std::fs::write(dir.path().join("zzquoted-long"), "").unwrap();
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    {
+        let mut env = repl.shell.environment.write();
+        env.set_executable_names(vec![
+            "zzprobe".into(),
+            "zzprobe\n".into(),
+            "zzprobe-long".into(),
+        ]);
+    }
+    for (input, suffix) in [
+        ("cat zzfile", "-long"),
+        ("cat 'zzquoted", "-long"),
+        ("(mcp-cle", "ar"),
+        ("rg --context", "-separator"),
+        ("zzprobe", "-long"),
+    ] {
+        repl.input.reset(input.into());
+        repl.print_input(&mut Vec::new(), false, true);
+        assert_eq!(repl.inline_suggestion_suffix(), Some(suffix), "{input}");
+        repl.handle_key_event(&KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert_eq!(repl.input.as_str(), format!("{input}{suffix}"));
+    }
+}

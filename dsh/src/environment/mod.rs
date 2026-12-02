@@ -624,10 +624,17 @@ fn scan_executables(
             if !(ft.is_file() || ft.is_symlink()) {
                 continue;
             }
-            let Some(meta) = scan_part(entry.metadata(), strict, &mut failure) else {
+            let metadata = if ft.is_symlink() {
+                // Unix symlink mode bits say nothing about the target.
+                std::fs::metadata(entry.path())
+            } else {
+                entry.metadata()
+            };
+            let Some(meta) = scan_part(metadata, strict, &mut failure) else {
                 continue;
             };
-            if meta.permissions().mode() & 0o111 != 0
+            if meta.is_file()
+                && meta.permissions().mode() & 0o111 != 0
                 && let Some(name) = entry.file_name().to_str()
             {
                 names.insert(name.to_string());
@@ -652,6 +659,8 @@ pub(crate) struct PathCacheSignature {
     modified_secs: Option<u64>,
     len: u64,
 }
+
+const EXECUTABLE_NAMES_CACHE_VERSION: u8 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ExecutableNamesCache {
@@ -695,7 +704,9 @@ pub fn load_cached_executables(paths: &[String]) -> Option<Vec<String>> {
     let path = executable_cache_path().ok()?;
     let contents = std::fs::read_to_string(path).ok()?;
     let cache: ExecutableNamesCache = serde_json::from_str(&contents).ok()?;
-    if cache.version == 1 && cache.paths == executable_cache_signature(paths) {
+    if cache.version == EXECUTABLE_NAMES_CACHE_VERSION
+        && cache.paths == executable_cache_signature(paths)
+    {
         Some(cache.names)
     } else {
         None
@@ -711,7 +722,7 @@ pub(crate) fn save_cached_executables_with_signature(
     paths: &[PathCacheSignature],
 ) -> Result<()> {
     let cache = ExecutableNamesCache {
-        version: 1,
+        version: EXECUTABLE_NAMES_CACHE_VERSION,
         paths: paths.to_vec(),
         names: names.to_vec(),
     };

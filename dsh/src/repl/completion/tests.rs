@@ -327,7 +327,10 @@ fn fallback_completion_extends_only_a_literal_command_at_line_end() {
             Some("echo 日本語 | audit-space\\ name"),
         ),
         ("echo audit-sp", None),
-        ("echo a && audit-space\\ name", None),
+        (
+            "echo a && audit-space\\ name",
+            Some("echo a && audit-space\\ names"),
+        ),
         ("echo a && audit-esc", None),
         ("echo a && $VAR'audit-sp'", None),
     ] {

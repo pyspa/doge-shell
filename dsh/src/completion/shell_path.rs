@@ -111,6 +111,12 @@ pub(crate) fn format_path_for_token(path: &str, raw_token: &str) -> String {
     }
 }
 
+/// A trailing backslash needs double quotes in doge's grammar. Such a
+/// candidate cannot be appended inside an already typed single quote.
+pub(crate) fn preserves_path_quote(raw: &str, candidate: &str) -> bool {
+    !candidate.ends_with('\\') || !matches!(detect_style(raw), ShellPathStyle::SingleQuoted { .. })
+}
+
 pub fn format_candidates_for_token(
     candidates: Vec<Candidate>,
     raw_token: Option<&str>,
@@ -302,6 +308,24 @@ pub(crate) fn quote_at_end(raw: &str) -> Option<char> {
     quote
 }
 
+/// The option name can open a quote before the selected value begins.
+pub(crate) fn inherited_completion_quote(input: &str, start: usize) -> Option<char> {
+    if input.chars().take(start).last() != Some('=') {
+        return None;
+    }
+    let token = super::shell_token::token_at_char_cursor(
+        input,
+        start,
+        super::shell_token::SeparatorMode::CompletionRange,
+    )?;
+    let prefix: String = input
+        .chars()
+        .skip(token.char_start)
+        .take(start - token.char_start)
+        .collect();
+    quote_at_end(&prefix)
+}
+
 /// Decode a selector query with the same inherited quote context as insertion.
 pub(crate) fn query_for_range(input: &str, start: usize, end: usize) -> String {
     let raw: String = input
@@ -309,23 +333,11 @@ pub(crate) fn query_for_range(input: &str, start: usize, end: usize) -> String {
         .skip(start)
         .take(end.saturating_sub(start))
         .collect();
-    if input.chars().take(start).last() == Some('=')
-        && let Some(token) = super::shell_token::token_at_char_cursor(
-            input,
-            start,
-            super::shell_token::SeparatorMode::CompletionRange,
-        )
-    {
-        let prefix: String = input
-            .chars()
-            .skip(token.char_start)
-            .take(start - token.char_start)
-            .collect();
-        if let Some(quote) = quote_at_end(&prefix) {
-            return decode_literal_word(&format!("{quote}{raw}"));
-        }
+    if let Some(quote) = inherited_completion_quote(input, start) {
+        decode_literal_word(&format!("{quote}{raw}"))
+    } else {
+        decode_literal_word(&raw)
     }
-    decode_literal_word(&raw)
 }
 
 /// Inline values can start inside a quote opened by their option name, e.g.
@@ -336,31 +348,12 @@ pub(crate) fn format_candidates_for_range(
     input: &str,
     range: crate::completion::integrated::CompletionReplacementRange,
 ) -> Vec<Candidate> {
-    use super::shell_token::{self, SeparatorMode};
     let raw: String = input
         .chars()
         .skip(range.start)
         .take(range.end - range.start)
         .collect();
-    // Whole-word completion is the hot ghost path; only inline values inherit
-    // quote context from outside their replacement range.
-    if input.chars().take(range.start).last() != Some('=') {
-        return format_candidates_for_token(candidates, Some(&raw));
-    }
-    let token =
-        shell_token::token_at_char_cursor(input, range.start, SeparatorMode::CompletionRange);
-    let prefix: String = token
-        .as_ref()
-        .map(|token| {
-            input
-                .chars()
-                .skip(token.char_start)
-                .take(range.start - token.char_start)
-                .collect()
-        })
-        .unwrap_or_default();
-    let quote = quote_at_end(&prefix);
-    let Some(quote) = quote else {
+    let Some(quote) = inherited_completion_quote(input, range.start) else {
         return format_candidates_for_token(candidates, Some(&raw));
     };
     let style = format!("{quote}{raw}");

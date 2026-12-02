@@ -4,11 +4,10 @@ use super::{
     Candidate, CompletionFrameworkKind, CompletionSelection, Repl, select_completion_items,
 };
 use crate::completion::cache::CompletionCache;
-use crate::completion::commands::{deduplicate_candidates, get_commands};
+use crate::completion::commands::get_commands;
 use crate::completion::fuzzy::fuzzy_match_score;
 use crate::completion::session_commands::session_command_names;
-use skim::SkimItem;
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fs::read_dir;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -21,7 +20,7 @@ static LEGACY_COMPLETION_CACHE: LazyLock<CompletionCache<Candidate>> =
 
 pub(super) async fn completion_from_current_with_prompt(
     repl: &Repl<'_>,
-    snapshot: &LegacyCompletionSnapshot,
+    snapshot: LegacyCompletionSnapshot,
     query: Option<&str>,
     raw_token: Option<&str>,
     prompt_text: &str,
@@ -30,30 +29,42 @@ pub(super) async fn completion_from_current_with_prompt(
 ) -> CompletionSelection {
     let raw_query = query.unwrap_or_default();
     let query = crate::completion::shell_path::decode_literal_word(raw_query);
-    let Some(mut data) =
-        cached_current_context_candidates(snapshot, raw_query, &LEGACY_COMPLETION_CACHE).await
-    else {
-        return CompletionSelection::None;
-    };
-    if snapshot.command && !query.contains('/') && query != "~" {
-        let mut names = session_command_names(
+    let mut names = if snapshot.command && !query.contains('/') && query != "~" {
+        session_command_names(
             repl.shell,
             raw_token
                 .is_none_or(|raw| crate::completion::shell_path::decode_literal_word(raw) == raw),
             |name| fuzzy_match_score(name, &query).is_some(),
-        );
-        names.append(&mut data.items);
-        data.items = deduplicate_candidates(names);
-        if data
-            .items
+        )
+    } else {
+        Vec::new()
+    };
+    let snapshot = LegacyCompletionSnapshot {
+        session_prefix: names
             .iter()
-            .any(|item| item.output().starts_with(&query))
+            .any(|item| item.get_display_name().starts_with(&query)),
+        ..snapshot
+    };
+    let Some(mut data) =
+        cached_current_context_candidates(&snapshot, raw_query, &LEGACY_COMPLETION_CACHE).await
+    else {
+        return CompletionSelection::None;
+    };
+    if snapshot.command && !query.contains('/') && query != "~" {
+        names.append(&mut data.items);
+        let mut seen = HashSet::new();
+        names.retain(|item| seen.insert(item.get_display_name().to_owned()));
+        if names
+            .iter()
+            .any(|item| item.get_display_name().starts_with(&query))
         {
-            data.items.retain(|item| item.output().starts_with(&query));
+            names.retain(|item| item.get_display_name().starts_with(&query));
         }
+        data.items = names;
     }
+    let items = crate::completion::shell_path::format_candidates_for_token(data.items, raw_token);
     select_completion_items(
-        data.items,
+        items,
         data.selection_query.as_deref(),
         prompt_text,
         input_text,
@@ -69,6 +80,7 @@ pub(super) struct LegacyCompletionSnapshot {
     home: Option<String>,
     pub(super) path_generation: u64,
     command: bool,
+    pub(super) session_prefix: bool,
     pub(super) system: Option<(
         crate::completion::generator::SystemCommandCacheTicket,
         Arc<crate::completion::dynamic::CompletionRuntime>,
@@ -103,6 +115,7 @@ impl LegacyCompletionSnapshot {
             home: environment.lookup_variable("HOME"),
             path_generation: environment.completion_state.path_generation,
             command: false,
+            session_prefix: false,
             system: None,
         }
     }
@@ -118,6 +131,7 @@ impl LegacyCompletionSnapshot {
         self.runtime.current_dir().hash(&mut scope);
         self.home.hash(&mut scope);
         self.command.hash(&mut scope);
+        self.session_prefix.hash(&mut scope);
         self.runtime.command_search_paths().hash(&mut scope);
         self.path_generation.hash(&mut scope);
         if self.system.is_some() {
@@ -150,7 +164,7 @@ pub(super) async fn cached_current_context_candidates(
     if let Some(hit) = cache.lookup_scoped_exact(scope, raw_query) {
         return Some(CurrentCompletionData {
             items: hit.candidates,
-            selection_query: Some(snapshot.expand_home(raw_query)),
+            selection_query: selection_query(snapshot, raw_query),
         });
     }
     let data = collect_current_context_candidates(snapshot, raw_query).await?;
@@ -176,25 +190,51 @@ pub(super) async fn collect_current_context_candidates(
     let expanded_path = Path::new(&expanded);
     let lookup_path = current_dir.join(expanded_path);
 
-    // Determine the path to search and query substring
-    let (search_path, path_query, only_path) = if !expanded.is_empty() && lookup_path.is_dir() {
-        (expanded_path.to_path_buf(), String::new(), true)
-    } else if let Some(parent) = expanded_path.parent() {
-        let parent_buf = parent.to_path_buf();
-        let has_parent = !parent_buf.as_os_str().is_empty();
-        if let Some(file_name) = expanded_path.file_name()
-            && let Some(file_name_str) = file_name.to_str()
-        {
-            (parent_buf, file_name_str.to_string(), has_parent)
-        } else {
-            (expanded_path.to_path_buf(), String::new(), has_parent)
-        }
+    // Decide whether an exact directory match should descend only after
+    // considering the executable names in the same command slot.
+    let bare_command = snapshot.command && !query.contains('/') && query != "~";
+    let exact_directory = !expanded.is_empty() && lookup_path.is_dir();
+    let path_revision = snapshot
+        .system
+        .as_ref()
+        .map(|_| crate::completion::generators::system::system_command_scan_status());
+    let mut commands = if bare_command {
+        collect_path_commands(snapshot, &query).await
     } else {
-        (PathBuf::new(), query.clone(), false)
+        Vec::new()
+    };
+    if exact_directory
+        && bare_command
+        && let Some(before) = path_revision
+    {
+        let after = crate::completion::generators::system::system_command_scan_status();
+        if after.pending.is_some() || before.generation != after.generation {
+            // A concurrent scan may discover more matches. Let the
+            // normal PATH feedback surface the settled publication.
+            return None;
+        }
+        if before.published != after.published {
+            // Publication may have raced with candidate collection. The
+            // settled snapshot is available now, so read it once more.
+            commands = collect_path_commands(snapshot, &query).await;
+        }
+    }
+    let command_prefix = snapshot.session_prefix
+        || commands
+            .iter()
+            .any(|candidate| candidate.get_display_name().starts_with(&query));
+    let descend = exact_directory && !command_prefix;
+
+    let (search_path, path_query) = if descend || expanded.ends_with('/') {
+        (expanded_path, "")
+    } else if let (Some(parent), Some(name)) = (expanded_path.parent(), expanded_path.file_name()) {
+        (parent, name.to_str()?)
+    } else {
+        (expanded_path, "")
     };
 
     // Canonicalize the path for consistent resolution
-    let lookup_dir = current_dir.join(&search_path);
+    let lookup_dir = current_dir.join(search_path);
     let canonical_path = lookup_dir.canonicalize().unwrap_or(lookup_dir);
     let canonical_str = canonical_path.display().to_string();
     let search_path_str = search_path.to_str()?.to_string();
@@ -205,43 +245,68 @@ pub(super) async fn collect_current_context_candidates(
     let mut items = get_file_completions_with_filter(
         &canonical_str,
         &search_path_str,
-        (!path_query.is_empty()).then_some(path_query.as_str()),
+        (!path_query.is_empty()).then_some(path_query),
         command_files,
     )
     .await;
 
-    if snapshot.command && !only_path {
-        let query_str = query;
-
-        let mut command_items = if let Some((ticket, runtime)) = &snapshot.system {
-            crate::completion::generators::system::SystemCommandGenerator::from_activation(
-                ticket.clone(),
-            )
-            .generate_in_background(&query_str, runtime.clone(), usize::MAX)
-            .into_iter()
-            .map(|candidate| Candidate::Item(candidate.text, "(command)".into()))
-            .collect()
-        } else {
-            // Anchor relative/empty PATH entries before crossing the worker boundary.
-            let paths: Vec<String> = snapshot
-                .runtime
-                .command_search_paths()
-                .iter()
-                .map(|path| current_dir.join(path).to_string_lossy().into_owned())
-                .collect();
-            tokio::task::spawn_blocking(move || get_commands(&paths, &query_str))
-                .await
-                .unwrap_or_default()
-        };
-
-        items.append(&mut command_items);
-        items = deduplicate_candidates(items);
+    if !descend {
+        if exact_directory && bare_command && command_prefix {
+            for item in &mut items {
+                if let Candidate::File { path, is_dir: true } = item
+                    && path == &query
+                {
+                    // Give the directory a distinct insertion from the bare
+                    // executable name when both are eligible.
+                    path.push('/');
+                }
+            }
+        }
+        commands.append(&mut items);
+        items = commands;
     }
-
     Some(CurrentCompletionData {
         items,
-        selection_query: Some(path_query),
+        selection_query: selection_query(snapshot, raw_query),
     })
+}
+
+fn selection_query(snapshot: &LegacyCompletionSnapshot, raw_query: &str) -> Option<String> {
+    let query = snapshot.expand_home(raw_query);
+    // Files are already filtered by their last component. Omitting a path
+    // query here avoids filtering their full display names a second time.
+    (!query.contains('/')).then_some(query)
+}
+
+async fn collect_path_commands(snapshot: &LegacyCompletionSnapshot, query: &str) -> Vec<Candidate> {
+    if let Some((ticket, runtime)) = &snapshot.system {
+        return crate::completion::generators::system::SystemCommandGenerator::from_activation(
+            ticket.clone(),
+        )
+        .generate_in_background(query, runtime.clone(), usize::MAX)
+        .into_iter()
+        .map(|candidate| Candidate::Item(candidate.text, "(command)".into()))
+        .collect();
+    }
+
+    // Anchor relative/empty PATH entries before crossing the worker boundary.
+    let paths: Vec<String> = snapshot
+        .runtime
+        .command_search_paths()
+        .iter()
+        .map(|path| {
+            snapshot
+                .runtime
+                .current_dir()
+                .join(path)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let query = query.to_owned();
+    tokio::task::spawn_blocking(move || get_commands(&paths, &query))
+        .await
+        .unwrap_or_default()
 }
 
 async fn get_file_completions_with_filter(
@@ -285,7 +350,7 @@ fn collect_legacy_files(
         "get_file_completions_with_filter: dir={}, prefix={}, filter_prefix={:?}",
         dir, prefix, filter_prefix
     );
-    let mut candidates_set = BTreeSet::new();
+    let mut candidates = Vec::new();
     let prefix = if !prefix.is_empty() && !prefix.ends_with('/') {
         format!("{prefix}/")
     } else {
@@ -328,19 +393,14 @@ fn collect_legacy_files(
                 {
                     continue;
                 }
-                let candidate = if !is_dir {
-                    Candidate::Item(format!("{prefix}{file_name}"), "(file)".to_string())
-                } else {
-                    Candidate::Item(format!("{prefix}{file_name}"), "(directory)".to_string())
-                };
-
-                // BTreeSet automatically handles deduplication
-                candidates_set.insert(candidate);
+                candidates.push(Candidate::File {
+                    path: format!("{prefix}{file_name}"),
+                    is_dir,
+                });
             }
         }
         Err(_err) => {}
     }
 
-    // Convert BTreeSet back to Vec to maintain the expected return type
-    candidates_set.into_iter().collect()
+    candidates
 }

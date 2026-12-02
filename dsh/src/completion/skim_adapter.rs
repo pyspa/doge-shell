@@ -123,7 +123,11 @@ impl SkimItem for Candidate {
                 }
             }
             Candidate::File { path, is_dir } => {
-                let type_indicator = if *is_dir { "/" } else { "" };
+                let type_indicator = if *is_dir && !path.ends_with('/') {
+                    "/"
+                } else {
+                    ""
+                };
                 Cow::Owned(format!("{path}{type_indicator}"))
             }
             Candidate::GitBranch { name, is_current } => {

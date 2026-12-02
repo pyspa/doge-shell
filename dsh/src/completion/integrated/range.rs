@@ -2,6 +2,7 @@
 //! a chosen candidate replaces, including the special case of an
 //! `--opt=value`/`-ovalue` option value embedded in the same token.
 use super::*;
+use crate::completion::command_segment::{CompletionScope, completion_scope};
 use crate::completion::parser;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,29 @@ pub(crate) fn editable_token_range_at_cursor(
 ) -> Option<CompletionReplacementRange> {
     let cursor_pos = cursor_pos.min(input.chars().count());
     let cursor_byte = crate::completion::command_segment::char_to_byte(input, cursor_pos);
+    match completion_scope(input, cursor_byte) {
+        CompletionScope::Outer => outer_editable_range(input, cursor_byte, editable_start),
+        CompletionScope::Opaque => None,
+        CompletionScope::Substitution(body) => {
+            let offset = input[..body.start].chars().count();
+            let range = outer_editable_range(
+                &input[body.clone()],
+                cursor_byte - body.start,
+                editable_start.saturating_sub(offset),
+            )?;
+            Some(CompletionReplacementRange {
+                start: offset + range.start,
+                end: offset + range.end,
+            })
+        }
+    }
+}
+
+fn outer_editable_range(
+    input: &str,
+    cursor_byte: usize,
+    editable_start: usize,
+) -> Option<CompletionReplacementRange> {
     let parsed = parser::CommandLineParser::new().parse(input, cursor_byte);
     let source = parsed.source.as_ref()?;
     if source.suppressed {
@@ -77,7 +101,8 @@ pub(crate) fn editable_token_range_at_cursor(
     if token_range.start >= editable_start {
         return Some(token_range);
     }
-    let (_, reference_range) = reference::Reference::at_cursor(&parsed, cursor_pos)?;
+    let (_, reference_range) =
+        reference::Reference::at_cursor(&parsed, input[..cursor_byte].chars().count())?;
     (reference_range.start >= editable_start).then_some(reference_range)
 }
 

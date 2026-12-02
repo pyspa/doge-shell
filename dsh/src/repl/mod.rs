@@ -487,6 +487,9 @@ impl<'a> Repl<'a> {
         let logical_input = self.state.logical_input(self.input.as_str());
         if !self.has_forced_inline_suggestion()
             && !completion::automatic_shell_region(&logical_input)
+            && !(self.input.completion.is_some()
+                && logical_input == self.input.as_str()
+                && self.input.completion == completion::mcp_form_suggestion(&logical_input))
         {
             return false;
         }

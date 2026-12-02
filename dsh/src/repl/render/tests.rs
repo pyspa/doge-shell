@@ -129,6 +129,8 @@ async fn executable_completion_extends_the_command_at_the_end_of_the_line() {
 
     for (line, suffix) in [
         ("auditg", "rep"),
+        ("auditgrep", "per"),
+        ("cat a && auditgrep", "per"),
         ("  auditg", "rep"),
         ("cat a && auditg", "rep"),
         ("cat a; auditg", "rep"),
@@ -156,8 +158,7 @@ async fn executable_completion_extends_the_command_at_the_end_of_the_line() {
     }
 
     for (line, cursor) in [
-        ("auditgrep", None),
-        ("cat a && auditgrep", None),
+        ("auditgrepper", None),
         ("cat a && auditg ", None),
         ("cat auditg", None),
         ("cat a ) auditg", None),

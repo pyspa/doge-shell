@@ -299,6 +299,30 @@ impl Environment {
         self.mark_path_ghost_ready();
     }
 
+    /// Find a strictly longer executable name for inline completion. Look
+    /// past an exact match while preserving the execution lookup contract.
+    pub(crate) fn search_prefix_extension(&self, prefix: &str, cwd: &Path) -> Option<String> {
+        if path_lookup_is_cacheable(&self.variable_state.paths) {
+            if self.invocation.interactive && !self.isolated_projection {
+                self.ensure_path_ghost_scan();
+            }
+            let names = self.completion_state.executable_names.read();
+            if !names.is_empty() || (self.invocation.interactive && !self.isolated_projection) {
+                let start = names.partition_point(|name| name.as_str() <= prefix);
+                return names[start..]
+                    .iter()
+                    .take_while(|name| name.starts_with(prefix))
+                    .find(|name| !name.chars().any(char::is_control))
+                    .cloned();
+            }
+        }
+
+        self.variable_state
+            .paths
+            .iter()
+            .find_map(|path| crate::dirs::search_file_extension(&cwd.join(path), prefix))
+    }
+
     /// Search for an executable name by prefix using the prewarmed cache.
     /// Returns the first matching executable name, or None if not found.
     pub fn search_prefix(&self, prefix: &str) -> Option<String> {

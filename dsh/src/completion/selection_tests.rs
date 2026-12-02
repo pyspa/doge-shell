@@ -27,7 +27,7 @@ fn legacy_public_selection_changes_with_working_directory() {
             std::env::set_current_dir(&dir).unwrap();
             let result = completion_from_current_with_prompt(
                 &repl,
-                &LegacyCompletionSnapshot::capture(&repl, &std::env::current_dir().unwrap(), false),
+                LegacyCompletionSnapshot::capture(&repl, &std::env::current_dir().unwrap(), false),
                 Some("legacy_public_scope_"),
                 Some("legacy_public_scope_"),
                 "",
@@ -144,9 +144,9 @@ fn test_fuzzy_file_completion_with_temp_dir() {
     let results = get_file_completions_with_filter_sync(dir_path, "", Some("cmp"));
     assert!(!results.is_empty());
     assert!(
-        results
-            .iter()
-            .any(|c| matches!(c, Candidate::Item(name, _) if name.contains("completion.rs")))
+        results.iter().any(
+            |c| matches!(c, Candidate::File {path: name, ..} if name.contains("completion.rs"))
+        )
     );
 
     // Test fuzzy match "cc" -> should find cache.rs (and maybe command.rs / completion.rs depending on score, but definitely cache.rs)
@@ -155,7 +155,7 @@ fn test_fuzzy_file_completion_with_temp_dir() {
     assert!(
         results_cc
             .iter()
-            .any(|c| matches!(c, Candidate::Item(name, _) if name.contains("cache.rs")))
+            .any(|c| matches!(c, Candidate::File {path: name, ..} if name.contains("cache.rs")))
     );
 
     // Test no match
@@ -191,7 +191,7 @@ fn test_get_file_completions_nonexistent_dir() {
 }
 
 #[test]
-fn test_get_file_completions_directories_labeled() {
+fn test_get_file_completions_preserves_file_kind() {
     use tempfile::tempdir;
 
     let dir = tempdir().unwrap();
@@ -208,10 +208,10 @@ fn test_get_file_completions_directories_labeled() {
     // Check labeling
     let has_dir_label = results
         .iter()
-        .any(|c| matches!(c, Candidate::Item(_, desc) if desc == "(directory)"));
+        .any(|c| matches!(c, Candidate::File { is_dir: true, .. }));
     let has_file_label = results
         .iter()
-        .any(|c| matches!(c, Candidate::Item(_, desc) if desc == "(file)"));
+        .any(|c| matches!(c, Candidate::File { is_dir: false, .. }));
     assert!(has_dir_label, "Directory should be labeled (directory)");
     assert!(has_file_label, "File should be labeled (file)");
 }
@@ -449,6 +449,7 @@ fn cold_command_tab_keeps_directories_and_refreshes_after_shared_scan() {
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     std::fs::create_dir(dir.path().join("zz-cold-dir")).unwrap();
+    std::fs::create_dir_all(dir.path().join("zz-cold-name/child")).unwrap();
     std::fs::write(dir.path().join("zz-cold-file"), "").unwrap();
     let env = crate::environment::Environment::new_synthetic();
     {
@@ -457,6 +458,10 @@ fn cold_command_tab_keeps_directories_and_refreshes_after_shared_scan() {
         environment.isolated_projection = false;
         environment.invocation.interactive = true;
     }
+    use std::os::unix::fs::PermissionsExt;
+    let competing = bin.join("zz-cold-name-long");
+    std::fs::write(&competing, "").unwrap();
+    std::fs::set_permissions(&competing, std::fs::Permissions::from_mode(0o755)).unwrap();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let worker = env
@@ -464,7 +469,7 @@ fn cold_command_tab_keeps_directories_and_refreshes_after_shared_scan() {
         .start_path_ghost_scan(move |_| {
             started_tx.send(()).unwrap();
             release_rx.recv().unwrap();
-            Ok(vec!["zz-cold-command".into()])
+            Ok(vec!["zz-cold-command".into(), "zz-cold-name-long".into()])
         })
         .unwrap();
     started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -494,8 +499,30 @@ fn cold_command_tab_keeps_directories_and_refreshes_after_shared_scan() {
             &snapshot, "zz-cold-", &cache,
         ))
         .unwrap();
+    snapshot.session_prefix = true;
+    let pending_collision = runtime.block_on(cached_current_context_candidates(
+        &snapshot,
+        "zz-cold-name",
+        &cache,
+    ));
     release_tx.send(()).unwrap();
     worker.join().unwrap();
+    assert!(
+        pending_collision.is_none(),
+        "an alias alone cannot settle the list"
+    );
+    let collision = runtime
+        .block_on(cached_current_context_candidates(
+            &snapshot,
+            "zz-cold-name",
+            &cache,
+        ))
+        .unwrap();
+    assert_eq!(
+        legacy_candidate_names(collision),
+        ["zz-cold-name-long", "zz-cold-name/"]
+    );
+    snapshot.session_prefix = false;
     for result in [first, second] {
         assert!(
             !result
@@ -591,5 +618,33 @@ async fn legacy_triggers_follow_the_argument_at_the_cursor() {
                 "{marked}: {result:?}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn bare_command_collision_offers_both_executable_names_and_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    let cwd = root.path().join("cwd");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::create_dir_all(cwd.join("zzcollision/zzchild")).unwrap();
+    for name in ["zzcollision", "zzcollision-long"] {
+        let executable = bin.join(name);
+        std::fs::write(&executable, "").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::os::unix::fs::symlink("missing", bin.join("zzcollision-invalid")).unwrap();
+    let environment = crate::environment::Environment::new_synthetic();
+    environment.write().variable_state.paths = vec![bin.to_str().unwrap().to_owned()];
+    let snapshot = legacy_test_snapshot(&environment.read(), &cwd).for_command(true);
+    let cache = CompletionCache::new(Duration::from_secs(3));
+    for _ in 0..2 {
+        let data = cached_current_context_candidates(&snapshot, "zzcollision", &cache)
+            .await
+            .unwrap();
+        let mut names = legacy_candidate_names(data);
+        names.sort();
+        assert_eq!(names, ["zzcollision", "zzcollision-long", "zzcollision/"]);
     }
 }

@@ -419,3 +419,25 @@ async fn inherited_inline_quote_matches_choices_and_selector_query() {
     );
     assert_eq!(parsed.current_token, "a'b\"");
 }
+
+#[test]
+fn inline_ghost_ranks_only_values_that_preserve_inherited_quotes() {
+    let engine = engine();
+    engine.command_completion.lock().add_command(
+        serde_json::from_value(serde_json::json!({
+            "command": "pick", "global_options": [{
+                "long": "--mode", "takes_value": true,
+                "value_type": {"type": "Choice", "data": ["al", "al\\", "alpha"]}
+            }]
+        }))
+        .unwrap(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let input = "pick '--mode=al";
+    assert_eq!(
+        engine
+            .ghost_completion(input, input.len(), dir.path(), None)
+            .as_deref(),
+        Some("pick '--mode=alpha")
+    );
+}

@@ -21,8 +21,10 @@ mod tests;
 
 pub(super) fn automatic_shell_region(input: &str) -> bool {
     use crate::ai_task_input::{TabAction, tab_action};
+    use crate::completion::command_segment::{CompletionScope, completion_scope};
     let cursor = input.chars().count();
-    matches!(tab_action(input, cursor), TabAction::Shell)
+    completion_scope(input, input.len()) == CompletionScope::Outer
+        && matches!(tab_action(input, cursor), TabAction::Shell)
         && crate::completion::integrated::editable_token_range_at_cursor(input, cursor, 0).is_some()
 }
 
@@ -71,7 +73,8 @@ pub(super) fn completion_suggestion(
         GenericCompletion::Command | GenericCompletion::ExternalCommand
     ) && let Some(word) = literal_command_word(token)
     {
-        full = path_command_suggestion(environment, input, word).map(|completion| completion.full);
+        full = path_command_suggestion(environment, input, word, filesystem.current_dir())
+            .map(|completion| completion.full);
     }
     let full = full
         .or_else(|| {
@@ -90,12 +93,13 @@ fn path_command_suggestion(
     environment: &Arc<RwLock<Environment>>,
     input: &str,
     raw_prefix: &str,
+    cwd: &std::path::Path,
 ) -> Option<WordCompletion> {
     let prefix = decode_literal_word(raw_prefix);
     if prefix.contains('/') || prefix.starts_with('~') || prefix.contains('$') {
         return None;
     }
-    let name = environment.read().search_prefix(&prefix)?;
+    let name = environment.read().search_prefix_extension(&prefix, cwd)?;
     if name.chars().any(char::is_control) {
         return None;
     }
@@ -234,6 +238,15 @@ fn shell_token_for_byte_span(
     shell_token::tokenize(input, SeparatorMode::CompletionRange)
         .into_iter()
         .find(|token| token.byte_start <= span_start && span_end <= token.byte_end)
+}
+
+/// An incomplete, leading Lisp function name has its own fixed suggestions.
+pub(super) fn mcp_form_suggestion(input: &str) -> Option<String> {
+    input
+        .trim_start_matches(crate::parser::check::SHELL_WHITESPACE)
+        .starts_with('(')
+        .then(|| mcp_form_completion(input))
+        .flatten()
 }
 
 pub fn mcp_form_completion(input: &str) -> Option<String> {

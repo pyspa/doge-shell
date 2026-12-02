@@ -141,7 +141,7 @@ so those blocks start folded.
 - `Space` - fold / unfold · `s` - cycle stdout / stderr / both · `W` - toggle wrapping
 - `/` - filter by command **or output text** · `f` - failed only · `w` - `ai-watch` blocks only
 - `c` / `y` - copy the command / the output
-- `Enter` - put the command in the input buffer · `r` - re-run it · `d` - `cd` to where it ran
+- `Enter` - replace the whole draft with the selected command · `r` - run that command, including from a continuation prompt · `d` - `cd` to where it ran
 - `e` - explain it with AI · `?` - key help · `q` / `Esc` - close
 - `m` - mark for export · `x` - export marked (or selected) blocks as a runbook
 
@@ -516,7 +516,7 @@ include setup.sh
 - `Ctrl+R` - Interactive history search using the current input as the query (see [History Search](#history-search))
 - `Ctrl+C` - Cancel current command (press twice to exit shell)
 - `Ctrl+D` - End of input (exit) on an empty line, delete the character under the cursor otherwise
-- `Ctrl+Z` - Suspend the running command; on an empty prompt, resume the most recently stopped job
+- `Ctrl+Z` - Suspend the running command; on an empty primary prompt, resume the most recently stopped job
 - `Ctrl+O` - Open the [Block Browser](#block-browser) over this session's commands and their output
 - `Ctrl+L` - Clear the screen and redraw the current draft, preserving the cursor and undo history
 - `Home` / `End` - Move to the beginning / end of the line (same as `Ctrl+A` / `Ctrl+E`)
@@ -536,7 +536,7 @@ include setup.sh
 
 All of the above are defaults and can be changed — see [Custom Key Bindings](#custom-key-bindings).
 
-- `Alt+Enter` - Run the complete command in the background. An unfinished command opens a continuation prompt
+- `Alt+Enter` - Run the complete command in the background with the same abbreviation expansion as Enter. An unfinished command opens a continuation prompt
 - `Alt+s` - Force AI suggestion
 - `Alt+e` - Explain the current command with AI
 - `Alt+[` / `Alt+]` - Rotate through suggestions

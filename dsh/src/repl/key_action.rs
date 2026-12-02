@@ -316,7 +316,9 @@ pub fn determine_key_action(key: &KeyEvent, ctx: &KeyContext) -> KeyAction {
         // Ctrl+Z: resume the most recently stopped job (zsh ctrl-z style).
         // Suspending dsh itself would be wrong — it may be a login shell, which
         // is why SIGTSTP is deliberately ignored in `Shell::set_signals`.
-        (KeyCode::Char('z'), CTRL) if ctx.input_empty => KeyAction::ResumeLastJob,
+        (KeyCode::Char('z'), CTRL) if ctx.input_empty && !ctx.multiline_active => {
+            KeyAction::ResumeLastJob
+        }
 
         // Ctrl+R: History search
         (KeyCode::Char('r'), CTRL) => KeyAction::HistorySearch,

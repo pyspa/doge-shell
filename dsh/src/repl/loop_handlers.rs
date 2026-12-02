@@ -237,20 +237,11 @@ impl<'a> Repl<'a> {
                                     &text,
                                 );
                             }
-                            InteractiveAction::ReplaceAll { text } => self.input.reset(text),
                             InteractiveAction::ReplaceLogicalInput { text } => {
-                                self.state.placeholders = None;
-                                if !self.state.multiline_buffer.is_empty() {
-                                    self.input
-                                        .prepend_continuation(&self.state.multiline_buffer);
-                                    self.state.multiline_buffer.clear();
-                                }
-                                self.input.reset(text);
-                                self.ai_ui.last_input_change_time = Instant::now();
-                                self.ai_ui.current_ai_explanation = None;
+                                self.replace_logical_input(text);
                             }
                             InteractiveAction::ReplaceAllAndExecute { text } => {
-                                self.input.reset(text);
+                                self.replace_logical_input(text);
                                 execute_after = true;
                             }
                         }
@@ -282,6 +273,21 @@ impl<'a> Repl<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A whole-command selection replaces the continuation prefix too. Keep the
+    /// previous logical draft together so a single undo can restore it.
+    pub(super) fn replace_logical_input(&mut self, text: String) {
+        self.state.placeholders = None;
+        if !self.state.multiline_buffer.is_empty() {
+            self.input
+                .prepend_continuation(&self.state.multiline_buffer);
+            self.state.multiline_buffer.clear();
+        }
+        self.input.reset(text);
+        self.input.completion = None;
+        self.ai_ui.last_input_change_time = Instant::now();
+        self.ai_ui.current_ai_explanation = None;
     }
 
     fn after_terminal_input(&mut self, old_last_time: Option<Instant>) {

@@ -533,6 +533,11 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
 
     if redraw {
         let mut renderer = TerminalRenderer::new();
+        let continuation_active = !repl.state.multiline_buffer.is_empty();
+        if ctx.multiline_active != continuation_active {
+            render::erase_prompt(repl, &mut renderer);
+            render::redraw_prompt(repl, &mut renderer);
+        }
         repl.print_input(&mut renderer, reset_completion, true);
         renderer.flush().ok();
     }

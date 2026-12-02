@@ -456,6 +456,7 @@ pub(crate) async fn handle_execute_background(repl: &mut Repl<'_>) -> Result<()>
     if continue_incomplete_input(repl) {
         return Ok(());
     }
+    super::super::abbreviation::expand(repl, "");
     repl.input.completion.take();
     repl.stop_history_mode();
     print!("\r\n");
@@ -540,6 +541,10 @@ pub(crate) fn handle_eof(repl: &mut Repl<'_>) -> Result<()> {
 ///
 /// Delegates to the `fg` builtin rather than reimplementing tcsetpgrp/SIGCONT.
 pub(crate) fn handle_resume_last_job(repl: &mut Repl<'_>) -> Result<()> {
+    // Named key bindings can invoke this action without the default key guard.
+    if !repl.input.is_empty() || !repl.state.multiline_buffer.is_empty() {
+        return Ok(());
+    }
     let Some(job_id) = repl
         .shell
         .wait_jobs

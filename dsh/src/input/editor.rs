@@ -166,6 +166,14 @@ impl Input {
         true
     }
 
+    /// Restore the editing session from before history navigation. Keep the
+    /// revision monotonic so late completions cannot match an obsolete draft.
+    pub(crate) fn restore_history_draft(&mut self, mut original: Input) {
+        original.edit_revision = self.edit_revision.wrapping_add(1);
+        original.completion = None;
+        *self = original;
+    }
+
     /// Promote a continuation line and its edit history into a full command.
     pub(crate) fn prepend_continuation(&mut self, prefix: &str) {
         self.edit_revision = self.edit_revision.wrapping_add(1);

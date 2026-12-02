@@ -225,3 +225,84 @@ fn clearing_and_interrupting_restore_the_right_draft_and_prompt() {
         "fresh\n"
     );
 }
+
+#[test]
+fn rerunning_a_block_replaces_the_entire_continuation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell
+        .master
+        .write_all(b"echo selected >> selected\r")
+        .unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+    shell
+        .master
+        .write_all(b"echo unfinished > unintended &&\r")
+        .unwrap();
+    shell.pump(|b| count(b, b"..> ") > 0);
+    shell.master.write_all(b"\x0f").unwrap();
+    shell.pump(|b| count(b, b"\x1b[?1049h") > 0);
+    shell.master.write_all(b"r").unwrap();
+    shell.pump(|b| count(b, prompt) == 3);
+    assert_eq!(
+        fs::read_to_string(root.path().join("selected")).unwrap(),
+        "selected\nselected\n"
+    );
+    assert!(!root.path().join("unintended").exists());
+}
+
+#[test]
+fn background_submission_expands_the_same_abbreviation_as_enter() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/dogesh");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.lisp"),
+        "(abbr \"sampleabbr\" \"echo matched >> result\")\n",
+    )
+    .unwrap();
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell.master.write_all(b"sampleabbr\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+    shell.master.write_all(b"sampleabbr\x1b\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 3);
+    shell.master.write_all(b"wait\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 4);
+    assert_eq!(
+        fs::read_to_string(root.path().join("result")).unwrap(),
+        "matched\nmatched\n"
+    );
+}
+
+#[test]
+fn author_search_reads_saved_events_while_the_startup_migration_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data/dogesh");
+    fs::create_dir_all(&data).unwrap();
+    let conn = rusqlite::Connection::open(data.join("dsh_cmd_history.db")).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+        CREATE TABLE command_events(id INTEGER PRIMARY KEY, command TEXT, cwd TEXT,
+            started_at INTEGER, duration_ms INTEGER, exit_code INTEGER, session_id TEXT,
+            hostname TEXT, author TEXT, output TEXT);
+        INSERT INTO command_events(id,command,started_at,author) VALUES(1,'saved event',1,'human');
+        BEGIN IMMEDIATE;",
+    )
+    .unwrap();
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell
+        .master
+        .write_all(b"history --author human --json > events\r")
+        .unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+    let events: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.path().join("events")).unwrap()).unwrap();
+    assert_eq!(events[0]["command"], "saved event");
+    conn.execute_batch("ROLLBACK").unwrap();
+}

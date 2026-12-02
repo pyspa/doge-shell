@@ -253,16 +253,14 @@ fn failed_persistence_ack_keeps_the_local_reload_delta() {
         .get("keep after sqlite failure")
         .unwrap();
     let persistence_id = pending.persistence_id;
-    let (ack_tx, ack_rx) = mpsc::channel();
-    history.persist_ack_rx = Some(Arc::new(ParkingMutex::new(ack_rx)));
-    ack_tx
-        .send(HistoryPersistAck {
+    history
+        .pending_receipts
+        .push_back(Arc::new(HistoryPersistAck {
             persistence_id,
-            commands: vec!["keep after sqlite failure".to_string()],
-            result: Err("disk full".to_string()),
-        })
-        .unwrap();
-
+            commands: vec!["keep after sqlite failure".into()],
+            entries: None,
+            result: OnceLock::from(Err("disk full".to_string())),
+        }));
     history.drain_persistence_acks();
 
     let pending = history.pending_entries_snapshot();

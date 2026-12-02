@@ -1,5 +1,6 @@
 use crate::input::{ColorType, Input};
 use crate::repl::Repl;
+use crate::repl::history_nav::HistoryDraft;
 use crate::repl::state::ReplControlFlow;
 use crate::terminal::renderer::TerminalRenderer;
 use anyhow::Result;
@@ -106,13 +107,9 @@ pub(crate) fn handle_history_previous(repl: &mut Repl<'_>) {
         }
 
         if let Some(cmd) = history.back() {
-            let draft =
-                repl.history_draft
-                    .get_or_insert_with(|| super::super::history_nav::HistoryDraft {
-                        text: repl.input.as_str().to_owned(),
-                        cursor: repl.input.cursor(),
-                        recalled_revision: repl.input.edit_revision(),
-                    });
+            let draft = repl.history_draft.get_or_insert_with(|| {
+                HistoryDraft::save(&mut repl.input, &mut repl.state.multiline_buffer)
+            });
             apply_history_command(&mut repl.input, cmd, history.search_word.as_deref());
             draft.recalled_revision = repl.input.edit_revision();
         }
@@ -135,8 +132,7 @@ pub(crate) fn handle_history_next(repl: &mut Repl<'_>) {
             apply_history_command(&mut repl.input, cmd, history.search_word.as_deref());
             draft.recalled_revision = repl.input.edit_revision();
         } else if let Some(draft) = repl.history_draft.take() {
-            repl.input.reset(draft.text);
-            repl.input.move_to(draft.cursor);
+            draft.restore(&mut repl.input, &mut repl.state.multiline_buffer);
             history.search_word = None;
         }
     }

@@ -202,6 +202,9 @@ impl<'a> Repl<'a> {
                 self.event_loop.pause_input();
 
                 let mut execute_after = false;
+                let mut renderer = TerminalRenderer::new();
+                render::erase_prompt(self, &mut renderer);
+                renderer.flush().ok();
                 let raw_mode_pause = terminal_state::RawModePause::new();
                 let status_pause =
                     status_line::StatusLinePause::new(self.terminal_ui.status_line.clone());
@@ -235,6 +238,17 @@ impl<'a> Repl<'a> {
                                 );
                             }
                             InteractiveAction::ReplaceAll { text } => self.input.reset(text),
+                            InteractiveAction::ReplaceLogicalInput { text } => {
+                                self.state.placeholders = None;
+                                if !self.state.multiline_buffer.is_empty() {
+                                    self.input
+                                        .prepend_continuation(&self.state.multiline_buffer);
+                                    self.state.multiline_buffer.clear();
+                                }
+                                self.input.reset(text);
+                                self.ai_ui.last_input_change_time = Instant::now();
+                                self.ai_ui.current_ai_explanation = None;
+                            }
                             InteractiveAction::ReplaceAllAndExecute { text } => {
                                 self.input.reset(text);
                                 execute_after = true;
@@ -251,17 +265,17 @@ impl<'a> Repl<'a> {
                     }
                 }
                 drop(raw_mode_pause);
+                // Restore the scroll region before painting a draft that may
+                // reach the bottom row reserved for the status line.
+                drop(status_pause);
 
+                render::redraw_prompt(self, &mut renderer);
+                self.print_input(&mut renderer, true, !execute_after);
+                renderer.flush().ok();
                 if execute_after {
-                    let result = key_handlers::execution::handle_execute(self).await;
-                    drop(status_pause);
-                    result?;
-                } else {
-                    drop(status_pause);
-                    let mut renderer = TerminalRenderer::new();
-                    self.print_prompt(&mut renderer);
-                    self.print_input(&mut renderer, true, true);
-                    renderer.flush().ok();
+                    let _pause =
+                        status_line::StatusLinePause::new(self.terminal_ui.status_line.clone());
+                    key_handlers::execution::handle_execute(self).await?;
                 }
 
                 self.event_loop.resume_input();
@@ -616,6 +630,30 @@ mod completion_replay_tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn replayed_paste_keeps_snippet_fields_in_character_coordinates() {
+        let mut shell = Shell::new(crate::environment::Environment::new_synthetic());
+        let mut repl = Repl::new(&mut shell);
+        let (text, spans) = placeholder::expand("echo {{one}} / {{two}} / {{three}}");
+        repl.input.reset(text);
+        repl.state.placeholders = placeholder::PlaceholderState::new(&spans, 0);
+        repl.input.move_to(spans[0].start);
+        for text in ["日\r\n", "本", ""] {
+            repl.apply_repl_control_flow(ReplControlFlow::ReplayInput(Event::Paste(text.into())))
+                .await
+                .unwrap();
+        }
+        repl.handle_key_event(&KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT))
+            .await
+            .unwrap();
+        repl.input.insert('Z');
+        assert_eq!(repl.input.as_str(), "echo 日\n本 / Z / ");
+        repl.handle_key_event(&KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT))
+            .await
+            .unwrap();
+        assert_eq!(repl.input.cursor(), spans[0].start);
     }
 
     #[tokio::test]

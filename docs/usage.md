@@ -428,7 +428,9 @@ history --scope project --slow 1000 --verbose
 history --author human --json
 ```
 
-`--scope` accepts `global`, `session`, `cwd`, and `project`. Use `--limit` to control result count, or `--query` if you prefer an explicit flag instead of the positional search text.
+`--scope` accepts `global`, `session`, `cwd`, and `project`. Search words form one phrase, so `history git status` and `history --query "git status"` return the same matches.
+Use `history -- --status` to search for a literal flag. Invalid filters produce a diagnostic and exit status 1.
+The default result limit is 200, with a minimum of one.
 
 The aggregate history remains the default. To opt in to the append-only command
 ledger, add `(pref-command-ledger "metadata")` to `config.lisp`; use `"output"`
@@ -480,6 +482,7 @@ Search built-in commands and show command-specific usage.
 help
 help doctor
 help project
+help keys
 help --search ai
 ```
 
@@ -521,14 +524,14 @@ include setup.sh
 - `Ctrl+U` - Delete from cursor to beginning of line
 - `Ctrl+W` - Delete word backward
 - `Ctrl+Y` - Yank back the text removed by the last `Ctrl+K` / `Ctrl+U` / `Ctrl+W`
-- `Ctrl+_` - Undo the last edit (undo steps break at word boundaries)
+- `Ctrl+_` - Undo the last edit (moving the cursor or crossing a word boundary starts a new typing step)
 - `Alt+/` - Redo
 - `Alt+.` (or `Alt+_`) - Insert the last argument of the previous command; press again to walk further back
 - `Alt+;` - Pick a snippet and insert it at the cursor
 - `Alt+n` / `Alt+p` - Jump to the next / previous `{{placeholder}}` of an inserted snippet
 - `Alt+x` - Open Command Palette
 - `Esc` (double press) - Toggle `sudo` prefix for the current command
-- `Ctrl+x Ctrl+e` - Edit current input in external editor (`$VISUAL` or `$EDITOR`)
+- `Ctrl+x Ctrl+e` - Edit the complete command, including continuation lines, in `$VISUAL` or `$EDITOR`. Closing without changes preserves the cursor and undo history
 
 All of the above are defaults and can be changed — see [Custom Key Bindings](#custom-key-bindings).
 

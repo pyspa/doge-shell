@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn word_offsets_account_for_skipped_comments_and_multibyte_text() {
+    let input = "echo 日本  # 説明\n  >出力";
+    let spans = words(input);
+    assert_eq!(spans.len(), 4);
+    for span in spans {
+        assert_eq!(span.raw, input[span.byte_start..span.byte_end]);
+        assert_eq!(span.char_start, input[..span.byte_start].chars().count());
+        assert_eq!(span.char_end, input[..span.byte_end].chars().count());
+    }
+}
+
+#[test]
 fn literal_operators_and_nested_bodies_are_not_boundaries() {
     for input in [
         r#"echo 'a && b'"#,

@@ -18,6 +18,17 @@ struct HelpTopic {
     related: &'static [&'static str],
 }
 
+const KEY_SHORTCUTS: &str = concat!(
+    "Default keyboard shortcuts\n\n",
+    "  Ctrl+R              Search history\n",
+    "  Ctrl+_ / Alt+/      Undo / redo\n",
+    "  Alt+;               Insert a snippet\n",
+    "  Alt+n / Alt+p       Next / previous snippet field\n",
+    "  Ctrl+x Ctrl+e       Edit the complete command in an external editor\n\n",
+    "Configured bindings:  lisp \"(print (list-bindings))\"\n",
+    "Bindable actions:     lisp \"(print (list-bind-actions))\"\n",
+);
+
 const HELP_TOPICS: &[HelpTopic] = &[
     HelpTopic {
         name: "cd",
@@ -337,6 +348,7 @@ fn help_output(args: &[String]) -> Result<String, String> {
         [flag] if flag == "-s" || flag == "--search" => {
             Err("--search requires a keyword".to_string())
         }
+        [query] if query == "keys" => Ok(KEY_SHORTCUTS.to_string()),
         [query] => {
             if should_search_category(query) {
                 Ok(search_output(query))
@@ -363,7 +375,7 @@ fn command_list_output() -> String {
     for (cmd, description) in commands {
         output.push_str(&format!("{:<16} {}\n", cmd, description));
     }
-    output.push_str("\nUse `help <command>` for details or `help --search <keyword>` to search.\n");
+    output.push_str("\nUse `help <command>` for details, `help keys` for keyboard shortcuts, or `help --search <keyword>` to search.\n");
     output
 }
 
@@ -403,6 +415,11 @@ fn search_output(query: &str) -> String {
             let category = topic.map(|topic| topic.category).unwrap_or("general");
             matches.push((name, category, description));
         }
+    }
+
+    let keys_description = "Default keyboard shortcuts and custom key bindings";
+    if command_matches(query, "help keys", keys_description, None) {
+        matches.push(("help keys", "editing", keys_description));
     }
 
     matches.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(b.0)));
@@ -460,6 +477,7 @@ fn help_usage() -> &'static str {
         "\n",
         "Examples:\n",
         "  help doctor\n",
+        "  help keys\n",
         "  help project\n",
         "  help --search ai\n",
     )
@@ -526,6 +544,29 @@ mod tests {
 
         let output = help_output(&["chat_status".to_string()]).unwrap();
         assert!(output.contains("Show the carried AI chat conversation."));
+    }
+
+    #[test]
+    fn keyboard_shortcuts_are_discoverable_as_a_help_topic() {
+        let details = help_output(&["keys".into()]).unwrap();
+        for label in [
+            "Default",
+            "Ctrl+R",
+            "Ctrl+_",
+            "Alt+n",
+            "Ctrl+x Ctrl+e",
+            "list-bindings",
+            "list-bind-actions",
+        ] {
+            assert!(details.contains(label), "{label}");
+        }
+        assert!(help_output(&[]).unwrap().contains("help keys"));
+        assert!(
+            help_output(&["--search".into(), "shortcut".into()])
+                .unwrap()
+                .contains("help keys")
+        );
+        assert!(!get_all_commands().iter().any(|(name, _)| *name == "keys"));
     }
 
     #[test]

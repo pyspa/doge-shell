@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use dsh_types::process_runtime::CommandRuntimeSnapshot;
-use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use tempfile::Builder;
 
 /// Resolve the editor command line from logical shell state.
@@ -86,32 +85,25 @@ pub fn open_editor(
     content: &str,
     extension: &str,
 ) -> Result<String> {
-    // 1. Create a temporary file
-    let mut temp_file = Builder::new()
+    let text = edit_file(snapshot, visual, editor, content, extension)?;
+    Ok(text.trim_end_matches('\n').to_owned())
+}
+
+/// Read back the exact contents, including any newlines in a command buffer.
+pub(crate) fn edit_file(
+    snapshot: &CommandRuntimeSnapshot,
+    visual: Option<&str>,
+    editor: Option<&str>,
+    content: &str,
+    extension: &str,
+) -> Result<String> {
+    let mut file = Builder::new()
         .prefix("doge_edit_")
-        .suffix(&format!(".{}", extension))
+        .suffix(&format!(".{extension}"))
         .tempfile()?;
-
-    // 2. Write content to the temporary file
-    temp_file.write_all(content.as_bytes())?;
-    let temp_path = temp_file.path().to_path_buf();
-
-    // 3. Launch the editor
-    launch_editor(snapshot, visual, editor, &temp_path)?;
-
-    // 4. Read the modified content back
-    let mut modified_content = String::new();
-    let mut file = File::open(&temp_path)?;
-    file.read_to_string(&mut modified_content)?;
-
-    // Trim trailing newline added by some editors if it wasn't there before?
-    // Usually shells execute exactly what's in the file.
-    // However, editors usually add a newline at EOF.
-    // If the original content didn't have it, we might want to strip it,
-    // but for shell commands, a trailing newline is usually fine or ignored.
-    // We'll return as is, trimming only if it's strictly whitespace potentially.
-    // But let's just return the file content.
-    Ok(modified_content.trim_end_matches('\n').to_string())
+    file.write_all(content.as_bytes())?;
+    launch_editor(snapshot, visual, editor, file.path())?;
+    Ok(std::fs::read_to_string(file.path())?)
 }
 
 #[cfg(test)]

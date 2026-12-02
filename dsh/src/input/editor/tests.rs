@@ -701,3 +701,17 @@ fn parser_word_lookup_uses_byte_offsets_after_multibyte_words() {
     let (_, span) = input.get_cursor_word().expect("parse").expect("word");
     assert_eq!(span.as_str(), "src");
 }
+
+#[test]
+fn cursor_motion_starts_a_separate_undo_step() {
+    let mut input = input_with("");
+    for ch in "あいう".chars() {
+        input.insert(ch);
+    }
+    input.move_by(-1);
+    input.insert('X');
+    assert!(input.undo());
+    assert_eq!((input.as_str(), input.cursor()), ("あいう", 2));
+    assert!(input.redo());
+    assert_eq!((input.as_str(), input.cursor()), ("あいXう", 3));
+}

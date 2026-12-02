@@ -4,6 +4,7 @@ use crate::history::{CommandEvent, History, HistoryQuery, HistoryScope, HistoryS
 use crate::shell::Shell;
 use anyhow::{Context as _, Result};
 use chrono::{Local, TimeZone};
+use clap::Parser;
 use dsh_types::Context;
 
 /// Execute the `history` builtin command.
@@ -18,7 +19,7 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
             .lock();
         return record_external_event(&mut history, &shell.environment, ctx, &argv[2..]);
     }
-    let options = HistoryOptions::parse(&argv[1..]);
+    let options = HistoryOptions::from_args(&argv[1..])?;
 
     if options.help {
         return print_help(ctx);
@@ -29,7 +30,7 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
         scope: options.scope,
         status: options.status,
         min_duration_ms: options.min_duration_ms,
-        limit: Some(options.limit),
+        limit: Some(options.limit.max(1)),
         ..crate::history::query_context(shell.session_id.clone())
     };
 
@@ -96,91 +97,42 @@ fn write_query(
     Ok(())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Parser)]
+#[command(
+    name = "history",
+    no_binary_name = true,
+    disable_help_flag = true,
+    args_override_self = true
+)]
 struct HistoryOptions {
+    #[arg(short, long)]
     help: bool,
+    #[arg(short, long)]
     verbose: bool,
+    #[arg(short, long, conflicts_with = "words")]
     query: Option<String>,
+    words: Vec<String>,
+    #[arg(short, long, value_parser = parse_scope, default_value = "global")]
     scope: HistoryScope,
+    #[arg(long, value_parser = parse_status, default_value = "any")]
     status: HistoryStatusFilter,
+    #[arg(long = "slow")]
     min_duration_ms: Option<u64>,
+    #[arg(short = 'n', long, default_value_t = 200)]
     limit: usize,
+    #[arg(long)]
     json: bool,
+    #[arg(long)]
     author: Option<String>,
 }
 
-impl Default for HistoryOptions {
-    fn default() -> Self {
-        Self {
-            help: false,
-            verbose: false,
-            query: None,
-            scope: HistoryScope::Global,
-            status: HistoryStatusFilter::Any,
-            min_duration_ms: None,
-            limit: 200,
-            json: false,
-            author: None,
-        }
-    }
-}
-
 impl HistoryOptions {
-    fn parse(args: &[String]) -> Self {
-        let mut options = Self::default();
-        let mut i = 0;
-        while i < args.len() {
-            match args[i].as_str() {
-                "-h" | "--help" => options.help = true,
-                "-v" | "--verbose" => options.verbose = true,
-                "--json" => options.json = true,
-                "--author" => {
-                    if let Some(value) = args.get(i + 1) {
-                        options.author = Some(value.clone());
-                        i += 1;
-                    }
-                }
-                "-q" | "--query" => {
-                    if let Some(value) = args.get(i + 1) {
-                        options.query = Some(value.clone());
-                        i += 1;
-                    }
-                }
-                "-s" | "--scope" => {
-                    if let Some(value) = args.get(i + 1) {
-                        options.scope = parse_scope(value);
-                        i += 1;
-                    }
-                }
-                "--status" => {
-                    if let Some(value) = args.get(i + 1) {
-                        options.status = parse_status(value);
-                        i += 1;
-                    }
-                }
-                "--slow" => {
-                    if let Some(value) = args.get(i + 1) {
-                        options.min_duration_ms = value.parse::<u64>().ok();
-                        i += 1;
-                    }
-                }
-                "-n" | "--limit" => {
-                    if let Some(value) = args.get(i + 1) {
-                        if let Ok(limit) = value.parse::<usize>() {
-                            options.limit = limit.max(1);
-                        }
-                        i += 1;
-                    }
-                }
-                value => {
-                    if options.query.is_none() {
-                        options.query = Some(value.to_string());
-                    }
-                }
-            }
-            i += 1;
+    fn from_args(args: &[String]) -> Result<Self> {
+        let mut options = Self::try_parse_from(args)?;
+        if !options.words.is_empty() {
+            options.query = Some(options.words.join(" "));
         }
-        options
+        Ok(options)
     }
 
     fn has_filters(&self) -> bool {
@@ -226,20 +178,22 @@ fn record_external_event(
     Ok(())
 }
 
-fn parse_scope(value: &str) -> HistoryScope {
+fn parse_scope(value: &str) -> Result<HistoryScope, String> {
     match value {
-        "session" => HistoryScope::Session,
-        "cwd" => HistoryScope::Cwd,
-        "project" => HistoryScope::Project,
-        _ => HistoryScope::Global,
+        "global" => Ok(HistoryScope::Global),
+        "session" => Ok(HistoryScope::Session),
+        "cwd" => Ok(HistoryScope::Cwd),
+        "project" => Ok(HistoryScope::Project),
+        _ => Err("expected global, session, cwd, or project".into()),
     }
 }
 
-fn parse_status(value: &str) -> HistoryStatusFilter {
+fn parse_status(value: &str) -> Result<HistoryStatusFilter, String> {
     match value {
-        "success" => HistoryStatusFilter::Success,
-        "failure" | "failed" => HistoryStatusFilter::Failure,
-        _ => HistoryStatusFilter::Any,
+        "any" => Ok(HistoryStatusFilter::Any),
+        "success" => Ok(HistoryStatusFilter::Success),
+        "failure" | "failed" => Ok(HistoryStatusFilter::Failure),
+        _ => Err("expected any, success, or failure".into()),
     }
 }
 
@@ -293,13 +247,13 @@ fn help_text() -> &'static str {
         "      --status <any|success|failure>\n",
         "                                 Filter by exit status\n",
         "      --slow <ms>                Show commands with duration >= ms\n",
-        "  -n, --limit <n>                Limit result count (default: 200)\n",
+        "  -n, --limit <n>                Limit result count (default: 200, minimum: 1)\n",
         "  -v, --verbose                  Show timestamp, status, duration, and cwd\n",
         "      --author <human|dsh-ai|agent|all>\n",
         "      --json                     Emit one JSON value without decoration\n",
         "  -h, --help                     Show this help message\n",
         "\n",
-        "You can pass the query as the first positional argument instead of --query.\n",
+        "Search words form one phrase. Use -- before a phrase beginning with a dash.\n",
         "\n",
         "Examples:\n",
         "  history cargo\n",
@@ -329,11 +283,12 @@ mod tests {
 
     #[test]
     fn options_parse_json_and_author_filter() {
-        let options = HistoryOptions::parse(&[
+        let options = HistoryOptions::from_args(&[
             "--author".to_string(),
             "agent-x".to_string(),
             "--json".to_string(),
-        ]);
+        ])
+        .unwrap();
         assert_eq!(options.author.as_deref(), Some("agent-x"));
         assert!(options.json);
     }

@@ -60,6 +60,9 @@ fn count(bytes: &[u8], needle: &[u8]) -> usize {
 #[test]
 fn hostile_cwd_is_data_on_owned_pty_and_redraw_keeps_markers() {
     let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/dogesh");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.lisp"), "(pref-status-line t)\n").unwrap();
     let cwd = root
         .path()
         .join("repo\x07\x1b]52;c;payload\x1b\\\r\n\u{85}\u{9c}日本 %?#");
@@ -83,6 +86,7 @@ fn hostile_cwd_is_data_on_owned_pty_and_redraw_keeps_markers() {
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .envs(common::process::contract_env(&root))
         .env("TERM", "xterm")
+        .env("VISUAL", "true")
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave));
@@ -105,7 +109,8 @@ fn hostile_cwd_is_data_on_owned_pty_and_redraw_keeps_markers() {
     };
     let a = b"\x1b]133;A\x1b\\";
     let b = b"\x1b]133;B\x1b\\";
-    capture.pump(|bytes| count(bytes, b) == 1);
+    let scroll_region = b"\x1b[1;39r";
+    capture.pump(|bytes| count(bytes, b) == 1 && count(bytes, scroll_region) > 0);
     assert_eq!(count(&capture.bytes, a), 1);
     assert_eq!(count(&capture.bytes, b"\x1b]7;file://"), 1);
     assert_eq!(count(&capture.bytes, b"\x1b]52;"), 0);
@@ -134,5 +139,25 @@ fn hostile_cwd_is_data_on_owned_pty_and_redraw_keeps_markers() {
     assert_eq!(count(&capture.bytes, a), 1);
     assert_eq!(count(&capture.bytes, b), 1);
     assert_eq!(count(&capture.bytes, b"\x1b]52;"), 0);
+
+    let before_editor = capture.bytes.len();
+    capture.master.write_all(b"\x18\x05").unwrap();
+    let cwd_label = br"repo\u{7}\u{1b}";
+    capture.pump(|bytes| count(&bytes[before_editor..], cwd_label) > 0);
+    let redraw = &capture.bytes[before_editor..];
+    let label_at = redraw
+        .windows(cwd_label.len())
+        .position(|w| w == cwd_label)
+        .unwrap();
+    assert!(
+        count(&redraw[..label_at], b"\x1b[1A\x1b[J") > 0,
+        "clear the old prompt before redrawing the draft"
+    );
+    assert!(
+        count(&redraw[..label_at], scroll_region) > 0,
+        "reserve the status row before redrawing the draft"
+    );
+    assert_eq!(count(&capture.bytes, a), 1);
+    assert_eq!(count(&capture.bytes, b), 1);
     assert!(cwd.is_dir());
 }

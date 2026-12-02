@@ -72,13 +72,13 @@ pub(crate) fn floor_byte(input: &str, cursor: usize) -> usize {
     cursor
 }
 
-pub(crate) fn word_span(input: &str, range: Range<usize>) -> ShellTokenSpan {
+pub(crate) fn word_span(raw: &str, byte_start: usize, char_start: usize) -> ShellTokenSpan {
     ShellTokenSpan {
-        raw: input[range.clone()].to_string(),
-        byte_start: range.start,
-        byte_end: range.end,
-        char_start: input[..range.start].chars().count(),
-        char_end: input[..range.end].chars().count(),
+        raw: raw.to_string(),
+        byte_start,
+        byte_end: byte_start + raw.len(),
+        char_start,
+        char_end: char_start + raw.chars().count(),
     }
 }
 
@@ -86,6 +86,7 @@ pub(crate) fn words(input: &str) -> Vec<ShellTokenSpan> {
     let Ok(mut pairs) = ShellParser::parse(Rule::completion_scan, input) else {
         return Vec::new();
     };
+    let (mut byte_end, mut char_end) = (0, 0);
     pairs
         .next()
         .unwrap()
@@ -96,7 +97,16 @@ pub(crate) fn words(input: &str) -> Vec<ShellTokenSpan> {
                 Rule::completion_word | Rule::completion_redirect
             )
         })
-        .map(|p| word_span(input, p.as_span().start()..p.as_span().end()))
+        .map(|p| {
+            let start = p.as_span().start();
+            let span = word_span(
+                p.as_str(),
+                start,
+                char_end + input[byte_end..start].chars().count(),
+            );
+            (byte_end, char_end) = (span.byte_end, span.char_end);
+            span
+        })
         .collect()
 }
 

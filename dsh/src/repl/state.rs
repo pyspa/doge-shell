@@ -74,6 +74,10 @@ pub enum InteractiveAction {
     ReplaceAll {
         text: String,
     },
+    /// Replace the draft, including the prefix already entered at continuation prompts.
+    ReplaceLogicalInput {
+        text: String,
+    },
     /// Replace the buffer and run it immediately.
     ///
     /// A `RunInteractive` closure is synchronous and cannot execute anything

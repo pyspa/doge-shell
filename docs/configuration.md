@@ -25,6 +25,8 @@ Create a `~/.config/dogesh/config.lisp` file to configure your shell:
 (vset "MY_VAR" "my_value")
 
 ;; Set abbreviations
+;; Space or Enter expands a complete unquoted word at the cursor.
+;; Redirection targets keep their literal spelling.
 (abbr "g" "git")
 (abbr "ga" "git add")
 (abbr "gc" "git commit")

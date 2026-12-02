@@ -154,6 +154,53 @@ impl CommandLineParser {
         Self
     }
 
+    /// Return the complete plain word ending at the byte cursor and, for an
+    /// argument, its direct command. Keep the original spelling and use only
+    /// the lexical scan: expanding an abbreviation never runs a provider.
+    pub(crate) fn abbreviation_word(input: &str, cursor: usize) -> Option<(&str, Option<&str>)> {
+        use crate::parser::{Rule, ShellParser};
+        use command_segment::CompletionScope;
+        use pest::Parser;
+
+        let (input, cursor) = match command_segment::completion_scope(input, cursor) {
+            CompletionScope::Outer => (input, cursor),
+            CompletionScope::Substitution(body) => (&input[body.clone()], cursor - body.start),
+            CompletionScope::Opaque => return None,
+        };
+        let segment = command_segment::command_segment_at_cursor(input, cursor);
+        if segment.suppressed {
+            return None;
+        }
+        let local_cursor = cursor.checked_sub(segment.range.start)?;
+        let source = input.get(segment.range)?;
+        let spans = command_segment::words(source);
+        let index = spans
+            .iter()
+            .position(|word| word.byte_end == local_cursor)?;
+        let (command, malformed) = prefix::command_word(source, &spans);
+        let word = &spans[index];
+        if malformed
+            || index < command
+            || word.raw.starts_with('~')
+            || index
+                .checked_sub(1)
+                .is_some_and(|i| Self::is_redirect_operator(&spans[i].raw))
+        {
+            return None;
+        }
+        // The execution grammar distinguishes plain words from expansions,
+        // globs and operators. A word with escape_sequence children is quoted.
+        let plain = ShellParser::parse(Rule::word, &word.raw).ok()?.next()?;
+        if plain.as_str() != word.raw || plain.into_inner().next().is_some() {
+            return None;
+        }
+        let command = (index > command).then(|| {
+            let span = &spans[command];
+            &source[span.byte_start..span.byte_end]
+        });
+        Some((&source[word.byte_start..word.byte_end], command))
+    }
+
     /// Parse the command at a byte cursor; invalid UTF-8 boundaries round down.
     pub fn parse(&self, input: &str, cursor_pos: usize) -> ParsedCommandLine {
         let cursor_pos = floor_byte(input, cursor_pos);
@@ -188,7 +235,11 @@ impl CommandLineParser {
                 tokens.insert(cursor_token_index, String::new());
                 spans.insert(
                     cursor_token_index,
-                    command_segment::word_span(source_input, local_cursor..local_cursor),
+                    command_segment::word_span(
+                        "",
+                        local_cursor,
+                        source_input[..local_cursor].chars().count(),
+                    ),
                 );
             }
         }

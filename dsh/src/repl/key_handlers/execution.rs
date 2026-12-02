@@ -56,7 +56,8 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
             return Ok(());
         } else if !repl.state.multiline_buffer.is_empty() {
             // Complete!
-            repl.input.reset(combined_input.into_owned());
+            repl.input
+                .prepend_continuation(&repl.state.multiline_buffer);
             repl.state.multiline_buffer.clear();
         }
     }
@@ -102,26 +103,8 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
         return Ok(());
     }
 
-    // Handle abbreviation expansion on Enter if cursor is at end of a word
-    if !task_shortcut
-        && ai_watch_request.is_none()
-        && let Some(word) = repl.input.get_current_word_for_abbr()
-    {
-        let expansion = {
-            let environment = repl.shell.environment.read();
-            super::super::abbreviation::resolve(
-                repl.input.as_str(),
-                repl.input.cursor(),
-                &word,
-                &environment.variable_state.abbreviations,
-                &environment.variable_state.command_abbreviations,
-            )
-        };
-        if let Some(expansion) = expansion
-            && repl.input.replace_current_word(&expansion)
-        {
-            debug!("Abbreviation '{}' expanded to '{}'", word, expansion);
-        }
+    if !task_shortcut && ai_watch_request.is_none() {
+        super::super::abbreviation::expand(repl, "");
     }
 
     repl.input.completion.take();

@@ -343,3 +343,48 @@ fn doctor_config_tracks_reload_and_reports_the_effective_values_after_rollback()
     assert_eq!(recovered["details"]["config"]["load_status"], "loaded");
     assert_eq!(recovered["details"]["effective"]["status_line"], false);
 }
+
+#[test]
+fn history_validates_filters_and_searches_the_entire_phrase() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("fish_history");
+    std::fs::write(
+        &source,
+        "- cmd: echo alpha one\n  when: 1\n- cmd: echo alpha two --status\n  when: 2\n",
+    )
+    .unwrap();
+    assert!(
+        run(
+            &dir,
+            &["import", "fish", "--path", source.to_str().unwrap()]
+        )
+        .status
+        .success()
+    );
+    for (args, diagnostic) in [
+        ("--scope cwdd", "cwdd"),
+        ("--status failuer", "failuer"),
+        ("--slow xx", "xx"),
+        ("--limit xx", "xx"),
+        ("--author", "--author"),
+        ("--scope --json", "--scope"),
+        ("--typo", "--typo"),
+        ("alpha --query beta", "--query"),
+    ] {
+        let output = command(&dir, &format!("history --json {args}"));
+        assert!(!output.status.success(), "{args}");
+        assert!(output.stdout.is_empty(), "{args}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+            "{args}"
+        );
+    }
+    for (args, expected) in [
+        ("alpha one", "echo alpha one"),
+        ("-- --status", "echo alpha two --status"),
+    ] {
+        let entries = report(&command(&dir, &format!("history --json {args}")));
+        assert_eq!(entries.as_array().unwrap().len(), 1);
+        assert_eq!(entries[0]["entry"], expected);
+    }
+}

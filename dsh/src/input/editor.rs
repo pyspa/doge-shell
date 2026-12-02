@@ -235,11 +235,11 @@ impl Input {
     }
 
     pub fn move_to_begin(&mut self) {
-        self.cursor = 0;
+        self.move_to(0);
     }
 
     pub fn move_to_end(&mut self) {
-        self.cursor = self.len();
+        self.move_to(self.len());
     }
 
     pub fn insert(&mut self, ch: char) {
@@ -352,15 +352,15 @@ impl Input {
 
     /// Moves the cursor to an absolute char offset, clamped to the buffer.
     pub fn move_to(&mut self, position: usize) {
-        self.cursor = min(self.len(), position);
+        let target = position.min(self.len());
+        if self.cursor != target {
+            self.last_edit_kind = None;
+            self.cursor = target;
+        }
     }
 
     pub fn move_by(&mut self, offset: isize) {
-        if offset < 0 {
-            self.cursor = self.cursor.saturating_sub(offset.unsigned_abs());
-        } else {
-            self.cursor = min(self.len(), self.cursor + offset.unsigned_abs());
-        }
+        self.move_to(self.cursor.saturating_add_signed(offset));
     }
 
     pub fn delete_word_backward(&mut self) {
@@ -470,7 +470,7 @@ impl Input {
             idx -= 1;
         }
 
-        self.cursor = idx;
+        self.move_to(idx);
     }
 
     pub fn move_word_right(&mut self) {
@@ -492,10 +492,10 @@ impl Input {
             idx += 1;
         }
 
-        self.cursor = idx;
+        self.move_to(idx);
     }
 
-    fn byte_index(&self) -> usize {
+    pub(crate) fn byte_index(&self) -> usize {
         if self.cursor == self.indices.len() {
             self.input.len()
         } else {

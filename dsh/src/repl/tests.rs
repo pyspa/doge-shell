@@ -234,3 +234,114 @@ async fn quote_closer_nested_substitution_preserves_literal_input_policy() {
         assert_eq!(repl.state.multiline_buffer, prefix);
     }
 }
+
+#[tokio::test]
+async fn space_only_expands_a_complete_unquoted_abbreviation() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    for (prefix, input, cursor, expected) in [
+        ("", "echo code", 7, "echo co de"),
+        ("echo \"head\n", "co", 2, "co "),
+        ("", r"echo work\ co", 13, r"echo work\ co "),
+        ("", "X=1 echo sc", 11, "X=1 echo SCOPED "),
+        ("", "echo 日 co", 9, "echo 日 EXPANDED "),
+        ("echo first |\n", "echo sc", 7, "echo SCOPED "),
+    ] {
+        let environment = Environment::new_synthetic();
+        {
+            let mut env = environment.write();
+            env.variable_state
+                .abbreviations
+                .insert("co".into(), "EXPANDED".into());
+            env.variable_state
+                .command_abbreviations
+                .entry("echo".into())
+                .or_default()
+                .insert("sc".into(), "SCOPED".into());
+        }
+        let mut shell = Shell::new(environment);
+        let mut repl = Repl::new(&mut shell);
+        repl.state.multiline_buffer = prefix.into();
+        repl.input.reset(input.into());
+        repl.input.move_to(cursor);
+        repl.handle_key_event(&KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert_eq!(repl.input.as_str(), expected);
+        assert!(repl.input.undo());
+        assert_eq!((repl.input.as_str(), repl.input.cursor()), (input, cursor));
+    }
+}
+
+#[tokio::test]
+async fn external_editor_reads_the_full_draft_and_preserves_unmodified_newlines() {
+    use crate::repl::state::InteractiveAction;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let editor = dir.path().join("fixture-editor");
+    // Capture the input beside the helper. Simulate editors that rewrite the
+    // file by rename, append a final newline, clear it, or exit unsuccessfully.
+    std::fs::write(
+        &editor,
+        r#"#!/bin/sh
+cat "$2" > "$0.input"
+case "$1" in
+    unchanged) ;;
+    newline) printf '\n' >> "$2" ;;
+    changed) printf 'echo changed\n' > "$2.new" && mv "$2.new" "$2" ;;
+    empty) : > "$2" ;;
+    failed) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = Environment::new_synthetic();
+    let mut shell = Shell::new(env.clone());
+    let mut repl = Repl::new(&mut shell);
+    repl.state.multiline_buffer = "echo first |\n".into();
+    for (mode, tail, expected) in [
+        ("unchanged", "cat\n\n", None),
+        ("newline", "cat", None),
+        ("changed", "cat", Some("echo changed")),
+        ("empty", "cat", Some("")),
+        ("failed", "cat", None),
+    ] {
+        repl.input.reset(tail.into());
+        repl.input.move_to(1);
+        let (_, spans) = placeholder::expand("{{first}} / {{second}}");
+        repl.state.placeholders = placeholder::PlaceholderState::new(&spans, 0);
+        env.write()
+            .set_shell_var("VISUAL".into(), format!("{} {mode}", editor.display()));
+        let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+        repl.handle_key_event(&ctrl('x')).await.unwrap();
+        let ReplControlFlow::RunInteractive(edit) =
+            repl.handle_key_event(&ctrl('e')).await.unwrap()
+        else {
+            panic!("expected editor handoff")
+        };
+        let result = edit();
+        assert_eq!(
+            std::fs::read_to_string(editor.with_extension("input")).unwrap(),
+            format!("echo first |\n{tail}")
+        );
+        if mode == "failed" {
+            assert!(result.is_err());
+        } else {
+            let actual = result.unwrap().map(|action| match action {
+                InteractiveAction::ReplaceLogicalInput { text } => text,
+                other => panic!("unexpected editor action: {other:?}"),
+            });
+            assert_eq!(actual.as_deref(), expected, "{mode}");
+        }
+        assert_eq!((repl.input.as_str(), repl.input.cursor()), (tail, 1));
+        if expected.is_none() {
+            repl.handle_key_event(&KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT))
+                .await
+                .unwrap();
+            assert_eq!(repl.input.cursor(), spans[1].start, "{mode}");
+        }
+    }
+}

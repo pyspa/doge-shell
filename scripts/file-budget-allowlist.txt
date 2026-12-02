@@ -45,7 +45,6 @@ no-doc	dsh/src/prompt/mod.rs
 no-doc	dsh/src/repl/background_io.rs
 no-doc	dsh/src/repl/input_analysis.rs
 no-doc	dsh/src/repl/key_handlers/execution.rs
-no-doc	dsh/src/repl/render.rs
 no-doc	dsh/src/safety/mod.rs
 no-doc	dsh/src/shell/eval.rs
 no-doc	dsh/src/shell/mod.rs

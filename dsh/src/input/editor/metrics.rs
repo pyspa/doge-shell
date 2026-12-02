@@ -69,6 +69,6 @@ impl Input {
             new_cursor += 1;
         }
 
-        self.cursor = new_cursor;
+        self.move_to(new_cursor);
     }
 }

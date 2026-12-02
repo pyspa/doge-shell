@@ -6,7 +6,6 @@ use crate::repl::keybind::{BoundAction, Resolved};
 use crate::repl::render;
 use crate::repl::state::{ReplControlFlow, ShellEvent};
 use crate::terminal::renderer::TerminalRenderer;
-use crate::utils::editor::open_editor;
 use anyhow::Result;
 use arboard::Clipboard;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -131,7 +130,6 @@ fn placeholders_invalidated_by(action: &KeyAction) -> bool {
             | KeyAction::HistorySearch
             | KeyAction::Undo
             | KeyAction::Redo
-            | KeyAction::OpenEditor
             | KeyAction::OpenBlockBrowser
             | KeyAction::OpenCommandPalette
             | KeyAction::MacroRecord
@@ -348,27 +346,11 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
             return navigation::handle_cursor_word_right(repl, 0).await;
         }
         KeyAction::ExpandAbbreviationAndInsertSpace => {
-            if crate::ai_task_input::classify(repl.input.as_str()).is_none()
-                && let Some(word) = repl.input.get_current_word_for_abbr()
-            {
-                let expansion = {
-                    let environment = repl.shell.environment.read();
-                    super::abbreviation::resolve(
-                        repl.input.as_str(),
-                        repl.input.cursor(),
-                        &word,
-                        &environment.variable_state.abbreviations,
-                        &environment.variable_state.command_abbreviations,
-                    )
-                };
-                if let Some(expansion) = expansion
-                    && repl.input.replace_current_word(&expansion)
-                {
-                    reset_completion = true;
-                }
+            if super::abbreviation::expand(repl, " ") {
+                reset_completion = true;
+            } else {
+                repl.input.insert(' ');
             }
-
-            repl.input.insert(' ');
             if repl
                 .completion_ui
                 .completion
@@ -468,54 +450,9 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
                 && let Ok(content) = clipboard.get_text()
             {
                 editing::handle_paste_event(repl, &content).await?;
-                // repl.input.insert_str(&content); // handle_paste_event does this + normalize
-                // repl.completion_ui.completion.clear(); // handled in handle_paste_event?
-                // handle_paste_event calls replace, but logic says safe paste.
-                // editing::handle_paste_event implements safe paste.
             }
         }
-        KeyAction::OpenEditor => {
-            // vim/emacs paint the whole screen; hand it over intact.
-            let _status_pause = crate::repl::status_line::StatusLinePause::new(
-                repl.terminal_ui.status_line.clone(),
-            );
-            // Logical VISUAL/EDITOR plus the runtime snapshot: the editor
-            // resolves through the shell PATH and inherits exactly the
-            // exported environment, never the process-global one.
-            let (snapshot, visual, editor) = {
-                let env = repl.shell.environment.read();
-                let current_dir =
-                    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-                (
-                    env.command_runtime_snapshot(current_dir),
-                    env.get_var("VISUAL"),
-                    env.get_var("EDITOR"),
-                )
-            };
-            match open_editor(
-                &snapshot,
-                visual.as_deref(),
-                editor.as_deref(),
-                repl.input.as_str(),
-                "sh",
-            ) {
-                Ok(content) => {
-                    repl.input.reset(content);
-                    repl.ai_ui.last_input_change_time = std::time::Instant::now();
-                    repl.ai_ui.current_ai_explanation = None;
-
-                    let mut renderer = TerminalRenderer::new();
-                    repl.print_prompt(&mut renderer);
-                    repl.print_input(&mut renderer, true, true);
-                    renderer.flush()?;
-                    return Ok(ReplControlFlow::Continue);
-                }
-                Err(e) => {
-                    warn!("Failed to open editor: {}", e);
-                    return Ok(ReplControlFlow::Continue);
-                }
-            }
-        }
+        KeyAction::OpenEditor => return Ok(editing::open_command_editor(repl)),
         KeyAction::ToggleSudo => {
             if repl.terminal_ui.esc_state.on_pressed() {
                 repl.toggle_sudo().await?;
@@ -538,7 +475,7 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
         && let Some(state) = repl.state.placeholders.as_mut()
         && !matches!(
             action,
-            KeyAction::NextPlaceholder | KeyAction::PrevPlaceholder
+            KeyAction::NextPlaceholder | KeyAction::PrevPlaceholder | KeyAction::Paste
         )
     {
         let delta = repl.input.len() as isize - len_before as isize;

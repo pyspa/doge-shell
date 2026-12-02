@@ -181,3 +181,14 @@ script = "cat\nliteral data"
 status = 0
 stdout_contains = ["literal data"]
 stderr_exact = ""
+
+[[case]]
+id = "interactive.history-rejects-invalid-filter"
+class = "dogesh"
+mode = "interactive"
+script = "history --json --scope cwdd\necho HISTORY_STATUS:$?"
+
+[case.expect]
+status = 0
+stdout_contains = ["HISTORY_STATUS:1"]
+stderr_contains = ["--scope", "cwdd"]

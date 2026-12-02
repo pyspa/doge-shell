@@ -128,18 +128,46 @@ pub(crate) async fn handle_overtype_closing_bracket(
 
 pub(crate) async fn handle_paste_event(repl: &mut Repl<'_>, text: &str) -> Result<()> {
     repl.completion_ui.path_feedback.clear();
-    // Safe Paste: normalize newlines and insert into buffer without execution
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    // We replace newlines with spaces or just keep them if the input supports multiline?
-    // Typically shells replace internal newlines with separate commands or just insert them.
-    // For safety, we insert as-is. The user sees the newlines and must press Enter to execute.
-    // If the text ends with newline, we should probably trim it to avoid accidental execution?
-    // But the user might WANT to paste and run.
-    // Safe Paste means we put it in the buffer. Use insert_str.
+    let cursor = repl.input.cursor();
     repl.input.insert_str(&normalized);
+    if let Some(stops) = repl.state.placeholders.as_mut() {
+        stops.adjust(cursor, (repl.input.cursor() - cursor) as isize);
+    }
     repl.discard_edited_history_draft();
     let mut renderer = TerminalRenderer::new();
     repl.print_input(&mut renderer, true, true);
     renderer.flush().ok();
     Ok(())
+}
+
+/// Hand the complete draft to the editor while the event loop releases the TTY.
+pub(crate) fn open_command_editor(repl: &Repl<'_>) -> ReplControlFlow {
+    use crate::repl::state::InteractiveAction;
+    let env = repl.shell.environment.read();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let snapshot = env.command_runtime_snapshot(cwd);
+    let visual = env.get_var("VISUAL");
+    let editor = env.get_var("EDITOR");
+    let original = repl.state.logical_input(repl.input.as_str()).into_owned();
+    ReplControlFlow::RunInteractive(Box::new(move || {
+        let mut edited = crate::utils::editor::edit_file(
+            &snapshot,
+            visual.as_deref(),
+            editor.as_deref(),
+            &original,
+            "sh",
+        )?;
+        // Editors commonly supply a final LF when writing a file. Compare
+        // before normalization so pre-existing blank lines survive a no-op.
+        if edited == original || edited.strip_suffix('\n') == Some(original.as_str()) {
+            return Ok(None);
+        }
+        if !original.ends_with('\n') && edited.ends_with('\n') {
+            edited.pop();
+        }
+        Ok(Some(InteractiveAction::ReplaceLogicalInput {
+            text: edited,
+        }))
+    }))
 }

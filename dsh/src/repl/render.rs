@@ -1,3 +1,4 @@
+//! Draw the interactive prompt, input, and notices in terminal coordinates.
 use super::Repl;
 use crate::input::{ColorType, display_width};
 use crate::parser::{self, HighlightKind, Rule};
@@ -68,6 +69,7 @@ pub(crate) fn move_cursor_relative(
     if new_col != prev_col {
         queue!(out, cursor::MoveToColumn(new_col as u16)).ok();
     }
+    repl.terminal_ui.last_drawn_cursor_y = new_y;
 }
 
 /// Number of terminal rows an already-ANSI-stripped preprompt occupies at
@@ -261,20 +263,8 @@ pub(crate) fn print_above_prompt<W: Write>(repl: &mut Repl<'_>, out: &mut W, lin
         return;
     }
 
-    // Move back over the whole prompt so it can be re-emitted below the notice.
-    // The preprompt wraps when it is wider than the terminal, so ask for the
-    // row count at the current width rather than assuming a single line.
-    let up = repl.terminal_ui.last_drawn_cursor_y + repl.preprompt_rows();
-
-    queue!(out, cursor::Hide, cursor::MoveToColumn(0)).ok();
-    if up > 0 {
-        queue!(out, cursor::MoveUp(up as u16)).ok();
-    }
-    queue!(out, Clear(ClearType::FromCursorDown)).ok();
-    // ED is not bounded by the DECSTBM scroll region, so that just wiped the
-    // status line's reserved row too. Drop its dedup cache so the next refresh
-    // repaints instead of deciding nothing changed.
-    repl.terminal_ui.status_line.borrow_mut().invalidate();
+    queue!(out, cursor::Hide).ok();
+    erase_prompt(repl, out);
 
     for line in lines {
         out.write_all(line.as_bytes()).ok();
@@ -285,6 +275,27 @@ pub(crate) fn print_above_prompt<W: Write>(repl: &mut Repl<'_>, out: &mut W, lin
     redraw_prompt(repl, out);
     // `refresh_suggestion = false`: a timer tick must not kick off AI backfill.
     print_input(repl, out, false, false);
+}
+
+/// Clear the displayed draft before a notice or an interactive terminal handoff.
+pub(super) fn erase_prompt(repl: &mut Repl<'_>, out: &mut impl Write) {
+    if repl.terminal_ui.columns == 0 {
+        return;
+    }
+    // Move back over the whole prompt so it can be re-emitted below the notice.
+    // The preprompt wraps when it is wider than the terminal, so ask for the
+    // row count at the current width rather than assuming a single line.
+    let up = repl.terminal_ui.last_drawn_cursor_y + repl.preprompt_rows();
+
+    queue!(out, cursor::MoveToColumn(0)).ok();
+    if up > 0 {
+        queue!(out, cursor::MoveUp(up as u16)).ok();
+    }
+    queue!(out, Clear(ClearType::FromCursorDown)).ok();
+    // ED is not bounded by the DECSTBM scroll region, so that just wiped the
+    // status line's reserved row too. Drop its dedup cache so the next refresh
+    // repaints instead of deciding nothing changed.
+    repl.terminal_ui.status_line.borrow_mut().invalidate();
 
     // The argument explanation is drawn below the input via
     // SavePosition/RestorePosition and was wiped by the Clear above. Nulling the

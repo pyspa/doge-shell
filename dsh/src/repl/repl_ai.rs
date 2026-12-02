@@ -159,11 +159,14 @@ impl<'a> Repl<'a> {
         }
         let current_input = self.input.as_str();
         let logical_input = self.state.logical_input(current_input);
-        if !self.automatic_suggestion_allowed()
-            || !super::completion::automatic_shell_region(&logical_input)
-        {
-            let changed = self.input.completion.take().is_some()
-                || self.ai_ui.suggestion_manager.active.is_some();
+        let automatic = self.automatic_suggestion_allowed();
+        if !automatic || !super::completion::automatic_shell_region(&logical_input) {
+            let mcp = (automatic && current_input == logical_input)
+                .then(|| super::completion::mcp_form_suggestion(current_input))
+                .flatten();
+            let changed =
+                self.input.completion != mcp || self.ai_ui.suggestion_manager.active.is_some();
+            self.input.completion = mcp;
             self.ai_ui.suggestion_manager.clear();
             return changed;
         }

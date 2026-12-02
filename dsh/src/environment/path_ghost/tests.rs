@@ -163,6 +163,9 @@ fn cold_and_ready_keep_their_documented_order_exact_and_symlink_semantics() {
     }
     symlink("compat-z", a.path().join("link-target")).unwrap();
     symlink("missing", a.path().join("broken-link")).unwrap();
+    std::fs::write(a.path().join("plain"), "").unwrap();
+    symlink("plain", a.path().join("link-not-executable")).unwrap();
+    symlink(".", a.path().join("link-directory")).unwrap();
     let env = environment(a.path().to_str().unwrap());
     env.write()
         .variable_state
@@ -187,10 +190,9 @@ fn cold_and_ready_keep_their_documented_order_exact_and_symlink_semantics() {
         env.read().search_prefix("link-"),
         Some("link-target".into())
     );
-    assert_eq!(
-        env.read().search_prefix("broken-"),
-        Some("broken-link".into())
-    );
+    for prefix in ["broken-", "link-not-", "link-dir"] {
+        assert_eq!(env.read().search_prefix(prefix), None);
+    }
     env.write().variable_state.paths = vec![".".into()];
     assert_eq!(
         env.read().search_prefix("compat-"),

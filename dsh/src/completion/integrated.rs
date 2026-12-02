@@ -39,6 +39,7 @@ mod generic;
 pub(crate) use generic::GenericCompletion;
 mod ghost;
 mod git_directory;
+mod nested;
 mod predicates;
 mod providers;
 mod range;
@@ -152,6 +153,17 @@ pub struct CompletionResult {
     pub candidates: Vec<EnhancedCandidate>,
     pub framework: CompletionFrameworkKind,
     pub replacement_range: Option<CompletionReplacementRange>,
+}
+
+impl CompletionResult {
+    fn suppressed() -> Self {
+        Self {
+            disposition: CompletionDisposition::Suppressed,
+            candidates: Vec::new(),
+            framework: super::default_completion_framework(),
+            replacement_range: None,
+        }
+    }
 }
 
 struct CandidateAggregator<'a> {
@@ -444,6 +456,15 @@ impl IntegratedCompletionEngine {
         let mut timing = CompletionTiming::start();
         let input_len = input.chars().count();
         let cursor_pos = cursor_pos.min(input_len);
+        use super::command_segment::{CompletionScope, char_to_byte, completion_scope};
+        let cursor_byte = char_to_byte(input, cursor_pos);
+        match completion_scope(input, cursor_byte) {
+            CompletionScope::Outer => {}
+            CompletionScope::Opaque => return CompletionResult::suppressed(),
+            CompletionScope::Substitution(body) => {
+                return self.complete_substitution(input, cursor_byte, body, max_results);
+            }
+        }
 
         let parsed_command_line = self.convert_to_parsed_command_line(input, cursor_pos);
         let completion_dir = self.completion_directory(&parsed_command_line, current_dir);
@@ -453,12 +474,7 @@ impl IntegratedCompletionEngine {
             .is_some_and(|source| source.suppressed)
             || completion_dir.is_none()
         {
-            return CompletionResult {
-                disposition: CompletionDisposition::Suppressed,
-                candidates: Vec::new(),
-                framework: super::default_completion_framework(),
-                replacement_range: None,
-            };
+            return CompletionResult::suppressed();
         }
         // Variable ($VAR / ${VAR) and user-home (~user) references are completed
         // uniformly across all commands, independent of per-command definitions.

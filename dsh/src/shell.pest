@@ -219,7 +219,7 @@ scan_token = _{ sp | NEWLINE | comment | line_continuation | scan_struct | scan_
 scan_operator = _{ ";" | "&" | "|" | "<" | ">" | ")" }
 scan_struct = _{ "|" ~ line_continuation* ~ ":" ~ (sp | line_continuation)* ~ linebreak? ~ (scan_lisp | struct_pipe_dsl)? }
 scan_lisp = _{ "(" ~ (scan_lisp | (!("(" | ")") ~ ANY))* ~ (")" | EOI) }
-scan_word = _{ scan_part+ }
+scan_word = { scan_part+ }
 scan_part = _{
     scan_arithmetic | scan_parameter | scan_substitution | scan_process
     | scan_group | scan_double | scan_single | scan_escape
@@ -227,17 +227,18 @@ scan_part = _{
     | "$" | "\\"
 }
 scan_body = _{ (!")" ~ scan_token)* }
-scan_substitution = _{ "$" ~ line_continuation* ~ "(" ~ scan_body ~ (")" | EOI) }
-scan_process = _{ ("<" | ">") ~ line_continuation* ~ "(" ~ scan_body ~ (")" | EOI) }
-scan_group = _{ "(" ~ scan_body ~ (")" | EOI) }
+scan_substitution = { "$" ~ line_continuation* ~ "(" ~ scan_substitution_body ~ (")" | EOI) }
+scan_substitution_body = { scan_body }
+scan_process = { ("<" | ">") ~ line_continuation* ~ "(" ~ scan_body ~ (")" | EOI) }
+scan_group = { "(" ~ scan_body ~ (")" | EOI) }
 scan_single = _{ "'" ~ ("\\'" | (!"'" ~ ANY))* ~ ("'" | EOI) }
 scan_double = _{ "\"" ~ (scan_arithmetic | scan_parameter | scan_substitution
     | scan_escape | (!"\"" ~ ANY))* ~ ("\"" | EOI) }
-scan_parameter = _{ "$" ~ line_continuation* ~ "{" ~ (scan_arithmetic | scan_parameter | scan_substitution
+scan_parameter = { "$" ~ line_continuation* ~ "{" ~ (scan_arithmetic | scan_parameter | scan_substitution
     | scan_process | (&subshell ~ scan_group) | scan_single | scan_double
     | scan_escape | (!"}" ~ ANY))* ~ ("}" | EOI) }
 scan_arithmetic_end = _{ ")" ~ line_continuation* ~ ")" }
-scan_arithmetic = _{ "$" ~ line_continuation* ~ "(" ~ line_continuation* ~ "("
+scan_arithmetic = { "$" ~ line_continuation* ~ "(" ~ line_continuation* ~ "("
     ~ (scan_arithmetic | scan_parameter | scan_substitution
     | scan_single | scan_double | scan_escape | scan_arithmetic_paren
     | (!scan_arithmetic_end ~ ANY))* ~ (scan_arithmetic_end | EOI) }

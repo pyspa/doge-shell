@@ -122,3 +122,47 @@ fn completed_simple_command_spans_match_execution_grammar() {
         );
     }
 }
+
+#[test]
+fn completion_scope_selects_only_live_command_substitution_bodies() {
+    for (marked, expected) in [
+        ("echo 界$(rg --context-§)後", Some("rg --context-")),
+        ("echo $(one)$(rg --context-§)", Some("rg --context-")),
+        (
+            "echo $(echo $(one); rg --context-§)",
+            Some("echo $(one); rg --context-"),
+        ),
+        ("echo $(echo $(rg --context-§))", Some("rg --context-")),
+        ("echo \"$\\\n(rg --context-§)\"", Some("rg --context-")),
+        ("echo '$(rg --context-§", None),
+        (r"echo \$\(rg\ --context-§", None),
+        ("echo $(one) file§", None),
+    ] {
+        let cursor = marked.find('§').unwrap();
+        let input = marked.replace('§', "");
+        match (completion_scope(&input, cursor), expected) {
+            (CompletionScope::Outer, None) => {}
+            (CompletionScope::Substitution(range), Some(body)) => {
+                assert_eq!(&input[range], body, "{marked}")
+            }
+            (actual, _) => panic!("{marked}: {actual:?}"),
+        }
+    }
+    for marked in [
+        "echo $§(rg)",
+        "echo $(rg)§",
+        "echo $((1+$(rg --context-§)))",
+        "echo ${X:-$(rg --context-§)}",
+        "echo <(rg --context-§)",
+        "echo (rg --context-§)",
+        "echo $(rg --context-§(echo hi))",
+        "(list $(rg --context-§))",
+    ] {
+        let cursor = marked.find('§').unwrap();
+        assert_eq!(
+            completion_scope(&marked.replace('§', ""), cursor),
+            CompletionScope::Opaque,
+            "{marked}",
+        );
+    }
+}

@@ -271,17 +271,16 @@ pub(crate) async fn input_completion_at(
         _ => return CompletionSelection::None,
     };
     let snapshot = LegacyCompletionSnapshot::capture(repl, filesystem.current_dir(), command);
-    let selection = completion_from_current_with_prompt(
+    completion_from_current_with_prompt(
         repl,
-        &snapshot,
+        snapshot,
         query,
         raw_token,
         prompt_text,
         input_text,
         framework,
     )
-    .await;
-    render_legacy_selection(selection, raw_token)
+    .await
 }
 
 /// Legacy collectors/cache/UI carry raw words. Render selected output once;

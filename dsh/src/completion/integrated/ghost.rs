@@ -16,6 +16,11 @@ impl IntegratedCompletionEngine {
             return None;
         }
 
+        if super::super::command_segment::completion_scope(input, input.len())
+            != super::super::command_segment::CompletionScope::Outer
+        {
+            return None;
+        }
         let parsed_command_line = self.convert_to_parsed_command_line(input, cursor_pos);
         let completion_dir = self.completion_directory(&parsed_command_line, current_dir)?;
         let request = CompletionRequest::new(input, &completion_dir, 10, cursor_pos);
@@ -48,6 +53,37 @@ impl IntegratedCompletionEngine {
         candidates.extend(
             self.collect_command_candidates_for_ghost(&parsed_command_line, request.current_dir),
         );
+
+        let typed = slice_chars(input, replacement_range.start, replacement_range.end);
+        let query = super::super::shell_path::query_for_range(
+            input,
+            replacement_range.start,
+            replacement_range.end,
+        );
+        let plain_prefix = typed == query
+            && super::super::shell_path::escape_unquoted(&query) == typed
+            && super::super::shell_path::inherited_completion_quote(input, replacement_range.start)
+                .is_none();
+        candidates.retain(|candidate| {
+            let Some(suffix) = candidate.text.strip_prefix(&query) else {
+                return false;
+            };
+            if suffix.is_empty() || suffix.chars().any(char::is_control) {
+                return false;
+            }
+            let protected_dash = query.starts_with('-')
+                && matches!(
+                    candidate.candidate_type,
+                    CandidateType::File | CandidateType::Directory
+                );
+            if plain_prefix && !protected_dash {
+                return true;
+            }
+            let insertion = ghost_insertion(candidate, input, replacement_range);
+            insertion
+                .strip_prefix(&typed)
+                .is_some_and(|suffix| !suffix.is_empty())
+        });
 
         let command_context = if parsed_command_line.command.is_empty() {
             None
@@ -86,6 +122,13 @@ impl IntegratedCompletionEngine {
             return self.collect_safe_value_candidates_for_ghost(parsed_command_line, current_dir);
         }
 
+        self.collect_static_name_candidates(parsed_command_line)
+    }
+
+    pub(super) fn collect_static_name_candidates(
+        &self,
+        parsed_command_line: &parser::ParsedCommandLine,
+    ) -> Vec<EnhancedCandidate> {
         self.ensure_command_completion_loaded(&parsed_command_line.command);
         let db_lock = self.command_completion.lock();
         let Some(definition) = db_lock.get_command(&parsed_command_line.command) else {

@@ -1791,3 +1791,31 @@ fn opencode_model_and_key_changes_refresh_the_shared_ai_client() {
         Some("generic-model")
     );
 }
+
+#[test]
+fn ghost_prefix_uses_request_cwd_for_relative_and_empty_path_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for executable in [
+        bin.join("prefix"),
+        bin.join("prefix-bin"),
+        root.path().join("prefix"),
+        root.path().join("prefix-cwd"),
+    ] {
+        std::fs::write(&executable, "").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let environment = Environment::new_synthetic();
+    for (entry, expected) in [("bin", "prefix-bin"), ("", "prefix-cwd")] {
+        environment.write().variable_state.paths = vec![entry.into()];
+        assert_eq!(
+            environment
+                .read()
+                .search_prefix_extension("prefix", root.path())
+                .as_deref(),
+            Some(expected)
+        );
+    }
+}

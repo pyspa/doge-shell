@@ -100,6 +100,85 @@ pub(crate) fn words(input: &str) -> Vec<ShellTokenSpan> {
         .collect()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CompletionScope {
+    Outer,
+    Substitution(Range<usize>),
+    Opaque,
+}
+
+/// Find the innermost editable command body without making nested operators
+/// visible to the outer invocation or the REPL's AI marker recognition.
+pub(crate) fn completion_scope(input: &str, cursor: usize) -> CompletionScope {
+    if !input.contains('(') {
+        return CompletionScope::Outer;
+    }
+    let Ok(mut pairs) = ShellParser::parse(Rule::completion_scan, input) else {
+        return CompletionScope::Opaque;
+    };
+    let includes_cursor = |pair: &pest::iterators::Pair<'_, Rule>| {
+        let span = pair.as_span();
+        (span.start()..=span.end()).contains(&cursor)
+    };
+    pairs
+        .next()
+        .unwrap()
+        .into_inner()
+        .filter(|pair| pair.as_rule() == Rule::completion_word && includes_cursor(pair))
+        .map(|word| scope_in_parts(word, cursor))
+        .find(|scope| *scope != CompletionScope::Outer)
+        .unwrap_or(CompletionScope::Outer)
+}
+
+fn scope_in_parts(pair: pest::iterators::Pair<'_, Rule>, cursor: usize) -> CompletionScope {
+    let mut opaque = false;
+    for part in pair.into_inner() {
+        match part.as_rule() {
+            Rule::scan_word => {
+                let span = part.as_span();
+                if (span.start()..=span.end()).contains(&cursor) {
+                    return scope_in_parts(part, cursor);
+                }
+            }
+            Rule::scan_substitution => {
+                let body = part
+                    .into_inner()
+                    .find(|child| child.as_rule() == Rule::scan_substitution_body)
+                    .expect("a command substitution always has a body");
+                let span = body.as_span();
+                if (span.start()..=span.end()).contains(&cursor) {
+                    return match scope_in_parts(body, cursor) {
+                        CompletionScope::Outer => {
+                            CompletionScope::Substitution(span.start()..span.end())
+                        }
+                        inner => inner,
+                    };
+                }
+                // Even after the closing delimiter, replacing the containing
+                // word as a literal path would erase the expansion.
+                opaque = true;
+            }
+            Rule::scan_process | Rule::scan_arithmetic | Rule::scan_group => opaque = true,
+            Rule::scan_parameter
+                if part.into_inner().flatten().any(|child| {
+                    matches!(
+                        child.as_rule(),
+                        Rule::scan_substitution | Rule::scan_process
+                    )
+                }) =>
+            {
+                opaque = true
+            }
+            _ => {}
+        }
+    }
+    if opaque {
+        CompletionScope::Opaque
+    } else {
+        CompletionScope::Outer
+    }
+}
+
 pub(crate) fn command_segment_at_cursor(input: &str, cursor: usize) -> CommandSegment {
     use crate::parser::check::{SHELL_WHITESPACE, after_leading_continuations};
 

@@ -175,7 +175,11 @@ async fn complete_shell_input(
 
     let prompt_text = repl.terminal_ui.prompt_mark_cache.clone();
 
-    let _ = repl.shell.exec_completion_hooks(source, cursor);
+    use completion::command_segment::{CompletionScope, char_to_byte, completion_scope};
+    let scope = completion_scope(source, char_to_byte(source, cursor));
+    if scope == CompletionScope::Outer {
+        let _ = repl.shell.exec_completion_hooks(source, cursor);
+    }
 
     // Use the new integrated completion engine with current directory context
     let current_dir = repl.terminal_ui.prompt.read().current_path().to_path_buf();
@@ -220,10 +224,20 @@ async fn complete_shell_input(
     // Attempt to get completion result
     // First try with integrated engine
     if !engine_candidates.is_empty() {
+        let (format_source, offset) = match &scope {
+            CompletionScope::Substitution(body) => {
+                (&source[body.clone()], source[..body.start].chars().count())
+            }
+            _ => (source, 0),
+        };
+        let format_range = CompletionReplacementRange {
+            start: source_range.start - offset,
+            end: source_range.end - offset,
+        };
         let selection_query = completion::shell_path::query_for_range(
-            source,
-            source_range.start,
-            cursor.min(source_range.end),
+            format_source,
+            format_range.start,
+            (cursor - offset).min(format_range.end),
         );
 
         // If integrated engine returned candidates, show them with skim selector
@@ -233,8 +247,8 @@ async fn complete_shell_input(
             .to_candidates(engine_candidates);
         let completion_candidates = completion::shell_path::format_candidates_for_range(
             completion_candidates,
-            source,
-            source_range,
+            format_source,
+            format_range,
         );
 
         let res = completion::select_completion_items_with_framework(
@@ -290,6 +304,10 @@ async fn complete_shell_input(
                 // Fallthrough to legacy completion below
             }
         }
+    }
+
+    if scope != CompletionScope::Outer {
+        return Ok(ReplControlFlow::Continue);
     }
 
     // If no candidates from integrated engine, fall back to legacy completion system

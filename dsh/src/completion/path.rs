@@ -204,7 +204,18 @@ pub(crate) fn path_completion_prefix_for_shell_token_filtered(
     } else {
         normalized.clone()
     };
-    let Some(candidate) = path_completion_prefix_strict_with_context(&lookup, context, eligible)?
+    let mut example = normalized.clone();
+    example.push('a');
+    if !format_path_for_token(&example, raw_token).starts_with(raw_token) {
+        return Ok(None);
+    }
+    let Some(candidate) = path_completion_prefix_strict_with_context(&lookup, context, |path| {
+        let suffix = &path[lookup.len()..];
+        !suffix.is_empty()
+            && !suffix.chars().any(char::is_control)
+            && crate::completion::shell_path::preserves_path_quote(raw_token, path)
+            && eligible(path)
+    })?
     else {
         return Ok(None);
     };

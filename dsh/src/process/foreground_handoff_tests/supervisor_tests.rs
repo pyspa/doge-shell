@@ -381,7 +381,12 @@ fn spawn_anchor() -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
     unsafe {
+        // SIG_IGN survives exec. Install it before spawn returns and the
+        // supervisor can expose this group to a terminal Ctrl-C.
         command.pre_exec(|| {
+            if libc::signal(libc::SIGINT, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
             if libc::setpgid(0, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -397,10 +402,6 @@ fn scratch_anchor() {
         return;
     }
     assert_eq!(nix::unistd::getpgrp(), nix::unistd::getpid());
-    // Pin the supervisor-owned group identity through the Ctrl-C fixture.
-    unsafe {
-        libc::signal(libc::SIGINT, libc::SIG_IGN);
-    }
     // No writer exists in this process. The supervisor's CLOEXEC ChildStdin
     // is not inherited across worker exec. On EOF, our own membership pins the
     // signal target through kernel delivery, even if the supervisor died.

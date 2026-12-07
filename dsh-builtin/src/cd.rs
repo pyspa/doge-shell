@@ -1,6 +1,5 @@
 use super::ShellProxy;
 use dsh_types::{Context, ExitStatus};
-use std::path::Path;
 
 pub(crate) const CD_USAGE: &str = "Usage: cd [--] [<dir> | - | +N | -N]";
 
@@ -12,7 +11,6 @@ pub fn description() -> &'static str {
 /// Built-in cd (change directory) command implementation
 /// Supports various path formats:
 /// - Absolute paths (starting with /)
-/// - Home directory paths (starting with ~)
 /// - Relative paths
 /// - `-` for the previous directory (`$OLDPWD`)
 /// - `-N` / `+N` for entry N of the directory stack (as numbered by `dirs -v`)
@@ -42,24 +40,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         };
     }
 
-    // Get current directory for relative path resolution
-    let current_dir = match std::env::current_dir() {
-        Ok(dir) => dir,
-        Err(err) => {
-            ctx.write_stderr(&format!("cd: failed to get current directory: {err}"))
-                .ok();
-            return ExitStatus::ExitedWith(1);
-        }
-    };
-
-    // Determine target directory based on argument
     let dir = match operand {
-        // Handle absolute paths (starting with /)
-        Some(dir) if dir.starts_with('/') => dir.to_string(),
-
-        // Handle home directory paths (starting with ~)
-        Some(dir) if dir.starts_with('~') => shellexpand::tilde(dir).to_string(),
-
         // Handle previous directory (cd -)
         Some("-") => match proxy.get_var("OLDPWD") {
             Some(old_pwd) => old_pwd,
@@ -69,18 +50,13 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             }
         },
 
-        // Handle relative paths
-        Some(dir) => {
-            let res = Path::new(&current_dir).join(dir).canonicalize();
-
-            match res {
-                Ok(res) => res.to_string_lossy().into_owned(),
-                Err(err) => {
-                    ctx.write_stderr(&format!("cd: {err}: {dir}")).ok();
-                    return ExitStatus::ExitedWith(1);
-                }
+        Some(dir) => match crate::dirstack::resolve_dir(dir) {
+            Ok(path) => path,
+            Err(err) => {
+                ctx.write_stderr(&format!("cd: {err}")).ok();
+                return ExitStatus::ExitedWith(1);
             }
-        }
+        },
 
         // No argument provided - default to home directory
         None => match proxy.get_var("HOME") {

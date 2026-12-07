@@ -113,3 +113,40 @@ script = "ROOT=$(pwd); mkdir a b; cd a; cd ../b; cd - > \"$ROOT/printed\"; echo 
 status = 0
 stdout_exact = "CD:0\nOUTPUT:0\n"
 stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.tilde-expanded-once"
+class = "dogesh"
+mode = "command"
+script = """
+ROOT=$(pwd); mkdir -p './~/child' 'home/child'
+echo LITERAL > './~/child/tag'; echo HOME > home/child/tag
+HOME="$ROOT/home"; TARGET='~/child'
+cd '~/child' && cat tag; cd "$ROOT"
+pushd "$TARGET" > /dev/null && cat tag; popd > /dev/null
+cd ~/child && cat tag; cd "$ROOT"
+pushd ~/child > /dev/null && cat tag; popd > /dev/null
+mkdir './~/literal-only'; echo AUTO > './~/literal-only/tag'
+'~/literal-only' && cat tag
+"""
+[case.expect]
+status = 0
+stdout_exact = "LITERAL\nLITERAL\nHOME\nHOME\nAUTO\n"
+stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.empty-directory-preserves-state"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir work; cd work; SAVED=$OLDPWD
+dirs -v > before
+cd ""; echo CD:$?
+pushd ""; echo PUSH:$?
+dirs -v > after
+cmp before after && test "$OLDPWD" = "$SAVED" && echo PRESERVED
+"""
+[case.expect]
+status = 0
+stdout_exact = "CD:1\nPUSH:1\nPRESERVED\n"
+stderr_contains = ["cd:", "pushd:"]

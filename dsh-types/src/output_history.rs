@@ -52,40 +52,29 @@ impl OutputEntry {
 
     /// Truncate the output if it exceeds the given size
     pub fn truncate(&mut self, max_size: usize) {
-        let current_size = self.stdout.len() + self.stderr.len();
-        if current_size <= max_size {
-            return;
-        }
+        truncate_outputs(&mut self.stdout, &mut self.stderr, max_size);
+    }
+}
 
-        // Distribute the max size between stdout and stderr proportionally
-        let total = self.stdout.len() + self.stderr.len();
-        if total == 0 {
-            return;
-        }
+pub(crate) fn truncate_outputs(stdout: &mut String, stderr: &mut String, max_size: usize) {
+    let total = stdout.len() + stderr.len();
+    if total <= max_size {
+        return;
+    }
 
-        let stdout_ratio = self.stdout.len() as f64 / total as f64;
-        let mut stdout_max = (max_size as f64 * stdout_ratio) as usize;
+    let stdout_budget = (max_size as u128 * stdout.len() as u128 / total as u128) as usize;
+    let stdout_max = stdout.floor_char_boundary(stdout_budget);
+    let stderr_max = stderr.floor_char_boundary(max_size - stdout_max);
 
-        // Ensure truncation point is at a valid char boundary
-        while !self.stdout.is_char_boundary(stdout_max) {
-            stdout_max = stdout_max.saturating_sub(1);
-        }
-
-        let mut stderr_max = max_size.saturating_sub(stdout_max);
-
-        // Ensure truncation point is at a valid char boundary
-        while !self.stderr.is_char_boundary(stderr_max) {
-            stderr_max = stderr_max.saturating_sub(1);
-        }
-
-        if self.stdout.len() > stdout_max {
-            self.stdout.truncate(stdout_max);
-            self.stdout.push_str("\n... (truncated)");
-        }
-        if self.stderr.len() > stderr_max {
-            self.stderr.truncate(stderr_max);
-            self.stderr.push_str("\n... (truncated)");
-        }
+    if stdout.len() > stdout_max {
+        stdout.truncate(stdout_max);
+        stdout.push_str("\n... (truncated)");
+        stdout.shrink_to_fit();
+    }
+    if stderr.len() > stderr_max {
+        stderr.truncate(stderr_max);
+        stderr.push_str("\n... (truncated)");
+        stderr.shrink_to_fit();
     }
 }
 
@@ -144,18 +133,26 @@ impl OutputHistory {
     /// Push a new entry to the history
     ///
     /// The entry is added to the front (index 1 = most recent)
-    /// Older entries are evicted if necessary to maintain size limits
+    /// Older entries are evicted if necessary to maintain size limits. Entries
+    /// that cannot fit even on their own are discarded without evicting history.
     pub fn push(&mut self, mut entry: OutputEntry) {
+        if self.max_entries == 0 {
+            return;
+        }
+        // Truncate entry if it exceeds per-entry limit
+        entry.truncate(self.max_size_per_entry);
+        let entry_size = entry.size();
+
+        if entry_size > self.max_total_size {
+            return;
+        }
+
         if entry.id == 0 {
             entry.id = self.next_id;
             self.next_id = self.next_id.saturating_add(1);
         } else {
             self.next_id = self.next_id.max(entry.id.saturating_add(1));
         }
-
-        // Truncate entry if it exceeds per-entry limit
-        entry.truncate(self.max_size_per_entry);
-        let entry_size = entry.size();
 
         // Remove old entries if we exceed max entries
         while self.entries.len() >= self.max_entries {
@@ -165,7 +162,7 @@ impl OutputHistory {
         }
 
         // Remove old entries if we exceed total size limit
-        while self.total_size + entry_size > self.max_total_size && !self.entries.is_empty() {
+        while self.total_size > self.max_total_size - entry_size && !self.entries.is_empty() {
             if let Some(old) = self.entries.pop_back() {
                 self.total_size = self.total_size.saturating_sub(old.size());
             }
@@ -310,6 +307,16 @@ mod tests {
     }
 
     #[test]
+    fn truncation_releases_large_output_buffers() {
+        let mut entry = OutputEntry::new("cmd".into(), "a".repeat(65536), "b".repeat(65536), 0);
+        entry.truncate(128);
+        for stream in [&entry.stdout, &entry.stderr] {
+            assert!(stream.ends_with("... (truncated)"));
+            assert!(stream.capacity() < 65536);
+        }
+    }
+
+    #[test]
     fn test_output_history_push_and_get() {
         let mut history = OutputHistory::new();
 
@@ -337,6 +344,28 @@ mod tests {
         assert_eq!(history.len(), 3);
         assert_eq!(history.get_stdout(1), Some("out4")); // Most recent
         assert_eq!(history.get_stdout(3), Some("out2")); // Oldest (cmd1 was evicted)
+    }
+
+    #[test]
+    fn zero_capacity_discards_output() {
+        let mut history = OutputHistory::with_capacity(0, 1024, 1024);
+        history.push(OutputEntry::new("cmd".into(), "out".into(), "".into(), 0));
+        assert!(history.is_empty());
+        assert_eq!(history.total_size(), 0);
+        assert_eq!(history.latest_id(), 0);
+    }
+
+    #[test]
+    fn oversized_entry_preserves_retained_output() {
+        let mut history = OutputHistory::with_capacity(1, 1024, 6);
+        history.push(OutputEntry::new("one".into(), "out".into(), "".into(), 0));
+        history.push(OutputEntry::new("toolong".into(), "".into(), "".into(), 0));
+        assert_eq!(history.last_stdout(), Some("out"));
+        assert_eq!(history.total_size(), 6);
+        assert_eq!(history.latest_id(), 1);
+        history.push(OutputEntry::new("two".into(), "new".into(), "".into(), 0));
+        assert_eq!(history.last_stdout(), Some("new"));
+        assert_eq!(history.latest_id(), 2);
     }
 
     #[test]

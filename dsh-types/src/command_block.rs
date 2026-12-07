@@ -3,7 +3,7 @@
 //! Command blocks are richer execution records than `$OUT` history. They keep
 //! metadata for commands even when no output was captured.
 
-use crate::output_history::OutputEntry;
+use crate::output_history::{OutputEntry, truncate_outputs};
 use std::collections::VecDeque;
 use std::time::SystemTime;
 
@@ -90,7 +90,7 @@ impl CommandBlock {
     }
 
     pub fn truncate_outputs(&mut self, max_size: usize) {
-        truncate_pair(&mut self.stdout, &mut self.stderr, max_size);
+        truncate_outputs(&mut self.stdout, &mut self.stderr, max_size);
     }
 }
 
@@ -123,6 +123,9 @@ impl CommandBlockHistory {
     }
 
     pub fn push(&mut self, mut block: CommandBlock) {
+        if self.max_blocks == 0 {
+            return;
+        }
         if block.id == 0 {
             block.id = self.next_id;
             self.next_id = self.next_id.saturating_add(1);
@@ -189,36 +192,6 @@ fn preview_line(output: &str, max_chars: usize) -> String {
     preview
 }
 
-fn truncate_pair(stdout: &mut String, stderr: &mut String, max_size: usize) {
-    let total = stdout.len() + stderr.len();
-    if total <= max_size {
-        return;
-    }
-    if total == 0 {
-        return;
-    }
-
-    let stdout_ratio = stdout.len() as f64 / total as f64;
-    let mut stdout_max = (max_size as f64 * stdout_ratio) as usize;
-    while !stdout.is_char_boundary(stdout_max) {
-        stdout_max = stdout_max.saturating_sub(1);
-    }
-
-    let mut stderr_max = max_size.saturating_sub(stdout_max);
-    while !stderr.is_char_boundary(stderr_max) {
-        stderr_max = stderr_max.saturating_sub(1);
-    }
-
-    if stdout.len() > stdout_max {
-        stdout.truncate(stdout_max);
-        stdout.push_str("\n... (truncated)");
-    }
-    if stderr.len() > stderr_max {
-        stderr.truncate(stderr_max);
-        stderr.push_str("\n... (truncated)");
-    }
-}
-
 fn extract_suggested_commands(response: &str) -> Vec<String> {
     let mut commands = Vec::new();
     let mut in_bash_block = false;
@@ -261,6 +234,13 @@ mod tests {
             history.get(2).map(|block| block.command.as_str()),
             Some("two")
         );
+    }
+
+    #[test]
+    fn zero_capacity_discards_blocks() {
+        let mut history = CommandBlockHistory::with_capacity(0, 1024);
+        history.push(CommandBlock::new("one".into(), None, 0, 0, &[], None));
+        assert!(history.is_empty());
     }
 
     #[test]

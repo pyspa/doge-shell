@@ -150,3 +150,18 @@ cmp before after && test "$OLDPWD" = "$SAVED" && echo PRESERVED
 status = 0
 stdout_exact = "CD:1\nPUSH:1\nPRESERVED\n"
 stderr_contains = ["cd:", "pushd:"]
+
+[[case]]
+id = "directory-navigation.cd-help"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir ./--help ./-h; echo LITERAL > ./--help/tag; echo SHORT > ./-h/tag
+cd -h > short && cd --help > long && cmp short long && cat short
+cd -- --help && cat tag
+cd ..; cd -- -h && cat tag
+"""
+[case.expect]
+status = 0
+stdout_contains = ["Usage: cd", "LITERAL", "SHORT"]
+stderr_exact = ""

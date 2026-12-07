@@ -1,7 +1,7 @@
 use super::ShellProxy;
 use dsh_types::{Context, ExitStatus};
 
-pub(crate) const CD_USAGE: &str = "Usage: cd [--] [<dir> | - | +N | -N]";
+pub(crate) const CD_USAGE: &str = "Usage: cd [--] [<dir> | - | +N | -N]\n       cd -h | --help";
 
 /// Built-in cd command description
 pub fn description() -> &'static str {
@@ -17,6 +17,10 @@ pub fn description() -> &'static str {
 /// - No argument (uses logical `HOME`; missing/empty `HOME` fails without moving)
 pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
     let mut operands = argv.get(1..).unwrap_or_default();
+    if matches!(operands, [option] if option == "-h" || option == "--help") {
+        ctx.write_stdout(CD_USAGE).ok();
+        return ExitStatus::ExitedWith(0);
+    }
     if operands.first().is_some_and(|arg| arg == "--") {
         operands = &operands[1..];
     }

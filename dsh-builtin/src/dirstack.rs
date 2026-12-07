@@ -218,16 +218,12 @@ fn push_directory<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     }
 }
 
-fn resolve_dir(arg: &str) -> Result<String, String> {
+/// The shell already expanded the operand, including any unquoted tilde.
+pub(crate) fn resolve_dir(arg: &str) -> Result<String, String> {
     if arg.starts_with('/') {
         return Ok(arg.to_string());
     }
-    if arg.starts_with('~') {
-        return Ok(shellexpand::tilde(arg).to_string());
-    }
-    let current = std::env::current_dir().map_err(|err| format!("{err}"))?;
-    Path::new(&current)
-        .join(arg)
+    Path::new(arg)
         .canonicalize()
         .map(|path| path.to_string_lossy().into_owned())
         .map_err(|err| format!("{err}: {arg}"))

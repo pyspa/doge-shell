@@ -366,6 +366,9 @@ popd +1          # drop entry 1 without moving
 printed by `dirs -v`". bash counts `-N` from the other end, which is a daily papercut
 for no real gain. A bare `cd -` still means `$OLDPWD`, unchanged.
 
+Use `cd --help` or `cd -h` to print usage. Use `cd -- --help` or `cd -- -h`
+to enter directories with those names.
+
 Use `cd "work tree"` or `pushd "work tree"` for a directory with spaces.
 `cd`, `pushd`, and `popd` report extra arguments before changing directories.
 `cd --` goes to `HOME`. To enter a directory named `--`, use `cd ./--`

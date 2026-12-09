@@ -573,6 +573,10 @@ names (`herdr.machine`, `herdr.session`), available mise registry tools
 (`mise.tool`), and project task names (`project.task`). The CLI-backed lists use
 read-only queries through the shared bounded subprocess and cache path.
 
+Omarchy completion includes nested commands and aliases from Omarchy 4.0.0.alpha.
+`omarchy theme set` and `omarchy theme dir` suggest installed theme names
+from `omarchy theme list --folders`.
+
 Additional definitions cover [Unity CLI](https://github.com/Unity-Technologies/skills/blob/main/skills/unity-cli/SKILL.md)
 Editor installation, projects and agent skills; [Codex](https://developers.openai.com/codex/cli/reference)
 sessions, execution and app-server commands; [Claude Code](https://code.claude.com/docs/en/cli-reference)

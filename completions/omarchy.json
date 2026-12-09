@@ -1,0 +1,5474 @@
+{
+  "command": "omarchy",
+  "description": "Manage the Omarchy desktop",
+  "global_options": [
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show command help"
+    }
+  ],
+  "subcommands": [
+    {
+      "name": "agent",
+      "description": "Launch the default coding agent in a terminal",
+      "options": [
+        {
+          "long": "--inline"
+        },
+        {
+          "long": "--pick"
+        },
+        {
+          "long": "--local-model",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        },
+        {
+          "long": "--agent",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        },
+        {
+          "long": "--provider",
+          "takes_value": true,
+          "value_type": {
+            "type": "Choice",
+            "data": [
+              "fireworks",
+              "openrouter",
+              "deepseek",
+              "minimax",
+              "synthetic",
+              "zai"
+            ]
+          }
+        },
+        {
+          "long": "--session",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        },
+        {
+          "long": "--app-id",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          },
+          "value_attached_only": true
+        },
+        {
+          "long": "--continue"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "account",
+          "subcommands": [
+            {
+              "name": "add",
+              "description": "Sign in to an agent subscription",
+              "options": [
+                {
+                  "long": "--check"
+                },
+                {
+                  "long": "--events"
+                },
+                {
+                  "long": "--reauth",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "copy",
+              "description": "Copy subscription account logins to another Omarchy machine over SSH",
+              "options": [
+                {
+                  "long": "--replace"
+                }
+              ]
+            },
+            {
+              "name": "list",
+              "description": "List Claude, Codex, and Grok subscription accounts and their limits",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "remove",
+              "description": "Forget an agent sign-in, handing a Claude, Codex, or Grok account's sessions to another",
+              "options": [
+                {
+                  "long": "--yes"
+                },
+                {
+                  "long": "--agent"
+                }
+              ]
+            },
+            {
+              "name": "rename",
+              "description": "Rename a Claude, Codex, or Grok subscription account"
+            },
+            {
+              "name": "threshold",
+              "description": "Set how full a Claude, Codex, or Grok account gets before Omarchy offers to switch"
+            },
+            {
+              "name": "use",
+              "description": "Choose which Claude, Codex, or Grok account sessions use"
+            }
+          ]
+        },
+        {
+          "name": "crash",
+          "description": "Diagnose a crashed process with the default coding agent"
+        },
+        {
+          "name": "instructions",
+          "description": "Link every agent harness's global instructions to ~/.agents/AGENTS.md",
+          "options": [
+            {
+              "long": "--edit"
+            }
+          ]
+        },
+        {
+          "name": "look",
+          "subcommands": [
+            {
+              "name": "app",
+              "description": "Screenshot a desktop program an agent built, then close it",
+              "options": [
+                {
+                  "long": "--keys",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--theme",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--language",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--after",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "Number"
+                  }
+                },
+                {
+                  "long": "--size",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--out",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "File",
+                    "data": {
+                      "extensions": null
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "name": "page",
+              "description": "Screenshot a web page an agent built and report its console errors",
+              "options": [
+                {
+                  "long": "--keys",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--after",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "Number"
+                  }
+                },
+                {
+                  "long": "--theme",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--size",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--out",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "File",
+                    "data": {
+                      "extensions": null
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "name": "plugin",
+              "description": "Screenshot a shell plugin's bar widget and report its QML errors",
+              "options": [
+                {
+                  "long": "--set",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--out",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "File",
+                    "data": {
+                      "extensions": null
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "name": "theme",
+              "description": "Preview a theme an agent made as a desktop, without applying it",
+              "options": [
+                {
+                  "long": "--out",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "File",
+                    "data": {
+                      "extensions": null
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "make",
+          "description": "Have an agent make a new theme, plugin, app, or game",
+          "options": [
+            {
+              "long": "--agent",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "long": "--provider",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "long": "--local-model",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            }
+          ]
+        },
+        {
+          "name": "prompt",
+          "description": "Launch the default coding agent with a prompt",
+          "options": [
+            {
+              "long": "--inline"
+            }
+          ]
+        },
+        {
+          "name": "resume",
+          "description": "Resume a coding agent session once on the next login",
+          "options": [
+            {
+              "long": "--active"
+            }
+          ],
+          "subcommands": [
+            {
+              "name": "off"
+            },
+            {
+              "name": "set",
+              "options": [
+                {
+                  "long": "--agent",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--session",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--dir",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "Directory"
+                  }
+                },
+                {
+                  "long": "--prompt",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--prompt-file",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "File",
+                    "data": {
+                      "extensions": null
+                    }
+                  }
+                },
+                {
+                  "long": "--app-id",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  },
+                  "value_attached_only": true
+                },
+                {
+                  "long": "--continue"
+                }
+              ]
+            },
+            {
+              "name": "status",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "usage",
+          "subcommands": [
+            {
+              "name": "update",
+              "description": "Regenerate the AI agent usage data files",
+              "options": [
+                {
+                  "long": "--force"
+                },
+                {
+                  "long": "--limits-only"
+                },
+                {
+                  "long": "--except",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ascii",
+      "description": "Render text as ASCII art in the font the Omarchy logo is drawn in"
+    },
+    {
+      "name": "audio",
+      "description": "Audio input and output controls",
+      "subcommands": [
+        {
+          "name": "input",
+          "subcommands": [
+            {
+              "name": "mute",
+              "description": "Toggle microphone mute. Drives the hardware mic-mute LED on laptops that expose one."
+            },
+            {
+              "name": "set",
+              "subcommands": [
+                {
+                  "name": "default",
+                  "description": "Set the default audio input and move active streams"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "mv7plus",
+          "description": "Control a connected Shure MV7+ microphone's onboard DSP",
+          "subcommands": [
+            {
+              "name": "compressor"
+            },
+            {
+              "name": "denoiser"
+            },
+            {
+              "name": "gain"
+            },
+            {
+              "name": "hpf"
+            },
+            {
+              "name": "limiter"
+            },
+            {
+              "name": "mode"
+            },
+            {
+              "name": "monitor"
+            },
+            {
+              "name": "mute"
+            },
+            {
+              "name": "popper"
+            },
+            {
+              "name": "preset"
+            },
+            {
+              "name": "reverb"
+            },
+            {
+              "name": "status",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "tone"
+            }
+          ]
+        },
+        {
+          "name": "output",
+          "subcommands": [
+            {
+              "name": "set",
+              "subcommands": [
+                {
+                  "name": "default",
+                  "description": "Set the default audio output and move active streams"
+                }
+              ]
+            },
+            {
+              "name": "sink",
+              "description": "Print the sink whose volume and mute a given output really uses"
+            },
+            {
+              "name": "switch",
+              "description": "Switch between audio outputs while preserving the mute status"
+            },
+            {
+              "name": "volume",
+              "description": "Adjust output volume and show the Omarchy OSD"
+            }
+          ]
+        },
+        {
+          "name": "sink",
+          "subcommands": [
+            {
+              "name": "availability",
+              "description": "Print PulseAudio sink or source availability for the shell"
+            }
+          ]
+        },
+        {
+          "name": "source",
+          "subcommands": [
+            {
+              "name": "switch",
+              "description": "Cycle to the next media source and transfer playback when the current source is playing",
+              "arguments": [
+                {
+                  "name": "direction",
+                  "required": false,
+                  "type": {
+                    "type": "Choice",
+                    "data": [
+                      "next",
+                      "previous"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "tuning",
+          "description": "Manage the speaker tuning for this laptop",
+          "subcommands": [
+            {
+              "name": "fronted-sink"
+            },
+            {
+              "name": "match"
+            },
+            {
+              "name": "off"
+            },
+            {
+              "name": "on",
+              "options": [
+                {
+                  "long": "--force"
+                }
+              ]
+            },
+            {
+              "name": "status"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "background",
+      "description": "Open the Omarchy background switcher"
+    },
+    {
+      "name": "bar",
+      "description": "Configure the bar and its widget layout",
+      "subcommands": [
+        {
+          "name": "background",
+          "arguments": [
+            {
+              "name": "background",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "opaque",
+                  "glassy",
+                  "none",
+                  "cycle"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "defaults"
+        },
+        {
+          "name": "get"
+        },
+        {
+          "name": "move"
+        },
+        {
+          "name": "position",
+          "arguments": [
+            {
+              "name": "position",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "top",
+                  "bottom",
+                  "left",
+                  "right"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "put"
+        },
+        {
+          "name": "reset"
+        },
+        {
+          "name": "set",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "use"
+        }
+      ]
+    },
+    {
+      "name": "battery",
+      "description": "Battery status helpers",
+      "subcommands": [
+        {
+          "name": "limit",
+          "description": "Manage the battery charge limit (80% cap, 100% once, or full)",
+          "subcommands": [
+            {
+              "name": "off"
+            },
+            {
+              "name": "on"
+            },
+            {
+              "name": "once"
+            },
+            {
+              "name": "status",
+              "options": [
+                {
+                  "long": "--shell"
+                }
+              ]
+            },
+            {
+              "name": "toggle"
+            }
+          ]
+        },
+        {
+          "name": "present",
+          "description": "Returns true if a battery is present on the system."
+        },
+        {
+          "name": "status",
+          "description": "Returns a formatted battery status string with percentage and power draw/charge.",
+          "options": [
+            {
+              "long": "--shell"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bluetooth",
+      "description": "Control Bluetooth power, scanning, pairing, and devices",
+      "subcommands": [
+        {
+          "name": "connect",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "device",
+          "description": "Control a Bluetooth device"
+        },
+        {
+          "name": "disconnect",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "forget",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "info",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "list",
+          "options": [
+            {
+              "long": "--connected"
+            },
+            {
+              "long": "--paired"
+            },
+            {
+              "long": "--all"
+            },
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "off",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "on",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "pair",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "power",
+          "description": "Turn Bluetooth on or off, remembered across reboots",
+          "arguments": [
+            {
+              "name": "action",
+              "required": true,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "on",
+                  "off",
+                  "toggle",
+                  "is-on"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "scan",
+          "options": [
+            {
+              "long": "--all"
+            },
+            {
+              "long": "--json"
+            },
+            {
+              "long": "--timeout",
+              "takes_value": true,
+              "value_type": {
+                "type": "Number"
+              }
+            }
+          ]
+        },
+        {
+          "name": "status",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "toggle",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "trust",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "untrust",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "boot",
+      "description": "Boot loader, boot images and snapshot boot entries",
+      "subcommands": [
+        {
+          "name": "secure",
+          "description": "Run the boot secure command"
+        },
+        {
+          "name": "switch",
+          "description": "Move this machine from the Limine boot loader to systemd-boot, the boot loader Secure Boot needs",
+          "options": [
+            {
+              "long": "--available"
+            },
+            {
+              "long": "--check"
+            },
+            {
+              "long": "--yes"
+            }
+          ],
+          "subcommands": [
+            {
+              "name": "install",
+              "options": [
+                {
+                  "long": "--no-efi-register"
+                },
+                {
+                  "long": "--no-fallback"
+                },
+                {
+                  "long": "--prefer",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--initramfs",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "revert"
+            },
+            {
+              "name": "status"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "branding",
+      "description": "About and screensaver branding",
+      "subcommands": [
+        {
+          "name": "about",
+          "description": "Edit, set, or reset About branding"
+        },
+        {
+          "name": "screensaver",
+          "description": "Edit, set, or reset screensaver branding"
+        }
+      ]
+    },
+    {
+      "name": "brightness",
+      "description": "Display and keyboard brightness",
+      "subcommands": [
+        {
+          "name": "display",
+          "description": "Show or adjust brightness on the focused display.",
+          "options": [
+            {
+              "long": "--no-osd"
+            },
+            {
+              "long": "--monitor",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            }
+          ],
+          "subcommands": [
+            {
+              "name": "apple",
+              "description": "Show or adjust Apple Studio Display and Apple XDR Display brightness using asdcontrol.",
+              "options": [
+                {
+                  "long": "--no-osd"
+                }
+              ]
+            },
+            {
+              "name": "ddc",
+              "description": "Show or adjust DDC/CI display brightness for a Hyprland monitor."
+            }
+          ]
+        },
+        {
+          "name": "keyboard",
+          "description": "Adjust keyboard backlight brightness using available steps.",
+          "options": [
+            {
+              "long": "--no-osd"
+            }
+          ],
+          "subcommands": [
+            {
+              "name": "mute",
+              "description": "Set the mic-mute indicator LED on laptops that expose a platform::micmute LED node."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "camera",
+      "description": "Control the tuned webcam's live image settings",
+      "subcommands": [
+        {
+          "name": "brightness"
+        },
+        {
+          "name": "contrast"
+        },
+        {
+          "name": "gamma"
+        },
+        {
+          "name": "reset"
+        },
+        {
+          "name": "saturation"
+        },
+        {
+          "name": "set"
+        },
+        {
+          "name": "status",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "tint"
+        },
+        {
+          "name": "tuning",
+          "description": "Manage the webcam relay and image tuning for this laptop",
+          "subcommands": [
+            {
+              "name": "match"
+            },
+            {
+              "name": "off"
+            },
+            {
+              "name": "on",
+              "options": [
+                {
+                  "long": "--force"
+                }
+              ]
+            },
+            {
+              "name": "reset"
+            },
+            {
+              "name": "set"
+            },
+            {
+              "name": "status"
+            }
+          ]
+        },
+        {
+          "name": "warmth"
+        }
+      ]
+    },
+    {
+      "name": "capture",
+      "description": "Screenshots and screen recording",
+      "subcommands": [
+        {
+          "name": "qr",
+          "description": "Decode a QR code from a screenshot region"
+        },
+        {
+          "name": "screenrecording",
+          "description": "Start or stop screen recording",
+          "options": [
+            {
+              "long": "--fullscreen"
+            },
+            {
+              "long": "--with-desktop-audio"
+            },
+            {
+              "long": "--with-microphone-audio"
+            },
+            {
+              "long": "--with-webcam"
+            },
+            {
+              "long": "--stop-recording"
+            },
+            {
+              "long": "--status"
+            },
+            {
+              "long": "--webcam-device",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              },
+              "value_attached_only": true
+            },
+            {
+              "long": "--webcam-size",
+              "takes_value": true,
+              "value_type": {
+                "type": "Choice",
+                "data": [
+                  "small",
+                  "medium",
+                  "large"
+                ]
+              },
+              "value_attached_only": true
+            },
+            {
+              "long": "--resolution",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              },
+              "value_attached_only": true
+            }
+          ],
+          "subcommands": [
+            {
+              "name": "with",
+              "subcommands": [
+                {
+                  "name": "webcam",
+                  "description": "Pick a webcam and start a screen recording with it"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "screenshot",
+          "description": "Take a screenshot",
+          "arguments": [
+            {
+              "name": "mode",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "smart",
+                  "region",
+                  "windows",
+                  "fullscreen",
+                  "scroll"
+                ]
+              }
+            },
+            {
+              "name": "destination",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "copy",
+                  "save"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "text",
+          "description": "Extract text from a screenshot region with OCR"
+        },
+        {
+          "name": "webcam",
+          "subcommands": [
+            {
+              "name": "resize",
+              "description": "Resize the active webcam recording overlay",
+              "arguments": [
+                {
+                  "name": "size",
+                  "required": true,
+                  "type": {
+                    "type": "Choice",
+                    "data": [
+                      "smaller",
+                      "larger",
+                      "reset",
+                      "small",
+                      "medium",
+                      "large"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "channel",
+      "description": "Omarchy release channel management",
+      "subcommands": [
+        {
+          "name": "current",
+          "description": "Print the active Omarchy package channel"
+        },
+        {
+          "name": "set",
+          "description": "Set the Omarchy package channel.",
+          "arguments": [
+            {
+              "name": "channel",
+              "required": true,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "stable",
+                  "rc",
+                  "edge",
+                  "dev"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cmd",
+      "description": "Command and shortcut helpers",
+      "subcommands": [
+        {
+          "name": "missing",
+          "description": "Check whether any required commands are missing"
+        },
+        {
+          "name": "present",
+          "description": "Check whether all required commands are available"
+        }
+      ]
+    },
+    {
+      "name": "commands",
+      "description": "List available Omarchy commands",
+      "options": [
+        {
+          "long": "--all",
+          "description": "Include hidden commands"
+        },
+        {
+          "long": "--json",
+          "description": "Print the command list as JSON"
+        },
+        {
+          "long": "--markdown",
+          "description": "Print a Markdown table"
+        },
+        {
+          "long": "--check",
+          "description": "Check command metadata and route collisions"
+        }
+      ]
+    },
+    {
+      "name": "crash",
+      "description": "Crash notification controls",
+      "subcommands": [
+        {
+          "name": "mute",
+          "description": "Silence crash notifications for one program, or list what is silenced"
+        }
+      ]
+    },
+    {
+      "name": "debug",
+      "description": "Print debugging information",
+      "options": [
+        {
+          "long": "--no-sudo"
+        },
+        {
+          "long": "--print"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "idle",
+          "description": "Show idle, screensaver, and lock diagnostics"
+        }
+      ]
+    },
+    {
+      "name": "default",
+      "description": "Default application selection",
+      "subcommands": [
+        {
+          "name": "agent",
+          "description": "Set and launch the default coding agent"
+        },
+        {
+          "name": "browser",
+          "description": "Set the default browser for Omarchy and XDG handlers",
+          "arguments": [
+            {
+              "name": "browser",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "chromium",
+                  "chrome",
+                  "brave",
+                  "brave-origin",
+                  "edge",
+                  "firefox",
+                  "zen",
+                  "ladybird"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "dictation",
+          "description": "Get or set the default dictation backend"
+        },
+        {
+          "name": "editor",
+          "description": "Set the default editor used by omarchy-launch-editor",
+          "arguments": [
+            {
+              "name": "editor",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "plain",
+                  "code",
+                  "cursor",
+                  "zed",
+                  "sublime_text",
+                  "helix",
+                  "vim",
+                  "emacs",
+                  "nvim"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "terminal",
+          "description": "Set the default terminal used by xdg-terminal-exec",
+          "arguments": [
+            {
+              "name": "terminal",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "alacritty",
+                  "foot",
+                  "ghostty",
+                  "kitty"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "dev",
+      "description": "Omarchy development tools",
+      "subcommands": [
+        {
+          "name": "add",
+          "subcommands": [
+            {
+              "name": "migration",
+              "description": "Create a new Omarchy migration in the current source tree.",
+              "options": [
+                {
+                  "long": "--no-edit"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "benchmark",
+          "subcommands": [
+            {
+              "name": "cli",
+              "description": "Measure Omarchy CLI response times",
+              "options": [
+                {
+                  "long": "--repeat",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "Number"
+                  },
+                  "value_attached_only": true
+                }
+              ]
+            },
+            {
+              "name": "theme",
+              "subcommands": [
+                {
+                  "name": "switcher",
+                  "description": "Measure theme switcher cache and selector prep times",
+                  "options": [
+                    {
+                      "long": "--keep-cache"
+                    },
+                    {
+                      "long": "--repeat",
+                      "takes_value": true,
+                      "value_type": {
+                        "type": "Number"
+                      },
+                      "value_attached_only": true
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "theme-switcher",
+              "description": "Measure theme switcher cache and selector prep times",
+              "options": [
+                {
+                  "long": "--keep-cache"
+                },
+                {
+                  "long": "--repeat",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "Number"
+                  },
+                  "value_attached_only": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "font",
+          "description": "Add branded glyphs to the Omarchy icon font",
+          "subcommands": [
+            {
+              "name": "add",
+              "options": [
+                {
+                  "long": "--codepoint",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--font",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "File",
+                    "data": {
+                      "extensions": null
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "name": "list",
+              "options": [
+                {
+                  "long": "--font",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "File",
+                    "data": {
+                      "extensions": null
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "install",
+          "subcommands": [
+            {
+              "name": "ydoo",
+              "description": "Install and enable ydotool mouse automation for Omarchy development"
+            }
+          ]
+        },
+        {
+          "name": "link",
+          "description": "Point Omarchy at a local checkout after reboot",
+          "options": [
+            {
+              "long": "--no-reboot"
+            }
+          ]
+        },
+        {
+          "name": "pkg",
+          "subcommands": [
+            {
+              "name": "test",
+              "description": "Build and install an Omarchy package from a local checkout"
+            }
+          ]
+        },
+        {
+          "name": "status",
+          "description": "Show the current Omarchy dev-link state"
+        },
+        {
+          "name": "theme",
+          "subcommands": [
+            {
+              "name": "preview",
+              "description": "Preview an Omarchy theme palette in the terminal",
+              "options": [
+                {
+                  "long": "--no-color"
+                },
+                {
+                  "long": "--no-osc"
+                },
+                {
+                  "long": "--osc"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "ui",
+          "subcommands": [
+            {
+              "name": "preview",
+              "description": "Open the omarchy-shell dev gallery (qs.Ui kit preview)"
+            }
+          ]
+        },
+        {
+          "name": "unlink",
+          "description": "Restore Omarchy to the package install after reboot",
+          "options": [
+            {
+              "long": "--no-reboot"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "device",
+      "description": "Hardware controls and settings",
+      "subcommands": [
+        {
+          "name": "gpu",
+          "subcommands": [
+            {
+              "name": "hybrid",
+              "description": "Toggle dedicated vs integrated GPU mode via supergfxd (for hybrid gpu laptops, like Asus G14)."
+            }
+          ]
+        },
+        {
+          "name": "keyboard",
+          "subcommands": [
+            {
+              "name": "toprow",
+              "description": "Choose whether the keyboard's top row sends F1-F12 or media keys by default"
+            }
+          ]
+        },
+        {
+          "name": "touchpad",
+          "description": "Enable, disable, or toggle the touchpad",
+          "arguments": [
+            {
+              "name": "action",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "on",
+                  "off",
+                  "toggle"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "touchscreen",
+          "description": "Enable, disable, or toggle the touch functionality of the screen",
+          "arguments": [
+            {
+              "name": "action",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "on",
+                  "off",
+                  "toggle"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "dictation",
+      "description": "Record dictation with the configured backend",
+      "arguments": [
+        {
+          "name": "action",
+          "required": true,
+          "type": {
+            "type": "Choice",
+            "data": [
+              "start",
+              "stop",
+              "toggle"
+            ]
+          }
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "hex",
+          "description": "Record dictation using Hex",
+          "arguments": [
+            {
+              "name": "action",
+              "required": true,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "start",
+                  "stop",
+                  "toggle"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "superwhisper",
+          "description": "Record dictation using Superwhisper",
+          "arguments": [
+            {
+              "name": "action",
+              "required": true,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "start",
+                  "stop",
+                  "toggle"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "voxtype",
+          "description": "Record dictation using Voxtype",
+          "arguments": [
+            {
+              "name": "action",
+              "required": true,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "start",
+                  "stop",
+                  "toggle"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "disk",
+      "description": "Disk performance helpers",
+      "subcommands": [
+        {
+          "name": "speedtest",
+          "description": "Measure live disk read and write speed"
+        }
+      ]
+    },
+    {
+      "name": "display",
+      "description": "Display and text scaling",
+      "subcommands": [
+        {
+          "name": "text",
+          "subcommands": [
+            {
+              "name": "size",
+              "description": "Scale text everywhere — omarchy shell, GTK apps, and terminals"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "dns",
+      "description": "Show or configure the system DNS provider"
+    },
+    {
+      "name": "dock",
+      "description": "Configure the app dock",
+      "subcommands": [
+        {
+          "name": "background",
+          "arguments": [
+            {
+              "name": "background",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "auto",
+                  "glassy",
+                  "none"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "defaults"
+        },
+        {
+          "name": "pin"
+        },
+        {
+          "name": "pinned"
+        },
+        {
+          "name": "position",
+          "arguments": [
+            {
+              "name": "position",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "top",
+                  "bottom",
+                  "left",
+                  "right"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "unpin"
+        },
+        {
+          "name": "visibility",
+          "arguments": [
+            {
+              "name": "visibility",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "always",
+                  "first-app",
+                  "hidden",
+                  "off"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "drive",
+      "description": "Drive selection and encryption",
+      "subcommands": [
+        {
+          "name": "info",
+          "description": "Print drive information such as size, model, and mount details"
+        },
+        {
+          "name": "password",
+          "description": "Set a new password for an encrypted drive, or with --login for the system disk and your login together",
+          "options": [
+            {
+              "long": "--login"
+            }
+          ]
+        },
+        {
+          "name": "select",
+          "description": "Select a drive from a list with info that includes space and brand. Used by omarchy-drive-password."
+        }
+      ]
+    },
+    {
+      "name": "emacs",
+      "subcommands": [
+        {
+          "name": "setup",
+          "description": "Set up Omarchy Emacs configuration for the current user"
+        },
+        {
+          "name": "sync",
+          "subcommands": [
+            {
+              "name": "hooks",
+              "description": "Install/refresh the font-set and theme-set hooks that sync Emacs on"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "file",
+      "description": "File selection helpers",
+      "subcommands": [
+        {
+          "name": "select",
+          "description": "Pick files with the desktop file chooser",
+          "options": [
+            {
+              "long": "--multiple"
+            },
+            {
+              "long": "--directory"
+            },
+            {
+              "long": "--title",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "long": "--extensions",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "font",
+      "description": "Font management",
+      "subcommands": [
+        {
+          "name": "cjk",
+          "description": "Show or set the glyph forms for Chinese, Japanese, and Korean text"
+        },
+        {
+          "name": "current",
+          "description": "Show current monospace font"
+        },
+        {
+          "name": "list",
+          "description": "List available monospace fonts"
+        },
+        {
+          "name": "set",
+          "description": "Set the system monospace font"
+        }
+      ]
+    },
+    {
+      "name": "games",
+      "description": "Game launchers and helpers",
+      "subcommands": [
+        {
+          "name": "retro",
+          "subcommands": [
+            {
+              "name": "cores",
+              "description": "List installed RetroArch core names"
+            },
+            {
+              "name": "install",
+              "description": "Create a desktop launcher for a RetroArch game"
+            }
+          ]
+        },
+        {
+          "name": "vibes",
+          "subcommands": [
+            {
+              "name": "copy",
+              "description": "Copy a game in Game Vibes into ~/Games/vibes to keep working on it"
+            },
+            {
+              "name": "install",
+              "description": "Install a game into Game Vibes from a git repository"
+            },
+            {
+              "name": "launch",
+              "description": "Open Game Vibes Studio, Omarchy's games and the ones made in ~/Games/vibes, in the current theme",
+              "options": [
+                {
+                  "long": "--url"
+                },
+                {
+                  "long": "--new"
+                },
+                {
+                  "long": "--agent",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--model",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "remove",
+              "description": "Remove a game from ~/Games/vibes"
+            },
+            {
+              "name": "update",
+              "description": "Update the Game Vibes games installed from git repositories"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "hibernation",
+      "description": "Hibernation setup and removal",
+      "subcommands": [
+        {
+          "name": "available",
+          "description": "Check if hibernation is supported"
+        },
+        {
+          "name": "encrypted",
+          "description": "Check that every disk swap a hibernation image can go to is encrypted"
+        },
+        {
+          "name": "remove",
+          "description": "Remove hibernation setup including swap and boot resume settings"
+        },
+        {
+          "name": "setup",
+          "description": "Set up hibernation with swap and boot resume configuration",
+          "options": [
+            {
+              "long": "--force"
+            },
+            {
+              "long": "--no-rebuild"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "hook",
+      "description": "Run a named hook from ~/.config/omarchy/hooks/<name> and ~/.config/omarchy/hooks/<name>.d/.",
+      "subcommands": [
+        {
+          "name": "install",
+          "description": "Install a hook into ~/.config/omarchy/hooks/<type>.d/"
+        }
+      ]
+    },
+    {
+      "name": "hw",
+      "description": "Hardware detection",
+      "subcommands": [
+        {
+          "name": "aarch64",
+          "description": "Detect whether the CPU is aarch64 (every ARM machine, Apple Silicon included).",
+          "subcommands": [
+            {
+              "name": "apple",
+              "description": "Detect whether the computer is an Apple Silicon Mac."
+            },
+            {
+              "name": "gb10",
+              "description": "Detect whether the computer is an NVIDIA GB10 desktop, such as the DGX Spark."
+            },
+            {
+              "name": "n1x",
+              "description": "Detect whether the computer is an NVIDIA N1x laptop."
+            },
+            {
+              "name": "qualcomm",
+              "description": "Detect whether the computer is a Qualcomm Snapdragon machine."
+            }
+          ]
+        },
+        {
+          "name": "asus",
+          "subcommands": [
+            {
+              "name": "expertbook",
+              "subcommands": [
+                {
+                  "name": "b9406",
+                  "description": "Detect ASUS ExpertBook B9406 series laptops on Intel Panther Lake."
+                }
+              ]
+            },
+            {
+              "name": "rog",
+              "description": "Detect whether the computer is an Asus ROG machine."
+            },
+            {
+              "name": "zenbook",
+              "subcommands": [
+                {
+                  "name": "ux5406aa",
+                  "description": "Detect ASUS Zenbook UX5406AA series laptops on Intel Panther Lake."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "dell",
+          "subcommands": [
+            {
+              "name": "xps",
+              "subcommands": [
+                {
+                  "name": "haptic",
+                  "subcommands": [
+                    {
+                      "name": "touchpad",
+                      "description": "Match Dell XPS systems with the Synaptics haptic touchpad."
+                    }
+                  ]
+                },
+                {
+                  "name": "oled",
+                  "description": "Match Dell XPS systems with LG OLED panel on Intel Panther Lake (Xe3) GPU."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "display",
+          "description": "Print the most likely display backlight device."
+        },
+        {
+          "name": "elgato",
+          "subcommands": [
+            {
+              "name": "camlink",
+              "subcommands": [
+                {
+                  "name": "4k",
+                  "description": "Detect whether an Elgato Cam Link 4K is plugged in."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "external",
+          "subcommands": [
+            {
+              "name": "monitors",
+              "description": "Returns true when an external monitor is physically connected."
+            }
+          ]
+        },
+        {
+          "name": "facetimehd",
+          "description": "Detect a Broadcom FaceTime HD PCIe webcam (14e4:1570)."
+        },
+        {
+          "name": "framework16",
+          "description": "Detect whether the computer is a Framework Laptop 16."
+        },
+        {
+          "name": "hybrid",
+          "subcommands": [
+            {
+              "name": "gpu",
+              "description": "Detect whether the system has an active hybrid GPU configuration"
+            }
+          ]
+        },
+        {
+          "name": "intel",
+          "description": "Detect whether the computer has an Intel CPU.",
+          "subcommands": [
+            {
+              "name": "ptl",
+              "description": "Detect whether the computer has an Intel Panther Lake GPU."
+            },
+            {
+              "name": "sof",
+              "description": "Detect an Intel SOF-capable audio DSP"
+            }
+          ]
+        },
+        {
+          "name": "laptop",
+          "description": "Returns true when running on a laptop (has a lid or laptop chassis)."
+        },
+        {
+          "name": "match",
+          "description": "Match against the computer's DMI product name or product family (case-insensitive).",
+          "subcommands": [
+            {
+              "name": "device",
+              "subcommands": [
+                {
+                  "name": "tree",
+                  "description": "Match against the device tree's top-level compatible strings (whole string, case-insensitive)."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "nvidia",
+          "description": "Detect whether the computer has an NVIDIA GPU.",
+          "subcommands": [
+            {
+              "name": "display",
+              "description": "Detect whether NVIDIA drives the display (rather than a hybrid iGPU)."
+            },
+            {
+              "name": "gsp",
+              "description": "Detect whether the computer has an NVIDIA GPU with GSP firmware (Turing or newer)."
+            },
+            {
+              "name": "without",
+              "subcommands": [
+                {
+                  "name": "gsp",
+                  "description": "Detect whether the computer has an NVIDIA GPU without GSP firmware (Maxwell/Pascal/Volta)."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "platform",
+          "description": "Print the hardware platform: x86, aarch64, aarch64-apple, aarch64-qualcomm, aarch64-n1x or aarch64-gb10."
+        },
+        {
+          "name": "razer",
+          "description": "Detect whether the computer is a Razer laptop."
+        },
+        {
+          "name": "recover",
+          "subcommands": [
+            {
+              "name": "internal",
+              "subcommands": [
+                {
+                  "name": "monitor",
+                  "description": "Clear the internal-monitor-disable toggle if no external display is connected."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "software",
+          "subcommands": [
+            {
+              "name": "rendering",
+              "description": "Detect whether Hyprland renders on the CPU (llvmpipe or softpipe) instead of a GPU",
+              "options": [
+                {
+                  "long": "--print"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "surface",
+          "description": "Detect whether the computer is a Microsoft Surface device."
+        },
+        {
+          "name": "touchpad",
+          "description": "Print the detected Hyprland touchpad or trackpad device name"
+        },
+        {
+          "name": "touchscreen",
+          "description": "Print the detected Hyprland touchscreen or tablet device name"
+        },
+        {
+          "name": "vm",
+          "description": "Returns true when running in a virtual machine."
+        },
+        {
+          "name": "vulkan",
+          "description": "Detect whether Vulkan is available."
+        },
+        {
+          "name": "webcam",
+          "description": "Check whether a webcam is available"
+        },
+        {
+          "name": "x86",
+          "description": "Detect whether the CPU is x86_64."
+        }
+      ]
+    },
+    {
+      "name": "hyprland",
+      "description": "Hyprland window, monitor, and toggle controls",
+      "subcommands": [
+        {
+          "name": "corners",
+          "description": "Show or set window corners: theme, sharp, or rounded"
+        },
+        {
+          "name": "focus",
+          "subcommands": [
+            {
+              "name": "app",
+              "description": "Focus a Hyprland window by application identity"
+            }
+          ]
+        },
+        {
+          "name": "monitor",
+          "subcommands": [
+            {
+              "name": "focused",
+              "description": "Print the name of the currently focused Hyprland monitor.",
+              "subcommands": [
+                {
+                  "name": "apple",
+                  "description": "Return success if the focused or named Hyprland monitor is an Apple display."
+                }
+              ]
+            },
+            {
+              "name": "internal",
+              "description": "Enable, disable, toggle, or recover the internal laptop display",
+              "subcommands": [
+                {
+                  "name": "mirror",
+                  "description": "Enable, disable, toggle, or recover mirroring the internal display to every external monitor"
+                }
+              ]
+            },
+            {
+              "name": "laptop",
+              "description": "Print the name of the built-in laptop display, including disabled outputs."
+            },
+            {
+              "name": "resolution",
+              "description": "Show or set a Hyprland monitor's resolution (the focused one by default)",
+              "options": [
+                {
+                  "long": "--monitor",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "rotate",
+              "description": "Show or set a Hyprland monitor's rotation (the focused one by default)",
+              "options": [
+                {
+                  "long": "--monitor",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "scaling",
+              "description": "Show, set, or adjust a Hyprland monitor's scaling (the focused one by default)",
+              "options": [
+                {
+                  "long": "--monitor",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "toggle",
+          "description": "Toggle permanent Hyprland flags by copying them into a directory that's sourced entirely.",
+          "subcommands": [
+            {
+              "name": "disabled",
+              "description": "Check if a Hyprland toggle is currently disabled (missing)."
+            },
+            {
+              "name": "enabled",
+              "description": "Check if a Hyprland toggle is currently enabled."
+            }
+          ]
+        },
+        {
+          "name": "window",
+          "subcommands": [
+            {
+              "name": "close",
+              "subcommands": [
+                {
+                  "name": "all",
+                  "description": "Close all open windows",
+                  "options": [
+                    {
+                      "long": "--wait"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "gaps",
+              "subcommands": [
+                {
+                  "name": "toggle",
+                  "description": "Toggles the window gaps globally between no gaps and the default."
+                }
+              ]
+            },
+            {
+              "name": "minimize",
+              "description": "Minimize a window to the dock"
+            },
+            {
+              "name": "pop",
+              "description": "Toggle to pop-out a tile to stay fixed on a display basis."
+            },
+            {
+              "name": "single",
+              "subcommands": [
+                {
+                  "name": "square",
+                  "subcommands": [
+                    {
+                      "name": "aspect",
+                      "subcommands": [
+                        {
+                          "name": "toggle",
+                          "description": "Toggle single-window square aspect ratio."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "tile",
+              "description": "Tile a floating window"
+            },
+            {
+              "name": "tiled",
+              "subcommands": [
+                {
+                  "name": "fullscreen",
+                  "subcommands": [
+                    {
+                      "name": "toggle",
+                      "description": "Toggle tiled fullscreen for the focused Hyprland window"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "transparency",
+              "description": "Show or set how see-through windows are: opaque, transparent, or glassy",
+              "subcommands": [
+                {
+                  "name": "toggle",
+                  "description": "Toggles transparency for the currently focused window."
+                }
+              ]
+            },
+            {
+              "name": "width",
+              "description": "Save or restore the focused Hyprland window width"
+            }
+          ]
+        },
+        {
+          "name": "workspace",
+          "subcommands": [
+            {
+              "name": "layout",
+              "subcommands": [
+                {
+                  "name": "current",
+                  "description": "Print the layout of a workspace: dwindle, floating, or scrolling"
+                },
+                {
+                  "name": "default",
+                  "description": "Show or set the layout of workspaces without one of their own: dwindle, floating, or scrolling"
+                },
+                {
+                  "name": "toggle",
+                  "description": "Cycle the current active workspace through the dwindle, floating, and scrolling layouts, or set one"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "icons",
+      "description": "App icon set management",
+      "subcommands": [
+        {
+          "name": "current",
+          "description": "Show current icon set"
+        },
+        {
+          "name": "extras",
+          "description": "List the user-installed icon sets that came from a git clone"
+        },
+        {
+          "name": "install",
+          "description": "Install an icon set from a git repository"
+        },
+        {
+          "name": "list",
+          "description": "List available icon sets"
+        },
+        {
+          "name": "remove",
+          "description": "Remove a user-installed icon set"
+        },
+        {
+          "name": "set",
+          "description": "Apply an icon set"
+        },
+        {
+          "name": "switcher",
+          "description": "Open the Omarchy icon set switcher"
+        },
+        {
+          "name": "update",
+          "description": "Update user-installed git icon sets"
+        }
+      ]
+    },
+    {
+      "name": "install",
+      "description": "Optional software installers",
+      "subcommands": [
+        {
+          "name": "ai",
+          "subcommands": [
+            {
+              "name": "chatgpt",
+              "description": "Install the ChatGPT desktop app"
+            },
+            {
+              "name": "claude",
+              "description": "Install the Claude desktop app"
+            },
+            {
+              "name": "cli",
+              "description": "Install a coding agent's CLI",
+              "options": [
+                {
+                  "long": "--check"
+                },
+                {
+                  "long": "--package"
+                }
+              ]
+            },
+            {
+              "name": "herdr",
+              "description": "Install the Herdr desktop app from its official installer"
+            },
+            {
+              "name": "hermes",
+              "description": "Install the Hermes desktop app"
+            },
+            {
+              "name": "openclaw",
+              "description": "Install the OpenClaw agent platform and its Control UI web app"
+            },
+            {
+              "name": "t3",
+              "subcommands": [
+                {
+                  "name": "code",
+                  "description": "Install T3 Code and point it at the Omarchy palette",
+                  "options": [
+                    {
+                      "long": "--no-launch"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "and",
+          "subcommands": [
+            {
+              "name": "launch",
+              "description": "Install a packaged app and launch it once it finishes"
+            }
+          ]
+        },
+        {
+          "name": "app",
+          "description": "Install a packaged app, surfacing the install in a floating terminal"
+        },
+        {
+          "name": "browser",
+          "description": "Install a supported browser",
+          "arguments": [
+            {
+              "name": "browser",
+              "required": true,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "chromium",
+                  "chrome",
+                  "brave",
+                  "brave-origin",
+                  "edge",
+                  "firefox",
+                  "zen",
+                  "ladybird"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "camera",
+          "description": "Let Chromium use the cameras of Snapdragon and Intel IPU7 laptops"
+        },
+        {
+          "name": "chromium",
+          "subcommands": [
+            {
+              "name": "claude",
+              "description": "Install the Claude extension for Chromium-based browsers"
+            },
+            {
+              "name": "copy",
+              "subcommands": [
+                {
+                  "name": "url",
+                  "description": "Install the native messaging host for the Copy URL Chromium extension"
+                }
+              ]
+            },
+            {
+              "name": "ytdlp",
+              "description": "Install the native messaging host for the yt-dlp Chromium extension"
+            }
+          ]
+        },
+        {
+          "name": "cli",
+          "subcommands": [
+            {
+              "name": "basecamp",
+              "description": "Install the Basecamp CLI and set it up"
+            },
+            {
+              "name": "hey",
+              "description": "Install the HEY CLI and set it up"
+            }
+          ]
+        },
+        {
+          "name": "dev",
+          "subcommands": [
+            {
+              "name": "env",
+              "description": "Install a supported development environment",
+              "arguments": [
+                {
+                  "name": "environment",
+                  "required": true,
+                  "type": {
+                    "type": "Choice",
+                    "data": [
+                      "ruby",
+                      "node",
+                      "bun",
+                      "deno",
+                      "go",
+                      "laravel",
+                      "symfony",
+                      "php",
+                      "python",
+                      "elixir",
+                      "phoenix",
+                      "rust",
+                      "java",
+                      "zig",
+                      "ocaml",
+                      "dotnet",
+                      "clojure",
+                      "scala"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "dev-env",
+          "description": "Install a supported development environment",
+          "arguments": [
+            {
+              "name": "environment",
+              "required": true,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "ruby",
+                  "node",
+                  "bun",
+                  "deno",
+                  "go",
+                  "laravel",
+                  "symfony",
+                  "php",
+                  "python",
+                  "elixir",
+                  "phoenix",
+                  "rust",
+                  "java",
+                  "zig",
+                  "ocaml",
+                  "dotnet",
+                  "clojure",
+                  "scala"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "dictation",
+          "subcommands": [
+            {
+              "name": "hex",
+              "description": "Install and configure Hex dictation"
+            },
+            {
+              "name": "superwhisper",
+              "description": "Install and configure Superwhisper dictation",
+              "options": [
+                {
+                  "long": "--background"
+                }
+              ]
+            },
+            {
+              "name": "voxtype",
+              "description": "Install and configure Voxtype dictation"
+            }
+          ]
+        },
+        {
+          "name": "docker",
+          "subcommands": [
+            {
+              "name": "dbs",
+              "description": "Install one of the supported databases in a Docker container with the suitable development options."
+            }
+          ]
+        },
+        {
+          "name": "editor",
+          "subcommands": [
+            {
+              "name": "emacs",
+              "description": "Install Emacs with Omarchy theme and font integration via the omarchy-emacs AUR package"
+            },
+            {
+              "name": "helix",
+              "description": "Install Helix and configure it to use the current Omarchy theme"
+            },
+            {
+              "name": "vscode",
+              "description": "Install VS Code and configure Omarchy defaults for secrets, updates, and theme"
+            },
+            {
+              "name": "zed",
+              "description": "Install Zed Editor and configure it with the current Omarchy theme"
+            }
+          ]
+        },
+        {
+          "name": "emacs",
+          "description": "Install Emacs with Omarchy theme and font integration"
+        },
+        {
+          "name": "font",
+          "description": "Install a Nerd Font package and switch the system to it"
+        },
+        {
+          "name": "gaming",
+          "subcommands": [
+            {
+              "name": "battlenet",
+              "description": "Install Battle.net standalone via umu-launcher + GE-Proton (no Steam, no Lutris, no Heroic)."
+            },
+            {
+              "name": "epic",
+              "description": "Install the Epic Games Launcher with graphics drivers."
+            },
+            {
+              "name": "geforce",
+              "subcommands": [
+                {
+                  "name": "now",
+                  "description": "Install and launch Geforce Now."
+                }
+              ]
+            },
+            {
+              "name": "geforce-now",
+              "description": "Install and launch Geforce Now."
+            },
+            {
+              "name": "gpu",
+              "subcommands": [
+                {
+                  "name": "lib32",
+                  "description": "Install lib32 graphics drivers (Vulkan + NVIDIA) for any detected GPUs."
+                }
+              ]
+            },
+            {
+              "name": "gpu-lib32",
+              "description": "Install lib32 graphics drivers (Vulkan + NVIDIA) for any detected GPUs."
+            },
+            {
+              "name": "heroic",
+              "description": "Install Heroic Games Launcher (Epic, GOG, Amazon Prime Gaming) with graphics drivers."
+            },
+            {
+              "name": "lutris",
+              "description": "Install Lutris with Wine + DXVK for running Windows games (Battle.net, EA, Ubisoft Connect, etc.)"
+            },
+            {
+              "name": "retroarch",
+              "description": "Install RetroArch with the full libretro core set plus FBNeo and a ~/Games ROM directory."
+            },
+            {
+              "name": "steam",
+              "description": "Install Steam and graphics drivers selected for this system"
+            },
+            {
+              "name": "tools",
+              "description": "Install gaming performance tools (MangoHud, Gamescope, GameMode)."
+            },
+            {
+              "name": "xbox",
+              "subcommands": [
+                {
+                  "name": "cloud",
+                  "description": "Install Xbox Cloud Gaming as a web app and launch it."
+                },
+                {
+                  "name": "controllers",
+                  "description": "Install support for using Xbox controllers with Steam/RetroArch/etc."
+                }
+              ]
+            },
+            {
+              "name": "xbox-cloud",
+              "description": "Install Xbox Cloud Gaming as a web app and launch it."
+            },
+            {
+              "name": "xbox-controllers",
+              "description": "Install support for using Xbox controllers with Steam/RetroArch/etc."
+            }
+          ]
+        },
+        {
+          "name": "hermes",
+          "subcommands": [
+            {
+              "name": "cli",
+              "description": "Install Hermes Desktop for the default agent; its runtime provides the hermes command",
+              "options": [
+                {
+                  "long": "--now"
+                },
+                {
+                  "long": "--check"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "openclaw",
+          "subcommands": [
+            {
+              "name": "cli",
+              "description": "Install OpenClaw for the default agent as the self-updating copy under ~/.openclaw",
+              "options": [
+                {
+                  "long": "--check"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "preinstalls",
+          "description": "Restore the preinstalled Omarchy applications (web apps, TUIs, and selected packages)."
+        },
+        {
+          "name": "service",
+          "subcommands": [
+            {
+              "name": "1password",
+              "description": "Install 1Password and its browser extension."
+            },
+            {
+              "name": "dropbox",
+              "description": "Install and start the Dropbox service. Must then be authenticated via the web."
+            },
+            {
+              "name": "microsoft",
+              "description": "Install Microsoft Outlook, Word, Excel, PowerPoint, Teams, and OneDrive as web apps."
+            },
+            {
+              "name": "nordvpn",
+              "description": "Install the NordVPN service with optional GUI."
+            },
+            {
+              "name": "once",
+              "description": "Install the ONCE service, enable its background service, and launch the TUI."
+            },
+            {
+              "name": "signal",
+              "description": "Install Signal and launch it."
+            },
+            {
+              "name": "sunshine",
+              "description": "Install Sunshine and open Moonlight streaming ports for LAN and Tailscale."
+            },
+            {
+              "name": "tailscale",
+              "description": "Install the Tailscale mesh VPN service and a web app for the Tailscale Admin Console."
+            }
+          ]
+        },
+        {
+          "name": "terminal",
+          "description": "Install one of the approved terminals and set it as the default for Omarchy (Super + Return etc).",
+          "arguments": [
+            {
+              "name": "terminal",
+              "required": true,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "alacritty",
+                  "foot",
+                  "ghostty",
+                  "kitty"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "video",
+          "subcommands": [
+            {
+              "name": "decode",
+              "description": "Let Chromium decode video on the video chip of Snapdragon laptops"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "kernel",
+      "description": "Show, list, or set the kernel that boots by default"
+    },
+    {
+      "name": "language",
+      "description": "Show or set the Omarchy language and the session's locale"
+    },
+    {
+      "name": "launch",
+      "description": "Application launchers",
+      "subcommands": [
+        {
+          "name": "1password",
+          "description": "Launch 1Password or start its installer when missing."
+        },
+        {
+          "name": "about",
+          "description": "Launch the fastfetch TUI that gives information about the current system."
+        },
+        {
+          "name": "battlenet",
+          "description": "Launch the installed Battle.net client via umu-launcher + GE-Proton.",
+          "options": [
+            {
+              "long": "--with-mangohud"
+            }
+          ]
+        },
+        {
+          "name": "browser",
+          "description": "Launch the default browser as determined by xdg-settings."
+        },
+        {
+          "name": "discord",
+          "subcommands": [
+            {
+              "name": "community",
+              "description": "Open the Omarchy Discord community in the Discord app or a browser."
+            }
+          ]
+        },
+        {
+          "name": "editor",
+          "description": "Launch the default editor selected via Omarchy defaults.",
+          "options": [
+            {
+              "long": "--inline"
+            },
+            {
+              "long": "--terminal"
+            }
+          ]
+        },
+        {
+          "name": "files",
+          "description": "Launch Files",
+          "subcommands": [
+            {
+              "name": "cwd",
+              "description": "Launch Files in the active terminal's current directory"
+            }
+          ]
+        },
+        {
+          "name": "floating",
+          "subcommands": [
+            {
+              "name": "terminal",
+              "subcommands": [
+                {
+                  "name": "with",
+                  "subcommands": [
+                    {
+                      "name": "presentation",
+                      "description": "Launch a floating terminal with the Omarchy presentation wrapper"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "manual",
+          "description": "Open the Omarchy manual in the current language"
+        },
+        {
+          "name": "openclaw",
+          "description": "Open the OpenClaw Control UI (or its terminal UI with --tui), onboarding or starting the gateway first when needed.",
+          "options": [
+            {
+              "long": "--message",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "long": "--tui"
+            }
+          ]
+        },
+        {
+          "name": "or",
+          "subcommands": [
+            {
+              "name": "focus",
+              "description": "Launch an app or focus an existing window matching a pattern",
+              "subcommands": [
+                {
+                  "name": "tui",
+                  "description": "Launch a TUI or focus an existing terminal window for it",
+                  "options": [
+                    {
+                      "long": "--app-id",
+                      "takes_value": true,
+                      "value_type": {
+                        "type": "String"
+                      },
+                      "value_attached_only": true
+                    }
+                  ]
+                },
+                {
+                  "name": "webapp",
+                  "description": "Launch or focus on a given web app identified by the window-pattern."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "screensaver",
+          "description": "Launch the Omarchy screensaver on every display."
+        },
+        {
+          "name": "signal",
+          "description": "Launch Signal or start its installer when missing."
+        },
+        {
+          "name": "spotify",
+          "description": "Launch or focus Spotify, preferring a natively installed client over the web app."
+        },
+        {
+          "name": "terminal",
+          "description": "Launch a terminal in the active terminal's current directory",
+          "options": [
+            {
+              "long": "--pid",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              },
+              "value_attached_only": true
+            },
+            {
+              "long": "--dir",
+              "takes_value": true,
+              "value_type": {
+                "type": "Directory"
+              },
+              "value_attached_only": true
+            }
+          ],
+          "subcommands": [
+            {
+              "name": "herdr",
+              "description": "Focus the herdr terminal, or launch one attached to the persistent session"
+            },
+            {
+              "name": "tmux",
+              "description": "Launch or attach to the Work tmux session in a terminal"
+            }
+          ]
+        },
+        {
+          "name": "tui",
+          "description": "Launch a TUI command in the default terminal with Omarchy styling",
+          "options": [
+            {
+              "long": "--app-id",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              },
+              "value_attached_only": true
+            },
+            {
+              "long": "--title",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              },
+              "value_attached_only": true
+            }
+          ]
+        },
+        {
+          "name": "versions",
+          "description": "List the package version of every app in the launcher"
+        },
+        {
+          "name": "webapp",
+          "description": "Launch a URL as a web app in the default supported browser"
+        }
+      ]
+    },
+    {
+      "name": "local",
+      "subcommands": [
+        {
+          "name": "ai",
+          "description": "Run the local ai command"
+        }
+      ]
+    },
+    {
+      "name": "logout",
+      "description": "Log out of the desktop"
+    },
+    {
+      "name": "menu",
+      "description": "Control the Omarchy menu (toggle / summon / close / refresh)",
+      "subcommands": [
+        {
+          "name": "clipboard",
+          "description": "Launch the clipboard manager"
+        },
+        {
+          "name": "close"
+        },
+        {
+          "name": "emoji",
+          "description": "Launch emojis"
+        },
+        {
+          "name": "file",
+          "description": "Pick a file from a menu"
+        },
+        {
+          "name": "herdr",
+          "subcommands": [
+            {
+              "name": "keybindings",
+              "description": "Display annotated Herdr keybindings using an interactive search menu.",
+              "options": [
+                {
+                  "long": "--config",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "File",
+                    "data": {
+                      "extensions": null
+                    }
+                  }
+                },
+                {
+                  "long": "--print",
+                  "short": "-p"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "images",
+          "description": "Open a generic image selector menu",
+          "options": [
+            {
+              "long": "--print-name"
+            },
+            {
+              "long": "--show-labels"
+            },
+            {
+              "long": "--filterable"
+            },
+            {
+              "long": "--lazy-thumbnails"
+            },
+            {
+              "long": "--preload"
+            },
+            {
+              "long": "--prepare-only"
+            },
+            {
+              "long": "--cache-only"
+            },
+            {
+              "long": "--print-rows"
+            },
+            {
+              "long": "--selected",
+              "takes_value": true,
+              "value_type": {
+                "type": "File",
+                "data": {
+                  "extensions": null
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "input",
+          "description": "Prompt for text input from a menu"
+        },
+        {
+          "name": "keybindings",
+          "description": "Display Hyprland keybindings defined in your configuration using an interactive search menu."
+        },
+        {
+          "name": "ping"
+        },
+        {
+          "name": "plugin",
+          "description": "Pick a shell plugin to enable, disable, clone, or remove"
+        },
+        {
+          "name": "refresh"
+        },
+        {
+          "name": "region",
+          "description": "Pick how dates, times, numbers and units are written",
+          "subcommands": [
+            {
+              "name": "formats",
+              "description": "Pick how dates, times, numbers and units are written"
+            }
+          ]
+        },
+        {
+          "name": "select",
+          "description": "Pick one or multiple options from a menu"
+        },
+        {
+          "name": "share",
+          "description": "Share clipboard, files, or folders with LocalSend"
+        },
+        {
+          "name": "summon"
+        },
+        {
+          "name": "timezone",
+          "description": "Select and set the system timezone"
+        },
+        {
+          "name": "tmux",
+          "subcommands": [
+            {
+              "name": "keybindings",
+              "description": "Display annotated Tmux keybindings using an interactive search menu.",
+              "options": [
+                {
+                  "long": "--config",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "File",
+                    "data": {
+                      "extensions": null
+                    }
+                  }
+                },
+                {
+                  "long": "--print",
+                  "short": "-p"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "toggle"
+        }
+      ]
+    },
+    {
+      "name": "migrate",
+      "description": "Run pending Omarchy migrations.",
+      "options": [
+        {
+          "long": "--pending"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "notify",
+          "description": "Notify the user when Omarchy has pending migrations"
+        }
+      ]
+    },
+    {
+      "name": "models",
+      "description": "Run open models on this machine for your agents",
+      "subcommands": [
+        {
+          "name": "forget"
+        },
+        {
+          "name": "hold"
+        },
+        {
+          "name": "link"
+        },
+        {
+          "name": "list",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "logs",
+          "options": [
+            {
+              "short": "-n",
+              "takes_value": true,
+              "value_type": {
+                "type": "Number"
+              }
+            }
+          ]
+        },
+        {
+          "name": "network",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "pair"
+        },
+        {
+          "name": "remove"
+        },
+        {
+          "name": "share",
+          "options": [
+            {
+              "long": "--off"
+            }
+          ]
+        },
+        {
+          "name": "start"
+        },
+        {
+          "name": "status",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "stop",
+          "options": [
+            {
+              "long": "--unless-used"
+            }
+          ]
+        },
+        {
+          "name": "update"
+        },
+        {
+          "name": "use"
+        }
+      ]
+    },
+    {
+      "name": "monitor",
+      "description": "Monitor status helpers",
+      "subcommands": [
+        {
+          "name": "state",
+          "description": "Print monitor panel state for the shell"
+        }
+      ]
+    },
+    {
+      "name": "n1x",
+      "subcommands": [
+        {
+          "name": "probe",
+          "description": "Record N1x hardware and boot evidence to /var/log/omarchy-n1x-probe.log, on demand."
+        }
+      ]
+    },
+    {
+      "name": "network",
+      "description": "Network, Wi-Fi, and Ethernet controls",
+      "subcommands": [
+        {
+          "name": "band",
+          "description": "Show or pin the Wi-Fi band for the active connection"
+        },
+        {
+          "name": "captive",
+          "subcommands": [
+            {
+              "name": "portal",
+              "description": "Open a captive portal's sign-in window, pausing any Tailscale exit node until online"
+            }
+          ]
+        },
+        {
+          "name": "ethernet",
+          "description": "Control wired Ethernet interfaces, profiles, DHCP, and static IPv4",
+          "subcommands": [
+            {
+              "name": "connect",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "dhcp",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "disconnect",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "forget",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "list",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "static",
+              "options": [
+                {
+                  "long": "--gateway",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--dns",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "status",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "password",
+          "description": "Print the active Wi-Fi connection's password"
+        },
+        {
+          "name": "qr",
+          "description": "Generate a Wi-Fi QR matrix for the shell",
+          "options": [
+            {
+              "long": "--meta"
+            }
+          ]
+        },
+        {
+          "name": "speedtest",
+          "description": "Measure live internet speed for one direction"
+        },
+        {
+          "name": "status",
+          "description": "Print active network status for the shell",
+          "options": [
+            {
+              "long": "--verbose"
+            }
+          ]
+        },
+        {
+          "name": "wifi",
+          "description": "Control Wi-Fi radio, networks, connections, and band",
+          "subcommands": [
+            {
+              "name": "band",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "connect",
+              "options": [
+                {
+                  "long": "--password",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--identity",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--interface",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                },
+                {
+                  "long": "--hidden"
+                },
+                {
+                  "long": "--password-stdin"
+                },
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "disconnect"
+            },
+            {
+              "name": "forget",
+              "arguments": [
+                {
+                  "name": "forget",
+                  "required": true,
+                  "type": {
+                    "type": "Choice",
+                    "data": [
+                      "ssid",
+                      "uuid"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "list",
+              "options": [
+                {
+                  "long": "--rescan"
+                },
+                {
+                  "long": "--known"
+                },
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "off",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "on",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "password"
+            },
+            {
+              "name": "scan",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "status",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            },
+            {
+              "name": "toggle",
+              "options": [
+                {
+                  "long": "--json"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "notification",
+      "description": "Notification helpers",
+      "subcommands": [
+        {
+          "name": "battery",
+          "description": "Show the current battery status notification"
+        },
+        {
+          "name": "dismiss",
+          "description": "Dismiss a notification by summary substring. Used by the first-run notifications to dismiss them after clicking for action."
+        },
+        {
+          "name": "send",
+          "description": "Send an Omarchy desktop notification",
+          "options": [
+            {
+              "long": "--app-name",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "short": "-g",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "short": "-u",
+              "takes_value": true,
+              "value_type": {
+                "type": "Choice",
+                "data": [
+                  "low",
+                  "normal",
+                  "critical"
+                ]
+              }
+            },
+            {
+              "short": "-i",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "short": "-t",
+              "takes_value": true,
+              "value_type": {
+                "type": "Number"
+              }
+            },
+            {
+              "short": "-r",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "long": "--image",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "long": "--exec",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "long": "--action",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "long": "--with",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "short": "-p"
+            },
+            {
+              "long": "--transient"
+            },
+            {
+              "long": "--sticky"
+            }
+          ]
+        },
+        {
+          "name": "time",
+          "description": "Show the current time and date notification"
+        },
+        {
+          "name": "weather",
+          "description": "Toggle the current weather panel"
+        }
+      ]
+    },
+    {
+      "name": "nvim",
+      "subcommands": [
+        {
+          "name": "refresh",
+          "description": "Setup/refresh script for omarchy-nvim"
+        },
+        {
+          "name": "setup",
+          "description": "Setup/refresh script for omarchy-nvim"
+        }
+      ]
+    },
+    {
+      "name": "openclaw",
+      "description": "OpenClaw agent platform setup",
+      "subcommands": [
+        {
+          "name": "onboard",
+          "description": "Run OpenClaw's setup wizard the way Omarchy needs it: in the terminal, installing the gateway as a user service, and returning when it is done."
+        }
+      ]
+    },
+    {
+      "name": "osd",
+      "description": "Show the Omarchy Quickshell on-screen display",
+      "options": [
+        {
+          "long": "--icon",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          },
+          "short": "-i"
+        },
+        {
+          "long": "--message",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          },
+          "short": "-m"
+        },
+        {
+          "long": "--progress",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          },
+          "short": "-p"
+        },
+        {
+          "long": "--duration",
+          "takes_value": true,
+          "value_type": {
+            "type": "Number"
+          },
+          "short": "-d"
+        }
+      ]
+    },
+    {
+      "name": "pkg",
+      "description": "Package management helpers",
+      "subcommands": [
+        {
+          "name": "add",
+          "description": "Install Arch packages if they are missing"
+        },
+        {
+          "name": "aur",
+          "subcommands": [
+            {
+              "name": "accessible",
+              "description": "Returns true if the AUR is up and available."
+            },
+            {
+              "name": "add",
+              "description": "Add the named packages to the system from the AUR if they're missing. Returns false if it couldn't be done."
+            },
+            {
+              "name": "install",
+              "description": "Show a fuzzy-finder TUI for picking new AUR packages to install."
+            }
+          ]
+        },
+        {
+          "name": "drop",
+          "description": "Remove all the named packages from the system if they're installed (otherwise ignore)."
+        },
+        {
+          "name": "install",
+          "description": "Show a fuzzy-finder TUI for picking new Arch and OPR packages to install."
+        },
+        {
+          "name": "missing",
+          "description": "Returns true if any of the named packages are missing from the system (or false if they're all there)."
+        },
+        {
+          "name": "present",
+          "description": "Returns true if all of the named packages are installed on the system (or false if any of them are missing)."
+        },
+        {
+          "name": "remove",
+          "description": "Show a fuzzy-finder TUI for picking packages installed on the system to be removed."
+        }
+      ]
+    },
+    {
+      "name": "plugin",
+      "description": "Omarchy shell plugin and bar widget management",
+      "subcommands": [
+        {
+          "name": "add",
+          "description": "Add a shell plugin from git",
+          "options": [
+            {
+              "long": "--enable"
+            },
+            {
+              "long": "--yes"
+            }
+          ]
+        },
+        {
+          "name": "clone",
+          "description": "Clone a built-in Omarchy shell plugin into your own config",
+          "options": [
+            {
+              "long": "--edit"
+            }
+          ]
+        },
+        {
+          "name": "disable",
+          "description": "Disable a shell plugin"
+        },
+        {
+          "name": "enable",
+          "description": "Enable a shell plugin"
+        },
+        {
+          "name": "install",
+          "description": "Add a shell plugin from git",
+          "options": [
+            {
+              "long": "--enable"
+            },
+            {
+              "long": "--yes"
+            }
+          ]
+        },
+        {
+          "name": "list",
+          "description": "List discovered shell plugins",
+          "options": [
+            {
+              "long": "--json"
+            }
+          ]
+        },
+        {
+          "name": "remove",
+          "description": "Remove an installed shell plugin",
+          "options": [
+            {
+              "long": "--yes"
+            }
+          ]
+        },
+        {
+          "name": "rm",
+          "description": "Remove an installed shell plugin",
+          "options": [
+            {
+              "long": "--yes"
+            }
+          ]
+        },
+        {
+          "name": "update",
+          "description": "Update installed git-managed plugins",
+          "options": [
+            {
+              "long": "--yes"
+            }
+          ]
+        },
+        {
+          "name": "validate",
+          "description": "Validate a plugin folder against the Omarchy plugin manifest schema",
+          "arguments": [
+            {
+              "name": "plugin-folder",
+              "required": true,
+              "type": {
+                "type": "Directory"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "power",
+      "description": "Power supply detection",
+      "subcommands": [
+        {
+          "name": "present",
+          "description": "Returns true if external power is connected."
+        }
+      ]
+    },
+    {
+      "name": "powerprofiles",
+      "description": "Power profile management",
+      "subcommands": [
+        {
+          "name": "init",
+          "description": "Set the correct power profile on boot based on current AC/battery state."
+        },
+        {
+          "name": "list",
+          "description": "Returns a list of all the available power profiles on the system.",
+          "options": [
+            {
+              "long": "--active-state"
+            }
+          ]
+        },
+        {
+          "name": "set",
+          "description": "Set and remember the power profile for AC or battery use",
+          "arguments": [
+            {
+              "name": "source",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "autodetect",
+                  "ac",
+                  "battery"
+                ]
+              }
+            },
+            {
+              "name": "profile",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "power-saver",
+                  "balanced",
+                  "performance"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "reboot",
+      "description": "Reboot the system"
+    },
+    {
+      "name": "refresh",
+      "description": "Reset config to defaults",
+      "subcommands": [
+        {
+          "name": "applications",
+          "description": "Ensure default application launchers are installed."
+        },
+        {
+          "name": "chromium",
+          "description": "Refresh the ~/.config/chromium-flags.conf file from the Omarchy defaults."
+        },
+        {
+          "name": "config",
+          "description": "Copy a shipped user config from $OMARCHY_PATH/config into ~/.config (backs up your version)."
+        },
+        {
+          "name": "dock",
+          "description": "Reset the dock to the Omarchy default settings and pinned apps (backs up your shell.json)."
+        },
+        {
+          "name": "herdr",
+          "description": "Overwrite the user herdr config with the Omarchy default and reload herdr.",
+          "subcommands": [
+            {
+              "name": "app",
+              "description": "Overwrite the Herdr desktop app's keys with the Omarchy default (backs up your version)."
+            }
+          ]
+        },
+        {
+          "name": "hyprland",
+          "description": "Overwrite all the user Hyprland Lua configs in ~/.config/hypr with the Omarchy defaults."
+        },
+        {
+          "name": "hyprsunset",
+          "description": "Overwrite the user config for hyprsunset with the Omarchy default and restart the service."
+        },
+        {
+          "name": "limine",
+          "description": "Overwrite the user config for the Limine bootloader and rebuild it."
+        },
+        {
+          "name": "pacman",
+          "description": "Overwrite the package configuration for /etc/pacman with the Omarchy default of using its dedicated mirrors and repositories, then update all packages."
+        },
+        {
+          "name": "shell",
+          "description": "Reset shell.json to Omarchy defaults"
+        },
+        {
+          "name": "tmux",
+          "description": "Overwrite the user tmux config with the Omarchy default and reload tmux."
+        }
+      ]
+    },
+    {
+      "name": "region",
+      "description": "Show the region this machine was installed for: cn, or global without one (docs/regions.md).",
+      "subcommands": [
+        {
+          "name": "formats",
+          "description": "Show or set how dates, times, numbers and units are written"
+        },
+        {
+          "name": "set",
+          "description": "Set this machine's edition: China or global (docs/regions.md)",
+          "arguments": [
+            {
+              "name": "region",
+              "required": true,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "cn",
+                  "global"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "reinstall",
+      "description": "Reinstall Omarchy packages and reset default configs",
+      "subcommands": [
+        {
+          "name": "configs",
+          "description": "Reset Omarchy user configs and shipped defaults in $HOME (destructive)"
+        },
+        {
+          "name": "pkgs",
+          "description": "Reinstall all default Omarchy packages from the stable channel, or on Apple Silicon the edge channel"
+        }
+      ]
+    },
+    {
+      "name": "reminder",
+      "description": "Set and show lightweight desktop notification reminders",
+      "options": [
+        {
+          "long": "--interactive",
+          "short": "-i"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "clear"
+        },
+        {
+          "name": "show",
+          "options": [
+            {
+              "long": "--json",
+              "short": "-j"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "remove",
+      "description": "Removal workflows",
+      "subcommands": [
+        {
+          "name": "ai",
+          "subcommands": [
+            {
+              "name": "amp",
+              "description": "Remove the Amp desktop app along with its configuration and caches."
+            },
+            {
+              "name": "antigravity",
+              "description": "Remove the Antigravity desktop app along with its configuration and caches."
+            },
+            {
+              "name": "chatgpt",
+              "description": "Remove the ChatGPT desktop app along with its configuration and caches."
+            },
+            {
+              "name": "claude",
+              "description": "Remove the Claude desktop app along with its configuration and caches."
+            },
+            {
+              "name": "cli",
+              "description": "Remove a coding agent's CLI"
+            },
+            {
+              "name": "grok",
+              "subcommands": [
+                {
+                  "name": "bot",
+                  "description": "Remove Grok Bot along with its settings and data."
+                }
+              ]
+            },
+            {
+              "name": "hermes",
+              "description": "Remove the Hermes desktop app along with the Hermes runtime it installed."
+            },
+            {
+              "name": "lm",
+              "subcommands": [
+                {
+                  "name": "studio",
+                  "description": "Remove LM Studio along with its configuration and every model it downloaded."
+                }
+              ]
+            },
+            {
+              "name": "ollama",
+              "description": "Remove Ollama along with every model it pulled."
+            },
+            {
+              "name": "openclaw",
+              "description": "Remove the OpenClaw agent platform along with its gateway service and web app."
+            },
+            {
+              "name": "perplexity",
+              "description": "Remove the Perplexity desktop app along with its runtime caches."
+            },
+            {
+              "name": "t3",
+              "subcommands": [
+                {
+                  "name": "code",
+                  "description": "Remove T3 Code along with its configuration and workspaces."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "browser",
+          "description": "Remove a supported browser and clean up Omarchy browser defaults"
+        },
+        {
+          "name": "dev",
+          "subcommands": [
+            {
+              "name": "env",
+              "description": "Remove a development environment that was previously installed via omarchy-install-dev-env."
+            }
+          ]
+        },
+        {
+          "name": "dictation",
+          "subcommands": [
+            {
+              "name": "hex",
+              "description": "Remove Hex dictation"
+            },
+            {
+              "name": "superwhisper",
+              "description": "Remove Superwhisper dictation and its desktop integration"
+            },
+            {
+              "name": "voxtype",
+              "description": "Remove Voxtype dictation and its configuration"
+            }
+          ]
+        },
+        {
+          "name": "gaming",
+          "subcommands": [
+            {
+              "name": "battlenet",
+              "description": "Remove Battle.net, its Proton prefix, installed games, and desktop entry."
+            },
+            {
+              "name": "epic",
+              "description": "Remove the Epic Games Launcher and its settings, caches, and game Wine prefixes (with any saves kept only there)."
+            },
+            {
+              "name": "geforce",
+              "subcommands": [
+                {
+                  "name": "now",
+                  "description": "Remove the GeForce NOW Flatpak app and its data."
+                }
+              ]
+            },
+            {
+              "name": "geforce-now",
+              "description": "Remove the GeForce NOW Flatpak app and its data."
+            },
+            {
+              "name": "heroic",
+              "description": "Remove Heroic Games Launcher and its game libraries, configs, and caches."
+            },
+            {
+              "name": "lutris",
+              "description": "Remove Lutris, Wine, umu-launcher, and all their configs and caches."
+            },
+            {
+              "name": "minecraft",
+              "description": "Remove the Minecraft launcher along with its worlds, mods, and caches."
+            },
+            {
+              "name": "moonlight",
+              "description": "Remove the Moonlight game streaming client along with its paired hosts and settings."
+            },
+            {
+              "name": "retroarch",
+              "description": "Remove RetroArch, all libretro cores, and its config/saves. Leaves ~/Games/roms and ~/Games/bios alone."
+            },
+            {
+              "name": "steam",
+              "description": "Remove Steam and all of its game libraries, configs, and caches."
+            },
+            {
+              "name": "tools",
+              "description": "Remove gaming performance tools (MangoHud, Gamescope, GameMode)."
+            },
+            {
+              "name": "xbox",
+              "subcommands": [
+                {
+                  "name": "cloud",
+                  "description": "Remove the Xbox Cloud Gaming web app."
+                },
+                {
+                  "name": "controllers",
+                  "description": "Remove the xpadneo Xbox controller driver and its module config."
+                }
+              ]
+            },
+            {
+              "name": "xbox-controllers",
+              "description": "Remove the xpadneo Xbox controller driver and its module config."
+            }
+          ]
+        },
+        {
+          "name": "preinstalls",
+          "description": "Remove preinstalled Omarchy applications (web apps, TUIs, and selected packages)."
+        },
+        {
+          "name": "security",
+          "subcommands": [
+            {
+              "name": "fido2",
+              "description": "Remove FIDO2 authentication from sudo and polkit"
+            },
+            {
+              "name": "fingerprint",
+              "description": "Remove fingerprint authentication from sudo, polkit, and lock screen"
+            },
+            {
+              "name": "sshd",
+              "description": "Disable the OpenSSH server, remove standard firewall rules, and optionally remove authorized keys"
+            },
+            {
+              "name": "sudoless",
+              "subcommands": [
+                {
+                  "name": "docker",
+                  "description": "Disable sudoless Docker by removing your user from the docker group"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "service",
+          "subcommands": [
+            {
+              "name": "1password",
+              "description": "Remove 1Password and its browser extension."
+            },
+            {
+              "name": "dropbox",
+              "description": "Remove Dropbox and its bar plugin."
+            },
+            {
+              "name": "microsoft",
+              "description": "Remove the Microsoft Outlook, Word, Excel, PowerPoint, Teams, and OneDrive web apps."
+            },
+            {
+              "name": "ssh",
+              "subcommands": [
+                {
+                  "name": "agent",
+                  "description": "Disable the gcr-ssh-agent SSH agent and its environment override."
+                }
+              ]
+            },
+            {
+              "name": "sunshine",
+              "description": "Remove Sunshine and close Omarchy-managed Moonlight streaming ports."
+            },
+            {
+              "name": "tailscale",
+              "description": "Remove Tailscale and its bar plugin."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "restart",
+      "description": "Restart Omarchy components",
+      "subcommands": [
+        {
+          "name": "app",
+          "description": "Restart an application by killing it and relaunching via uwsm."
+        },
+        {
+          "name": "audio",
+          "description": "Restart audio services and recover stuck USB audio devices."
+        },
+        {
+          "name": "bluetooth",
+          "description": "Unblock and restart the bluetooth service."
+        },
+        {
+          "name": "browser",
+          "description": "Restart the browser kept running hidden, unless its windows are open",
+          "options": [
+            {
+              "long": "--quiet"
+            },
+            {
+              "long": "--force"
+            }
+          ]
+        },
+        {
+          "name": "btop",
+          "description": "Reload btop configuration (used by the Omarchy theme switching)."
+        },
+        {
+          "name": "emacs",
+          "description": "Reload Emacs theme and font to match Omarchy. No-op when the Emacs"
+        },
+        {
+          "name": "helix",
+          "description": "Reload Helix configuration"
+        },
+        {
+          "name": "herdr",
+          "description": "Reload herdr if running with the latest configuration"
+        },
+        {
+          "name": "hyprctl",
+          "description": "Reload the Hyprland configuration, from inside or outside the session."
+        },
+        {
+          "name": "hyprsunset",
+          "description": "Restart the hyprsunset service (used for blue light filtering/night light)."
+        },
+        {
+          "name": "opencode",
+          "description": "Reload opencode configuration (used by the Omarchy theme switching)."
+        },
+        {
+          "name": "shell",
+          "description": "Restart the Omarchy shell"
+        },
+        {
+          "name": "terminal",
+          "description": "Reload supported terminal emulators after config changes"
+        },
+        {
+          "name": "tmux",
+          "description": "Restart tmux if running with the latest configuration"
+        },
+        {
+          "name": "trackpad",
+          "description": "Reset the trackpad by unbinding and rebinding its driver."
+        },
+        {
+          "name": "wifi",
+          "description": "Unblock and restart the Wi-Fi service."
+        },
+        {
+          "name": "xcompose",
+          "description": "Restart the XCompose input method service (fcitx5) to apply new compose key settings."
+        }
+      ]
+    },
+    {
+      "name": "rollcall",
+      "description": "Check that this machine's hardware works: Wi-Fi, Bluetooth, audio, panel, touchpad, graphics, battery and services",
+      "options": [
+        {
+          "long": "--json"
+        },
+        {
+          "long": "--list"
+        }
+      ]
+    },
+    {
+      "name": "runs",
+      "subcommands": [
+        {
+          "name": "browser",
+          "description": "Returns true if a browser has windows open, web apps included."
+        }
+      ]
+    },
+    {
+      "name": "screenrecord",
+      "description": "Start or stop screen recording",
+      "options": [
+        {
+          "long": "--fullscreen"
+        },
+        {
+          "long": "--with-desktop-audio"
+        },
+        {
+          "long": "--with-microphone-audio"
+        },
+        {
+          "long": "--with-webcam"
+        },
+        {
+          "long": "--stop-recording"
+        },
+        {
+          "long": "--status"
+        },
+        {
+          "long": "--webcam-device",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          },
+          "value_attached_only": true
+        },
+        {
+          "long": "--webcam-size",
+          "takes_value": true,
+          "value_type": {
+            "type": "Choice",
+            "data": [
+              "small",
+              "medium",
+              "large"
+            ]
+          },
+          "value_attached_only": true
+        },
+        {
+          "long": "--resolution",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          },
+          "value_attached_only": true
+        }
+      ]
+    },
+    {
+      "name": "screenshot",
+      "description": "Take a screenshot",
+      "arguments": [
+        {
+          "name": "mode",
+          "required": false,
+          "type": {
+            "type": "Choice",
+            "data": [
+              "smart",
+              "region",
+              "windows",
+              "fullscreen",
+              "scroll"
+            ]
+          }
+        },
+        {
+          "name": "destination",
+          "required": false,
+          "type": {
+            "type": "Choice",
+            "data": [
+              "copy",
+              "save"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "setup",
+      "description": "Interactive setup wizards",
+      "subcommands": [
+        {
+          "name": "factory",
+          "subcommands": [
+            {
+              "name": "reset",
+              "description": "Factory-reset this machine back to its freshly-installed state"
+            }
+          ]
+        },
+        {
+          "name": "git",
+          "description": "Set the name and email for your git commits, and sign in to GitHub",
+          "options": [
+            {
+              "long": "--name",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            },
+            {
+              "long": "--email",
+              "takes_value": true,
+              "value_type": {
+                "type": "String"
+              }
+            }
+          ]
+        },
+        {
+          "name": "hostname",
+          "description": "Rename this computer, as it shows up on the network"
+        },
+        {
+          "name": "input",
+          "description": "Select input methods for Japanese, Korean, or Chinese typing"
+        },
+        {
+          "name": "keyboard",
+          "description": "Select the keyboard layouts available for switching"
+        },
+        {
+          "name": "security",
+          "subcommands": [
+            {
+              "name": "fido2",
+              "description": "Set up FIDO2 authentication for sudo and polkit"
+            },
+            {
+              "name": "fingerprint",
+              "description": "Set up fingerprint authentication for sudo, polkit, and lock screen",
+              "options": [
+                {
+                  "long": "--terminal"
+                }
+              ]
+            },
+            {
+              "name": "passwordless",
+              "subcommands": [
+                {
+                  "name": "login",
+                  "description": "Enable or disable passwordless boot and wake from sleep",
+                  "options": [
+                    {
+                      "long": "--active"
+                    },
+                    {
+                      "long": "--disable"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "secure",
+              "subcommands": [
+                {
+                  "name": "boot",
+                  "description": "Guide through enabling, checking, or disabling UEFI Secure Boot"
+                }
+              ]
+            },
+            {
+              "name": "ssh",
+              "subcommands": [
+                {
+                  "name": "agent",
+                  "description": "Enable an SSH agent (gcr-ssh-agent) that prompts for key passphrases graphically."
+                }
+              ]
+            },
+            {
+              "name": "sshd",
+              "description": "Set up the OpenSSH server, open the firewall, and authorize an SSH key",
+              "options": [
+                {
+                  "long": "--key",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  },
+                  "value_attached_only": true
+                },
+                {
+                  "long": "--gh-keys",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "sudoless",
+              "subcommands": [
+                {
+                  "name": "docker",
+                  "description": "Enable sudoless Docker by adding your user to the docker group (root-equivalent!)"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "share",
+      "description": "Share clipboard, files, or folders with LocalSend"
+    },
+    {
+      "name": "shell",
+      "description": "Send an IPC call to the running Omarchy shell",
+      "options": [
+        {
+          "short": "-q"
+        }
+      ]
+    },
+    {
+      "name": "show",
+      "subcommands": [
+        {
+          "name": "done",
+          "description": "Display a \"Done!\" or \"Failed!\" message and wait for user to press any key."
+        },
+        {
+          "name": "logo",
+          "description": "Display the Omarchy logo in the terminal using green color."
+        }
+      ]
+    },
+    {
+      "name": "shutdown",
+      "description": "Shut down the system"
+    },
+    {
+      "name": "snapshot",
+      "description": "Create, list, boot into or restore system snapshots",
+      "subcommands": [
+        {
+          "name": "boot"
+        },
+        {
+          "name": "create"
+        },
+        {
+          "name": "list"
+        },
+        {
+          "name": "restore",
+          "options": [
+            {
+              "long": "--cancel"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sudo",
+      "description": "Sudo configuration helpers",
+      "subcommands": [
+        {
+          "name": "keepalive",
+          "description": "Prompt for sudo once and keep the credential alive in the background."
+        },
+        {
+          "name": "passwordless",
+          "description": "Toggle passwordless sudo for the current user.",
+          "options": [
+            {
+              "long": "--active"
+            },
+            {
+              "long": "--disable"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "system",
+      "description": "Log out, reboot, reboot to the BIOS, or shut down after closing applications",
+      "subcommands": [
+        {
+          "name": "factory",
+          "subcommands": [
+            {
+              "name": "reset",
+              "description": "Factory-reset this machine back to its freshly-installed state"
+            }
+          ]
+        },
+        {
+          "name": "firmware",
+          "description": "Reboot into firmware setup"
+        },
+        {
+          "name": "lock",
+          "description": "Lock the computer and turn off the display"
+        },
+        {
+          "name": "logout",
+          "description": "Log out of the desktop"
+        },
+        {
+          "name": "reboot",
+          "description": "Reboot the system"
+        },
+        {
+          "name": "shutdown",
+          "description": "Shut down the system"
+        },
+        {
+          "name": "stats",
+          "description": "Print CPU and memory stats for the shell",
+          "options": [
+            {
+              "long": "--bar-widget"
+            }
+          ]
+        },
+        {
+          "name": "wake",
+          "description": "Wake displays and restore brightness after idle"
+        }
+      ]
+    },
+    {
+      "name": "tailscale",
+      "description": "Tailscale helpers",
+      "subcommands": [
+        {
+          "name": "receive",
+          "description": "Save incoming Taildrop files and announce them",
+          "options": [
+            {
+              "long": "--once"
+            }
+          ]
+        },
+        {
+          "name": "send",
+          "description": "Send files to a machine on your tailnet with Taildrop"
+        }
+      ]
+    },
+    {
+      "name": "theme",
+      "description": "Theme management",
+      "subcommands": [
+        {
+          "name": "bg",
+          "subcommands": [
+            {
+              "name": "cache",
+              "description": "Cache background switcher thumbnails for the current theme"
+            },
+            {
+              "name": "current",
+              "description": "Show current background"
+            },
+            {
+              "name": "install",
+              "description": "Open the current theme's user background folder"
+            },
+            {
+              "name": "intro",
+              "description": "Enable or disable background intros",
+              "arguments": [
+                {
+                  "name": "action",
+                  "required": true,
+                  "type": {
+                    "type": "Choice",
+                    "data": [
+                      "enable",
+                      "disable",
+                      "toggle",
+                      "status"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "next",
+              "description": "Cycle to the next background for the current theme"
+            },
+            {
+              "name": "set",
+              "description": "Set the current background image or video",
+              "arguments": [
+                {
+                  "name": "media",
+                  "required": true,
+                  "type": {
+                    "type": "File",
+                    "data": {
+                      "extensions": null
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "name": "switcher",
+              "description": "Open the Omarchy background switcher"
+            }
+          ]
+        },
+        {
+          "name": "bg-switcher",
+          "description": "Open the Omarchy background switcher"
+        },
+        {
+          "name": "current",
+          "description": "Show current theme"
+        },
+        {
+          "name": "dir",
+          "description": "Print the directory holding a theme, preferring a user-installed copy",
+          "arguments": [
+            {
+              "name": "theme",
+              "type": {
+                "type": "Dynamic",
+                "data": {
+                  "provider": "omarchy.theme"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "extras",
+          "description": "List the user-installed themes that came from a git clone"
+        },
+        {
+          "name": "install",
+          "description": "Install a theme from a git repository",
+          "arguments": [
+            {
+              "name": "repository",
+              "required": false,
+              "type": {
+                "type": "Url"
+              }
+            }
+          ]
+        },
+        {
+          "name": "list",
+          "description": "List available themes",
+          "options": [
+            {
+              "long": "--folders"
+            }
+          ]
+        },
+        {
+          "name": "refresh",
+          "description": "Refresh the current theme from its templates."
+        },
+        {
+          "name": "remove",
+          "description": "Remove a user-installed theme"
+        },
+        {
+          "name": "set",
+          "description": "Apply an Omarchy theme",
+          "arguments": [
+            {
+              "name": "theme",
+              "type": {
+                "type": "Dynamic",
+                "data": {
+                  "provider": "omarchy.theme"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "switcher",
+          "description": "Open the Omarchy theme switcher"
+        },
+        {
+          "name": "update",
+          "description": "Update user-installed git themes"
+        }
+      ]
+    },
+    {
+      "name": "toggle",
+      "description": "Toggle Omarchy features between enabled and disabled",
+      "subcommands": [
+        {
+          "name": "animations",
+          "description": "Toggle animations, blur and shadows, which are slow without a GPU",
+          "arguments": [
+            {
+              "name": "action",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "toggle",
+                  "on",
+                  "off"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "bar",
+          "description": "Toggle bar visibility without killing the Omarchy shell (on hides the bar, off shows it)",
+          "arguments": [
+            {
+              "name": "action",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "toggle",
+                  "on",
+                  "off"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "crash",
+          "subcommands": [
+            {
+              "name": "capture",
+              "description": "Toggle crash capture notifications"
+            }
+          ]
+        },
+        {
+          "name": "enabled",
+          "description": "Check if a toggle is enabled (flag file exists)"
+        },
+        {
+          "name": "fullscreen",
+          "subcommands": [
+            {
+              "name": "desktop",
+              "description": "Toggle a full screen desktop: hide the top bar and remove the window gaps together",
+              "arguments": [
+                {
+                  "name": "action",
+                  "required": false,
+                  "type": {
+                    "type": "Choice",
+                    "data": [
+                      "toggle",
+                      "on",
+                      "off"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "idle",
+          "description": "Toggle idle behavior so the system either idles normally or stays awake",
+          "arguments": [
+            {
+              "name": "action",
+              "required": false,
+              "type": {
+                "type": "Choice",
+                "data": [
+                  "toggle",
+                  "stay-awake",
+                  "allow-idle",
+                  "status"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "nightlight",
+          "description": "Toggle nightlight screen temperature",
+          "options": [
+            {
+              "long": "--status"
+            }
+          ]
+        },
+        {
+          "name": "notification",
+          "subcommands": [
+            {
+              "name": "silencing",
+              "description": "Toggle notification do-not-disturb mode"
+            }
+          ]
+        },
+        {
+          "name": "screensaver",
+          "description": "Toggle screensaver availability"
+        },
+        {
+          "name": "suspend",
+          "description": "Toggle suspend availability in the system menu"
+        },
+        {
+          "name": "theme",
+          "subcommands": [
+            {
+              "name": "sync",
+              "description": "Toggle mirroring theme changes to and from your herdr machines"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "transcode",
+      "description": "Transcode pictures and videos for sharing",
+      "options": [
+        {
+          "long": "--path",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "ascii",
+          "description": "Transcode an image into ASCII/Unicode art text",
+          "options": [
+            {
+              "long": "--invert"
+            },
+            {
+              "long": "--width",
+              "takes_value": true,
+              "value_type": {
+                "type": "Number"
+              }
+            },
+            {
+              "long": "--height",
+              "takes_value": true,
+              "value_type": {
+                "type": "Number"
+              }
+            },
+            {
+              "long": "--mode",
+              "takes_value": true,
+              "value_type": {
+                "type": "Choice",
+                "data": [
+                  "braille",
+                  "block"
+                ]
+              }
+            },
+            {
+              "long": "--threshold",
+              "takes_value": true,
+              "value_type": {
+                "type": "Number"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tui",
+      "description": "Terminal UI launchers",
+      "subcommands": [
+        {
+          "name": "install",
+          "description": "Create a desktop launcher for a terminal UI app"
+        },
+        {
+          "name": "remove",
+          "description": "Remove a terminal UI desktop launcher",
+          "subcommands": [
+            {
+              "name": "all",
+              "description": "Remove all TUIs installed via omarchy-tui-install."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "up",
+      "description": "Update Omarchy and system packages",
+      "options": [
+        {
+          "short": "-y"
+        }
+      ]
+    },
+    {
+      "name": "update",
+      "description": "Update Omarchy and system packages",
+      "options": [
+        {
+          "short": "-y"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "analyze",
+          "subcommands": [
+            {
+              "name": "logs",
+              "description": "Check the update log for known failure conditions"
+            }
+          ]
+        },
+        {
+          "name": "aur",
+          "subcommands": [
+            {
+              "name": "pkgs",
+              "description": "Update AUR packages if any are installed"
+            }
+          ]
+        },
+        {
+          "name": "available",
+          "description": "Check whether Omarchy updates are available."
+        },
+        {
+          "name": "confirm",
+          "description": "Prompt for confirmation before starting an update"
+        },
+        {
+          "name": "dev",
+          "description": "Update the active Omarchy dev checkout"
+        },
+        {
+          "name": "firmware",
+          "description": "Update system firmware using fwupd. Ensures the fwupd EFI binary is installed"
+        },
+        {
+          "name": "keyring",
+          "description": "Ensure the Omarchy, Arch and (on aarch64) Arch Linux ARM keyring packages are installed and populated"
+        },
+        {
+          "name": "mise",
+          "description": "Update mise-managed tools"
+        },
+        {
+          "name": "orphan",
+          "subcommands": [
+            {
+              "name": "pkgs",
+              "description": "Review and optionally remove orphaned system packages after updates",
+              "options": [
+                {
+                  "short": "-y"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "pkg",
+          "subcommands": [
+            {
+              "name": "prune",
+              "description": "Prune superseded versions from the pacman package cache"
+            }
+          ]
+        },
+        {
+          "name": "restart",
+          "description": "Prompt for required reboot or service restarts after updates",
+          "options": [
+            {
+              "long": "--services-only"
+            },
+            {
+              "long": "--reboot-only"
+            }
+          ]
+        },
+        {
+          "name": "system",
+          "subcommands": [
+            {
+              "name": "pkgs",
+              "description": "Update system packages with pacman"
+            }
+          ]
+        },
+        {
+          "name": "time",
+          "description": "Restart system time synchronization"
+        }
+      ]
+    },
+    {
+      "name": "upgrade",
+      "subcommands": [
+        {
+          "name": "to",
+          "subcommands": [
+            {
+              "name": "quattro",
+              "description": "Upgrade a legacy Omarchy install to the package-backed Omarchy quattro layout.",
+              "options": [
+                {
+                  "long": "--yes"
+                },
+                {
+                  "long": "--reboot"
+                },
+                {
+                  "long": "--dev"
+                },
+                {
+                  "long": "--channel",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "Choice",
+                    "data": [
+                      "stable",
+                      "rc",
+                      "edge"
+                    ]
+                  }
+                },
+                {
+                  "long": "--user",
+                  "takes_value": true,
+                  "value_type": {
+                    "type": "String"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "version",
+      "description": "Print the installed Omarchy version",
+      "subcommands": [
+        {
+          "name": "channel",
+          "description": "Print the active Omarchy mirror and package channel"
+        },
+        {
+          "name": "pkgs",
+          "description": "Print when system packages were last upgraded"
+        }
+      ]
+    },
+    {
+      "name": "voxtype",
+      "description": "Voxtype dictation",
+      "subcommands": [
+        {
+          "name": "config",
+          "description": "Open Voxtype configuration"
+        },
+        {
+          "name": "model",
+          "description": "Open Voxtype AI model setup"
+        }
+      ]
+    },
+    {
+      "name": "weather",
+      "description": "Weather status",
+      "subcommands": [
+        {
+          "name": "icon",
+          "description": "Returns a weather condition icon, adjusted for live sunrise and sunset."
+        },
+        {
+          "name": "location",
+          "description": "Show or set the location used for weather reports"
+        },
+        {
+          "name": "status",
+          "description": "Returns a formatted weather status string with temperature and wind speed."
+        }
+      ]
+    },
+    {
+      "name": "webapp",
+      "description": "Web app launchers",
+      "subcommands": [
+        {
+          "name": "handler",
+          "subcommands": [
+            {
+              "name": "hey",
+              "description": "Open HEY webmail and translate mailto links"
+            },
+            {
+              "name": "zoom",
+              "description": "Open Zoom web meetings from browser protocol links"
+            }
+          ]
+        },
+        {
+          "name": "install",
+          "description": "Create a desktop launcher for a web app"
+        },
+        {
+          "name": "remove",
+          "description": "Remove a web app desktop launcher",
+          "subcommands": [
+            {
+              "name": "all",
+              "description": "Remove all web apps installed via omarchy-webapp-install."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "windows",
+      "description": "Windows VM management",
+      "subcommands": [
+        {
+          "name": "key",
+          "description": "Print the OEM Windows product key stored in firmware"
+        },
+        {
+          "name": "vm",
+          "description": "Install, launch, stop, inspect, or remove the Windows VM",
+          "subcommands": [
+            {
+              "name": "install"
+            },
+            {
+              "name": "launch",
+              "options": [
+                {
+                  "long": "--keep-alive",
+                  "short": "-k"
+                }
+              ]
+            },
+            {
+              "name": "remove"
+            },
+            {
+              "name": "status"
+            },
+            {
+              "name": "stop"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

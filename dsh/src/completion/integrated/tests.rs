@@ -3468,6 +3468,33 @@ async fn project_task_scope_limits_dev_task_sources() {
     }
 }
 #[tokio::test]
+async fn omarchy_completes_nested_routes_options_and_installed_themes() {
+    let dir = tempdir().unwrap();
+    write_executable_script(
+        &dir.path().join("omarchy"),
+        "#!/bin/sh\n[ \"$*\" = 'theme list --folders' ] || exit 1\nprintf '%s\\n' custom-theme\n",
+    );
+    let engine = engine_with_path(dir.path());
+    for (input, expected) in [
+        ("omarchy th", "theme"),
+        ("omarchy theme bg ne", "next"),
+        ("omarchy menu su", "summon"),
+        ("omarchy commands --mar", "--markdown"),
+        ("omarchy agent --pro", "--provider"),
+        ("omarchy agent --provider fir", "fireworks"),
+        (
+            "omarchy network ethernet static 192.0.2.10/24 --ga",
+            "--gateway",
+        ),
+        ("omarchy screenshot region sa", "save"),
+        ("omarchy theme set custom-", "custom-theme"),
+        ("omarchy theme dir custom-", "custom-theme"),
+    ] {
+        wait_for_candidate(&engine, input, dir.path(), expected).await;
+    }
+}
+
+#[tokio::test]
 async fn recent_history_dynamic_completions_use_read_only_cli_queries() {
     let dir = tempdir().unwrap();
     let bin_dir = dir.path().join("bin");

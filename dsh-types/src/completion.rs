@@ -142,6 +142,7 @@ pub const DYNAMIC_COMPLETION_PROVIDERS: &[&str] = &[
     "nomad.volume",
     "nox.session",
     "ollama.model",
+    "omarchy.theme",
     "op.item",
     "pacman.installed_group",
     "pacman.installed_package",

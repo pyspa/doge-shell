@@ -92,6 +92,18 @@ pub(crate) const LOCAL_SPECS: &[crate::completion::dynamic::local::LocalSpec] = 
         description: "cargo installed crate",
     },
     crate::completion::dynamic::local::LocalSpec {
+        provider: "omarchy.theme",
+        command_name: "omarchy",
+        value_kind: "theme",
+        scope: crate::completion::dynamic::local::Scope::FixedCwd("/"),
+        source: crate::completion::dynamic::local::Source::Lines {
+            executable: "omarchy",
+            args: &["theme", "list", "--folders"],
+            parser: parse_plain_lines,
+        },
+        description: "Omarchy theme",
+    },
+    crate::completion::dynamic::local::LocalSpec {
         provider: "bat.theme",
         command_name: "bat",
         value_kind: "theme",

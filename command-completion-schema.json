@@ -533,6 +533,7 @@
                     "nomad.volume",
                     "nox.session",
                     "ollama.model",
+                    "omarchy.theme",
                     "op.item",
                     "pacman.installed_group",
                     "pacman.installed_package",

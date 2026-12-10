@@ -19,6 +19,20 @@ impl ContextCorrector<'_> {
         index.min(args.len())
     }
 
+    pub(crate) fn argv_before_cursor(parsed: &ParsedCommandLine) -> impl Iterator<Item = &str> {
+        let end = Self::current_raw_index(parsed)
+            .unwrap_or(0)
+            .min(parsed.raw_args.len());
+        let args = &parsed.raw_args[..end];
+        let mut index = 0;
+        std::iter::from_fn(move || {
+            index = Self::next_argv_index(args, index);
+            let word = args.get(index)?;
+            index += 1;
+            Some(word.as_str())
+        })
+    }
+
     pub(super) fn remove_current_value_from_arguments(parsed: &mut ParsedCommandLine) {
         if parsed.current_token.is_empty() {
             return;

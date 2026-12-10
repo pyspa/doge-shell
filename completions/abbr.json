@@ -3,6 +3,7 @@
   "description": "Manage shell abbreviations",
   "global_options": [
     { "short": "-a", "long": "--add", "description": "Add abbreviation" },
+    { "long": "--command", "description": "Scope the addition or removal to a command", "takes_value": true, "value_type": { "type": "Command" } },
     { "short": "-e", "long": "--erase", "description": "Erase abbreviation" },
     { "short": "-l", "long": "--list", "description": "List abbreviations" },
     { "short": "-s", "long": "--show", "description": "Show abbreviations" },

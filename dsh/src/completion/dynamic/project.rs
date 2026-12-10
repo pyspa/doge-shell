@@ -75,7 +75,7 @@ pub(super) fn collect(
             parsed_command_line.command.as_str(),
             request.cache_policy,
         ),
-        "shell.abbr" => collector.collect_shell_abbr_candidates(current_token),
+        "shell.abbr" => collector.collect_shell_abbr_candidates(parsed_command_line),
         "shell.alias" => collector.collect_shell_alias_candidates(current_token),
         "shell.env_var" => collector.collect_shell_env_var_candidates(current_token),
         // Live shell-owned state is supplied by the integrated engine.
@@ -212,16 +212,23 @@ impl DynamicCompletionProvider {
             .collect::<Vec<_>>();
         shell_state_candidates(values, current_token, "shell alias")
     }
-    fn collect_shell_abbr_candidates(&self, current_token: &str) -> Vec<EnhancedCandidate> {
-        let values = self
-            .environment
-            .read()
-            .variable_state
-            .abbreviations
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        shell_state_candidates(values, current_token, "shell abbreviation")
+    fn collect_shell_abbr_candidates(&self, parsed: &ParsedCommandLine) -> Vec<EnhancedCandidate> {
+        use crate::completion::shell_path::decode_literal_word;
+        let env = self.environment.read();
+        let vars = &env.variable_state;
+        let mut args = crate::completion::context::ContextCorrector::argv_before_cursor(parsed)
+            .map(decode_literal_word);
+        let definitions = match (args.next().as_deref(), args.next().as_deref(), args.next()) {
+            (Some("-e" | "--erase" | "-a" | "--add"), Some("--command"), Some(command)) => {
+                vars.command_abbreviations.get(&command)
+            }
+            _ => Some(&vars.abbreviations),
+        };
+        let values = definitions
+            .into_iter()
+            .flat_map(|map| map.keys().cloned())
+            .collect();
+        shell_state_candidates(values, &parsed.completion_query(), "shell abbreviation")
     }
     fn collect_shell_env_var_candidates(&self, current_token: &str) -> Vec<EnhancedCandidate> {
         let values = self

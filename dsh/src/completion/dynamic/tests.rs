@@ -964,6 +964,48 @@ fn cached_only_dynamic_values_do_not_run_loader_on_miss() {
 }
 
 #[test]
+fn erase_completion_only_offers_names_in_the_target_command() {
+    let environment = Environment::new();
+    {
+        let mut env = environment.write();
+        env.variable_state
+            .abbreviations
+            .insert("cglobal".into(), "global".into());
+        for (command, name) in [("git", "checkout"), ("hg", "commit")] {
+            env.variable_state
+                .command_abbreviations
+                .entry(command.into())
+                .or_default()
+                .insert(name.into(), "value".into());
+        }
+    }
+    let provider = DynamicCompletionProvider::new(environment);
+    for (input, expected) in [
+        ("abbr -e c", vec!["cglobal"]),
+        ("abbr --erase --command 'git' c", vec!["checkout"]),
+        ("abbr -e --command hg c", vec!["commit"]),
+        ("abbr -e 2> log --command git c", vec!["checkout"]),
+        ("abbr -e --command unknown c", vec![]),
+    ] {
+        let candidates = provider.collect_declared_dynamic_candidates(
+            "shell.abbr",
+            None,
+            &parsed(input),
+            Path::new("."),
+            CachePolicy::RefreshInBackground,
+        );
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn shell_state_dynamic_providers_read_environment_maps() {
     let environment = Environment::new();
     {

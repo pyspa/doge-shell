@@ -213,22 +213,30 @@ impl DynamicCompletionProvider {
         shell_state_candidates(values, current_token, "shell alias")
     }
     fn collect_shell_abbr_candidates(&self, parsed: &ParsedCommandLine) -> Vec<EnhancedCandidate> {
-        use crate::completion::shell_path::decode_literal_word;
+        use crate::completion::context::abbr::{AbbrOperand, abbr_operand, abbr_query};
         let env = self.environment.read();
         let vars = &env.variable_state;
-        let mut args = crate::completion::context::ContextCorrector::argv_before_cursor(parsed)
-            .map(decode_literal_word);
-        let definitions = match (args.next().as_deref(), args.next().as_deref(), args.next()) {
-            (Some("-e" | "--erase" | "-a" | "--add"), Some("--command"), Some(command)) => {
-                vars.command_abbreviations.get(&command)
-            }
-            _ => Some(&vars.abbreviations),
+        let definitions = match abbr_operand(parsed) {
+            Some(AbbrOperand::Name(Some(command))) => vars.command_abbreviations.get(&command),
+            Some(
+                AbbrOperand::Name(None)
+                | AbbrOperand::Options {
+                    global_names: true, ..
+                },
+            ) => Some(&vars.abbreviations),
+            _ if parsed.command != "abbr" => Some(&vars.abbreviations),
+            _ => None,
         };
         let values = definitions
             .into_iter()
             .flat_map(|map| map.keys().cloned())
             .collect();
-        shell_state_candidates(values, &parsed.completion_query(), "shell abbreviation")
+        let query = if parsed.command == "abbr" {
+            abbr_query(parsed)
+        } else {
+            parsed.completion_query()
+        };
+        shell_state_candidates(values, &query, "shell abbreviation")
     }
     fn collect_shell_env_var_candidates(&self, current_token: &str) -> Vec<EnhancedCandidate> {
         let values = self

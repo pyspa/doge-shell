@@ -70,25 +70,33 @@ impl IntegratedCompletionEngine {
         current_dir: &'a Path,
     ) -> Option<Cow<'a, Path>> {
         let target = self.dynamic_provider_target(parsed);
-        if target.command != "git" {
+        let steps = self.git_directory_steps(&target);
+        if steps.is_empty() {
             return Some(Cow::Borrowed(current_dir));
         }
-        let Some(source) = &target.source else {
-            return Some(Cow::Borrowed(current_dir));
-        };
+        let mut filesystem = self.filesystem_context(current_dir);
+        apply_git_directory_steps(&mut filesystem, steps)?;
+        Some(Cow::Owned(filesystem.current_dir().to_path_buf()))
+    }
+
+    pub(super) fn git_directory_steps(&self, target: &ParsedCommandLine) -> Vec<(String, bool)> {
         // Redirection is performed by the shell, before Git changes cwd.
-        if source.cursor_follows_redirect() {
-            return Some(Cow::Borrowed(current_dir));
-        }
+        let Some(source) = target
+            .source
+            .as_ref()
+            .filter(|source| target.command == "git" && !source.cursor_follows_redirect())
+        else {
+            return Vec::new();
+        };
         let db = self.command_completion.lock();
         let Some(definition) = db.get_command("git") else {
-            return Some(Cow::Borrowed(current_dir));
+            return Vec::new();
         };
         let mut words = source
             .argv()
             .take_while(|(i, _)| *i < source.cursor_word)
             .map(|(_, word)| word);
-        let mut directory = Cow::Borrowed(current_dir);
+        let mut steps = Vec::new();
         while let Some(word) = words.next() {
             let option = decode_literal_word(word);
             if let Some(attached_path) = option.strip_prefix("-C") {
@@ -103,13 +111,7 @@ impl IntegratedCompletionEngine {
                 };
                 // `-C ''` intentionally leaves the current directory alone.
                 if !path.is_empty() {
-                    let next = self
-                        .filesystem_context(&directory)
-                        .lookup_directory(&path, home_expansion);
-                    if !next.is_dir() {
-                        return None;
-                    }
-                    directory = Cow::Owned(next);
+                    steps.push((path, home_expansion));
                 }
             } else if let Some(option) = definition
                 .global_options
@@ -127,6 +129,20 @@ impl IntegratedCompletionEngine {
                 break;
             }
         }
-        Some(directory)
+        steps
     }
+}
+
+pub(super) fn apply_git_directory_steps(
+    filesystem: &mut FileSystemContext,
+    steps: Vec<(String, bool)>,
+) -> Option<()> {
+    for (path, home_expansion) in steps {
+        let next = filesystem.lookup_directory(&path, home_expansion);
+        if !next.is_dir() {
+            return None;
+        }
+        filesystem.set_current_dir(next);
+    }
+    Some(())
 }

@@ -89,7 +89,7 @@ pub(super) async fn completion_from_current_with_prompt(
         data.items = merge_bare_command_candidates(names, &query);
     }
     let mut items =
-        crate::completion::shell_path::format_candidates_for_token(data.items, raw_token);
+        crate::completion::shell_path::prepare_tab_candidates_for_token(data.items, raw_token);
     if bare_command && !allow_aliases {
         // Escapes and mixed quotes can normalize to a bare word. Preserve
         // the original bypass if that spelling would now activate an alias.

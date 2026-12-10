@@ -459,7 +459,9 @@ impl IntegratedCompletionEngine {
             CompletionScope::Outer => {}
             CompletionScope::Opaque => return CompletionResult::suppressed(),
             CompletionScope::Substitution(body) => {
-                return self.complete_substitution(input, cursor_byte, body, max_results);
+                return self
+                    .complete_substitution(input, cursor_byte, body, current_dir, max_results)
+                    .await;
             }
         }
 
@@ -473,10 +475,13 @@ impl IntegratedCompletionEngine {
         {
             return CompletionResult::suppressed();
         }
-        // Variable ($VAR / ${VAR) and user-home (~user) references are completed
-        // uniformly across all commands, independent of per-command definitions.
-        // Handled before the cache so freshly `export`ed variables show up
-        // immediately, and the active name owns its own replacement range.
+        let target = self.dynamic_provider_target(&parsed_command_line);
+        if let Some(result) =
+            self.complete_abbr(input, cursor_pos, &target, current_dir, max_results)
+        {
+            return result;
+        }
+        // Resolve variable and home names before consulting cached candidates.
         let reference_site = reference::Reference::at_cursor(&parsed_command_line, cursor_pos);
         if matches!(reference_site, reference::ReferenceSite::Protected { .. }) {
             return CompletionResult::suppressed();
@@ -502,7 +507,6 @@ impl IntegratedCompletionEngine {
         let completion_dir = completion_dir.unwrap();
         let source_request = CompletionRequest::new(input, current_dir, max_results, cursor_pos);
         let request = CompletionRequest::new(input, &completion_dir, max_results, cursor_pos);
-        let target = self.dynamic_provider_target(&parsed_command_line);
         let replacement_range = completion_replacement_range(input, cursor_pos, &target);
         let dynamic_generation = self.dynamic.refresh_generation();
         // A request that starts while dynamic data is in flight stays
@@ -520,7 +524,6 @@ impl IntegratedCompletionEngine {
             && !self.dynamic.has_async_fallback()
             && !self.dynamic.has_pending_refresh();
         timing.mark("parse");
-
         // File and command candidates depend on the request's directory and
         // logical shell environment, even when the input text is unchanged.
         let cache_scope = self.current_cache_scope(request.current_dir);

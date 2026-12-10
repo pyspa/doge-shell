@@ -1039,7 +1039,7 @@ fn shell_state_dynamic_providers_read_environment_maps() {
             .collect_declared_dynamic_candidates(
                 "shell.abbr",
                 None,
-                &parsed("abbr erase gc"),
+                &parsed("abbr -e gc"),
                 Path::new("/tmp"),
                 CachePolicy::RefreshInBackground,
             )

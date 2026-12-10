@@ -326,3 +326,19 @@ script = "echo UNEXPECTED > marker |>\\\n\u00a0"
 status = 1
 stderr_contains = ["syntax error: unexpected input"]
 files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "simple-command.abbr-discoverable-options"
+class = "dogesh"
+mode = "command"
+script = """
+abbr -a demo echo hello > /dev/null
+abbr -s > short && abbr --show > long && cmp short long && cat long
+abbr -h > short && abbr --help > long && cmp short long && grep -F "Usage: abbr" long && echo FLAGS_HELP_OK
+help abbr
+"""
+
+[case.expect]
+status = 0
+stdout_contains = ["demo", "echo hello", "FLAGS_HELP_OK", "abbr --add --command git co checkout"]
+stderr_exact = ""

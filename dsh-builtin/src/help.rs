@@ -31,6 +31,14 @@ const KEY_SHORTCUTS: &str = concat!(
 
 const HELP_TOPICS: &[HelpTopic] = &[
     HelpTopic {
+        name: "abbr",
+        category: "editing",
+        summary: "Define abbreviations that expand as you type.",
+        usage: crate::abbr::ABBR_USAGE,
+        examples: &["abbr -a g git", "abbr --add --command git co checkout"],
+        related: &["alias"],
+    },
+    HelpTopic {
         name: "cd",
         category: "navigation",
         summary: "Change directory. With no operand, use HOME. A bare - uses OLDPWD.",

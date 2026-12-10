@@ -4,6 +4,12 @@ use dsh_types::{Context, ExitStatus};
 use std::borrow::Cow;
 use tabled::{Table, Tabled};
 
+pub(crate) const ABBR_USAGE: &str = "Usage: abbr [name]
+       abbr -a|--add [--command <command>] <name> <expansion>
+       abbr -e|--erase <name>
+       abbr -l|--list|-s|--show
+       abbr -h|--help";
+
 struct AbbrEntry {
     name: String,
     expansion: String,
@@ -51,7 +57,11 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         2 => {
             let arg = &argv[1];
             match arg.as_str() {
-                "-l" | "-s" | "--list" => list_all_abbreviations(ctx, proxy),
+                "-h" | "--help" => {
+                    let _ = ctx.write_stdout(ABBR_USAGE);
+                    ExitStatus::ExitedWith(0)
+                }
+                "-l" | "-s" | "--list" | "--show" => list_all_abbreviations(ctx, proxy),
                 "-e" | "--erase" => {
                     ctx.write_stderr("abbr: -e option requires abbreviation name")
                         .ok();
@@ -79,8 +89,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
                 }
                 _ => {
                     ctx.write_stderr("abbr: invalid option").ok();
-                    ctx.write_stderr("Usage: abbr [-a|-e|-l|-s] [name] [expansion]")
-                        .ok();
+                    ctx.write_stderr(ABBR_USAGE).ok();
                     ExitStatus::ExitedWith(1)
                 }
             }
@@ -96,8 +105,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
                 "-a" | "--add" => add_abbreviation(ctx, name, expansion, proxy),
                 _ => {
                     ctx.write_stderr("abbr: invalid option").ok();
-                    ctx.write_stderr("Usage: abbr [-a|-e|-l|-s] [name] [expansion]")
-                        .ok();
+                    ctx.write_stderr(ABBR_USAGE).ok();
                     ExitStatus::ExitedWith(1)
                 }
             }
@@ -111,8 +119,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
                 add_abbreviation(ctx, name, &expansion, proxy)
             } else {
                 ctx.write_stderr("abbr: too many arguments").ok();
-                ctx.write_stderr("Usage: abbr [-a|-e|-l|-s] [name] [expansion]")
-                    .ok();
+                ctx.write_stderr(ABBR_USAGE).ok();
                 ExitStatus::ExitedWith(1)
             }
         }

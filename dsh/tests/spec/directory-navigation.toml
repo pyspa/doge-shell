@@ -165,3 +165,24 @@ cd ..; cd -- -h && cat tag
 status = 0
 stdout_contains = ["Usage: cd", "LITERAL", "SHORT"]
 stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.bare-pushd-swaps-only-top-two"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir a b
+echo ROOT > tag; echo A > a/tag; echo B > b/tag
+pushd a > /dev/null; pushd ../b > /dev/null
+dirs -l > before
+pushd > /dev/null && cat tag
+pushd > /dev/null && cat tag
+dirs -l > after; cmp before after && echo RESTORED
+pushd +1 > /dev/null && cat tag
+popd > /dev/null && cat tag
+"""
+
+[case.expect]
+status = 0
+stdout_exact = "A\nB\nRESTORED\nA\nROOT\n"
+stderr_exact = ""

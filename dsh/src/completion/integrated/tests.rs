@@ -2231,7 +2231,7 @@ async fn external_value_and_directory_component_can_share_one_tab_request() {
             .iter()
             .find(|c| c.get_display_name().trim_end_matches('/') == display)
             .unwrap();
-        let (edit, text) = edits.resolve(candidate.output().into_owned(), 0, range);
+        let (edit, text) = edits.resolve(candidate.output().into_owned(), range.start, range);
         assert_eq!(
             replace_char_range(input, edit.start, edit.end, &text),
             expected

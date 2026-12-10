@@ -121,9 +121,25 @@ pub fn format_candidates_for_token(
     candidates: Vec<Candidate>,
     raw_token: Option<&str>,
 ) -> Vec<Candidate> {
+    format_token_candidates(candidates, raw_token.unwrap_or_default(), false)
+}
+
+pub(super) fn prepare_tab_candidates_for_token(
+    candidates: Vec<Candidate>,
+    raw_token: Option<&str>,
+) -> Vec<Candidate> {
+    format_token_candidates(candidates, raw_token.unwrap_or_default(), true)
+}
+
+fn format_token_candidates(
+    candidates: Vec<Candidate>,
+    raw_token: &str,
+    explicit: bool,
+) -> Vec<Candidate> {
     // An empty token still needs a style so that candidates carrying spaces are
     // escaped when completion starts on a fresh word.
-    let token = ShellPathToken::from_raw(raw_token.unwrap_or_default());
+    let token = ShellPathToken::from_raw(raw_token);
+    let open_quote = explicit.then(|| quote_at_end(raw_token)).flatten();
 
     candidates
         .into_iter()
@@ -136,13 +152,35 @@ pub fn format_candidates_for_token(
             ) {
                 return candidate;
             }
-            let insertion = match &candidate {
-                Candidate::HomePath(candidate) => {
-                    token.encode_home_path(candidate.get_display_name())
+            let insertion = if let Some(quote) = open_quote
+                && let Some(is_dir) = path_kind(&candidate)
+            {
+                let mut path = candidate.get_display_name().to_string();
+                if is_dir && !path.ends_with('/') {
+                    path.push('/');
                 }
-                Candidate::ShellSyntax { kind, text, .. } => token.encode_syntax(text, *kind),
-                Candidate::Path(path) | Candidate::File { path, .. } => token.encode_path(path),
-                _ => token.encode(candidate.get_display_name()),
+                let mut quoted = token.clone();
+                quoted.style = match quote {
+                    '\'' => ShellPathStyle::SingleQuoted { closed: !is_dir },
+                    _ => ShellPathStyle::DoubleQuoted { closed: !is_dir },
+                };
+                if matches!(candidate, Candidate::HomePath(_))
+                    && raw_token.starts_with("~/")
+                    && let Some(tail) = path.strip_prefix("~/")
+                {
+                    format!("~/{}", quoted.encode(tail))
+                } else {
+                    quoted.encode_path(&path)
+                }
+            } else {
+                match &candidate {
+                    Candidate::HomePath(candidate) => {
+                        token.encode_home_path(candidate.get_display_name())
+                    }
+                    Candidate::ShellSyntax { kind, text, .. } => token.encode_syntax(text, *kind),
+                    Candidate::Path(path) | Candidate::File { path, .. } => token.encode_path(path),
+                    _ => token.encode(candidate.get_display_name()),
+                }
             };
             Candidate::Prepared {
                 candidate: Box::new(candidate),
@@ -150,6 +188,15 @@ pub fn format_candidates_for_token(
             }
         })
         .collect()
+}
+
+fn path_kind(candidate: &Candidate) -> Option<bool> {
+    match candidate {
+        Candidate::Path(path) => Some(path.ends_with('/')),
+        Candidate::File { is_dir, .. } => Some(*is_dir),
+        Candidate::HomePath(candidate) => path_kind(candidate),
+        _ => None,
+    }
 }
 
 fn detect_style(raw: &str) -> ShellPathStyle {
@@ -310,6 +357,30 @@ fn escape_double_quoted(path: &str) -> String {
     out
 }
 
+/// Whether replacing a whole path word could remove shell expansion syntax.
+pub(super) fn is_literal_path_word(raw: &str, mut quote: Option<char>) -> bool {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && chars
+                .next_if(|next| is_literal_escape(quote, *next))
+                .is_some()
+        {
+            continue;
+        }
+        if Some(ch) == quote {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if quote != Some('\'') && matches!(ch, '$' | '`')
+            || quote.is_none() && matches!(ch, '*' | '?' | '[' | '{' | '}' | '(' | ')')
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Tolerant literal quote state; shares decode_literal_word's escape rules.
 pub(crate) fn quote_at_end(raw: &str) -> Option<char> {
     let mut quote = None;
@@ -367,20 +438,27 @@ pub(crate) fn query_for_range(input: &str, start: usize, end: usize) -> String {
 /// Inline values can start inside a quote opened by their option name, e.g.
 /// `"--mode=al"`. Encode in that original context without inserting another
 /// opening quote. The raw candidate remains the selector's identity.
-pub(super) fn format_candidate_for_range(
-    candidate: Candidate,
-    input: &str,
-    range: crate::completion::integrated::CompletionReplacementRange,
-) -> Candidate {
-    format_candidates_for_range(vec![candidate], input, range)
-        .pop()
-        .expect("one candidate")
-}
-
 pub(crate) fn format_candidates_for_range(
     candidates: Vec<Candidate>,
     input: &str,
     range: crate::completion::integrated::CompletionReplacementRange,
+) -> Vec<Candidate> {
+    format_range_candidates(candidates, input, range, false)
+}
+
+pub(crate) fn prepare_tab_candidates_for_range(
+    candidates: Vec<Candidate>,
+    input: &str,
+    range: crate::completion::integrated::CompletionReplacementRange,
+) -> Vec<Candidate> {
+    format_range_candidates(candidates, input, range, true)
+}
+
+fn format_range_candidates(
+    candidates: Vec<Candidate>,
+    input: &str,
+    range: crate::completion::integrated::CompletionReplacementRange,
+    explicit: bool,
 ) -> Vec<Candidate> {
     let raw: String = input
         .chars()
@@ -388,10 +466,10 @@ pub(crate) fn format_candidates_for_range(
         .take(range.end - range.start)
         .collect();
     let Some(quote) = inherited_completion_quote(input, range.start) else {
-        return format_candidates_for_token(candidates, Some(&raw));
+        return format_token_candidates(candidates, &raw, explicit);
     };
     let style = format!("{quote}{raw}");
-    format_candidates_for_token(candidates, Some(&style))
+    format_token_candidates(candidates, &style, explicit)
         .into_iter()
         .map(|candidate| match candidate {
             Candidate::Prepared {

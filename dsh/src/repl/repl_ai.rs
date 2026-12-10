@@ -173,9 +173,16 @@ impl<'a> Repl<'a> {
 
         let completion_input = crate::parser::check::join_continued_lines(&logical_input);
         let completion_cursor = completion_input.chars().count();
+        let restricted_abbr = self
+            .completion_ui
+            .integrated_completion
+            .restricted_abbr_at(&completion_input, completion_cursor);
         let history = &mut self.ai_ui.suggestion_manager.engine;
         let history_ref = self.shell.cmd_history.as_ref();
         let mut history_suffix = |prefix: &str| {
+            if restricted_abbr {
+                return None;
+            }
             history
                 .predict_history(prefix, prefix.chars().count(), history_ref)
                 .into_iter()
@@ -221,6 +228,9 @@ impl<'a> Repl<'a> {
         if self.input.completion.is_some() {
             self.ai_ui.suggestion_manager.clear();
             return changed;
+        }
+        if restricted_abbr {
+            return self.ai_ui.suggestion_manager.update_candidates(Vec::new()) || changed;
         }
         if !allow_ai {
             return changed;

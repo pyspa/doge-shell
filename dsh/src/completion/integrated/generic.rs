@@ -1,5 +1,6 @@
 //! Eligibility for generic candidate sources after resolving the cursor context.
 use super::*;
+use crate::completion::context::abbr::{AbbrOperand, abbr_operand};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum GenericCompletion {
@@ -28,6 +29,9 @@ impl IntegratedCompletionEngine {
     pub(super) fn generic_completion(&self, parsed: &ParsedCommandLine) -> GenericCompletion {
         use parser::CompletionContext;
 
+        if abbr_operand(parsed).is_some_and(|operand| !matches!(operand, AbbrOperand::Free)) {
+            return GenericCompletion::DeclaredValues;
+        }
         match self.argument_type_for_completion_context(parsed) {
             Some(ArgumentType::Directory) => GenericCompletion::Directory,
             Some(ArgumentType::File {
@@ -47,5 +51,69 @@ impl IntegratedCompletionEngine {
                 _ => GenericCompletion::Files,
             },
         }
+    }
+}
+
+impl IntegratedCompletionEngine {
+    pub(crate) fn restricted_abbr_at(&self, input: &str, cursor: usize) -> bool {
+        let parsed = self.convert_to_parsed_command_line(input, cursor);
+        abbr_operand(&self.dynamic_provider_target(&parsed))
+            .is_some_and(|operand| !matches!(operand, AbbrOperand::Free))
+    }
+
+    pub(super) fn complete_abbr(
+        &self,
+        input: &str,
+        cursor: usize,
+        target: &ParsedCommandLine,
+        cwd: &Path,
+        max_results: usize,
+    ) -> Option<CompletionResult> {
+        let candidates = self.abbr_candidates(target, cwd)?;
+        Some(if candidates.is_empty() {
+            CompletionResult::suppressed()
+        } else {
+            CompletionResult {
+                disposition: CompletionDisposition::Allowed,
+                candidates: self.deduplicate_and_sort(candidates, max_results, None, None),
+                framework: super::super::default_completion_framework(),
+                replacement_range: token_range_at_cursor(input, cursor),
+                path_component: None,
+            }
+        })
+    }
+
+    pub(super) fn abbr_candidates(
+        &self,
+        target: &ParsedCommandLine,
+        cwd: &Path,
+    ) -> Option<Vec<EnhancedCandidate>> {
+        let operand = abbr_operand(target)?;
+        let mut candidates = match operand {
+            AbbrOperand::Options { scope_only, .. } => self
+                .collect_static_name_candidates(target)
+                .into_iter()
+                .filter(|candidate| (candidate.text == "--command") == scope_only)
+                .collect(),
+            AbbrOperand::Free => return None,
+            _ => Vec::new(),
+        };
+        if matches!(
+            operand,
+            AbbrOperand::Name(_)
+                | AbbrOperand::Options {
+                    global_names: true,
+                    ..
+                }
+        ) {
+            candidates.extend(self.dynamic.collect_declared_dynamic_candidates(
+                "shell.abbr",
+                None,
+                target,
+                cwd,
+                CachePolicy::CachedOnly,
+            ));
+        }
+        Some(candidates)
     }
 }

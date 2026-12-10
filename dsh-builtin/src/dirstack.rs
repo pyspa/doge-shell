@@ -156,11 +156,12 @@ fn pushd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
         }
         // `pushd` with no argument swaps the top two entries.
         None => {
-            let stack = stack_or_cwd(proxy);
+            let mut stack = stack_or_cwd(proxy);
             if stack.len() < 2 {
                 Err("no other directory".to_string())
             } else {
-                goto_stack_index(proxy, 1)
+                stack.swap(0, 1);
+                apply(proxy, stack)
             }
         }
         Some(arg) => match parse_stack_index(arg) {

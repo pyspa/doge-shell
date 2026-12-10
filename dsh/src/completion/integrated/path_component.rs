@@ -119,6 +119,10 @@ impl PathComponent {
         None
     }
 
+    pub(super) fn raw_query(&self) -> &str {
+        &self.raw_query
+    }
+
     pub(crate) fn query(&self) -> String {
         shell_path::decode_literal_word(&self.raw_query)
     }
@@ -137,7 +141,13 @@ impl PathComponent {
             .into_iter()
             .map(|candidate| {
                 if !is_directory(&candidate) {
-                    return shell_path::format_candidate_for_range(candidate, source, range);
+                    return shell_path::prepare_tab_candidates_for_range(
+                        vec![candidate],
+                        source,
+                        range,
+                    )
+                    .pop()
+                    .expect("one candidate");
                 }
                 let path = candidate.get_display_name().trim_end_matches('/');
                 let name = path.rsplit('/').next().unwrap_or(path);
@@ -208,14 +218,14 @@ impl PathComponentEdits {
     pub(crate) fn resolve(
         &self,
         choice: String,
-        editor_offset: usize,
+        format_start: usize,
         default: CompletionReplacementRange,
     ) -> (CompletionReplacementRange, String) {
         match self.insertions.get(&choice) {
             Some(fragment) => (
                 CompletionReplacementRange {
-                    start: self.range.start - editor_offset,
-                    end: self.range.end - editor_offset,
+                    start: default.start + (self.range.start - format_start),
+                    end: default.start + (self.range.end - format_start),
                 },
                 fragment.clone(),
             ),
@@ -264,19 +274,31 @@ impl IntegratedCompletionEngine {
         component: &PathComponent,
         current_dir: &Path,
     ) -> Vec<EnhancedCandidate> {
-        let query = component.query();
-        let parent = query
-            .rsplit_once('/')
-            .map_or("", |(parent, _)| &query[..=parent.len()]);
-        FileSystemGenerator::directory_candidates(
-            &component.raw_query,
-            Some(&self.filesystem_context(current_dir)),
+        directory_matches(
+            component.raw_query(),
+            &component.query(),
+            &self.filesystem_context(current_dir),
         )
+        .into_iter()
+        .map(|candidate| self.convert_to_enhanced_candidate(candidate))
+        .collect()
+    }
+}
+
+pub(super) fn directory_matches(
+    raw_query: &str,
+    query: &str,
+    filesystem: &FileSystemContext,
+) -> Vec<CompletionCandidate> {
+    let parent = query
+        .rsplit_once('/')
+        .map_or("", |(parent, _)| &query[..=parent.len()]);
+    FileSystemGenerator::directory_candidates(raw_query, Some(filesystem))
         .unwrap_or_default()
         .into_iter()
         .map(|mut candidate| {
-            // The lookup generator normalizes parent components. Preserve
-            // the user's parent spelling for matching in the Skim selector.
+            // Lookup normalizes parent components. Keep their original
+            // spelling for matching in the selector.
             let name = candidate
                 .text
                 .trim_end_matches('/')
@@ -284,8 +306,7 @@ impl IntegratedCompletionEngine {
                 .next()
                 .unwrap_or_default();
             candidate.text = format!("{parent}{name}");
-            self.convert_to_enhanced_candidate(candidate)
+            candidate
         })
         .collect()
-    }
 }

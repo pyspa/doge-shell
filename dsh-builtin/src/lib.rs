@@ -138,6 +138,8 @@ pub enum CoreShellAction {
     LispRun,
     Var,
     AbbrCommand,
+    AbbrList,
+    AbbrEraseScoped,
 }
 
 impl CoreShellAction {
@@ -158,6 +160,8 @@ impl CoreShellAction {
             Self::Lisp => "lisp",
             Self::LispRun => "lisp-run",
             Self::Var => "var",
+            Self::AbbrList => "abbr-list",
+            Self::AbbrEraseScoped => "abbr-erase-scoped",
             Self::AbbrCommand => "abbr-command",
         }
     }
@@ -179,6 +183,8 @@ impl CoreShellAction {
             "lisp" => Self::Lisp,
             "lisp-run" => Self::LispRun,
             "var" => Self::Var,
+            "abbr-list" => Self::AbbrList,
+            "abbr-erase-scoped" => Self::AbbrEraseScoped,
             "abbr-command" => Self::AbbrCommand,
             _ => return None,
         })
@@ -486,6 +492,8 @@ mod shell_proxy_tests {
             CoreShellAction::LispRun,
             CoreShellAction::Var,
             CoreShellAction::AbbrCommand,
+            CoreShellAction::AbbrList,
+            CoreShellAction::AbbrEraseScoped,
         ];
 
         for action in actions {

@@ -306,3 +306,51 @@ fn author_search_reads_saved_events_while_the_startup_migration_waits() {
     assert_eq!(events[0]["command"], "saved event");
     conn.execute_batch("ROLLBACK").unwrap();
 }
+
+#[test]
+fn completion_executes_quoted_paths_on_an_owned_pty() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/dogesh");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.lisp"),
+        "(set-suggestion-mode 'off)\n(setenv \"DOGESH_COMPLETION_FISH_FALLBACK\" \"off\")\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("space report"), "report\n").unwrap();
+    fs::create_dir(root.path().join("nested folder")).unwrap();
+    fs::write(root.path().join("nested folder/child file"), "child\n").unwrap();
+
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|bytes| count(bytes, prompt) == 1);
+
+    shell.master.write_all(b"cat 'space rep\t").unwrap();
+    shell.pump(|bytes| count(bytes, b"'space report'") > 0);
+    shell.master.write_all(b" > result\r").unwrap();
+    shell.pump(|bytes| count(bytes, prompt) == 2);
+    assert_eq!(
+        fs::read_to_string(root.path().join("result")).unwrap(),
+        "report\n"
+    );
+
+    shell.master.write_all(b"cat 'nested fol\t").unwrap();
+    shell.pump(|bytes| count(bytes, b"'nested folder/") > 0);
+    shell.master.write_all(b"child fi\x1b[Z").unwrap();
+    shell.pump(|bytes| count(bytes, b"'nested folder/child file'") > 0);
+    shell.master.write_all(b" >> result\r").unwrap();
+    shell.pump(|bytes| count(bytes, prompt) == 3);
+
+    let start = shell.bytes.len();
+    shell
+        .master
+        .write_all(b"echo $(cat 'space rep')\x1b[D\x1b[D\t")
+        .unwrap();
+    shell.pump(|bytes| count(&bytes[start..], b"'space report'") > 0);
+    shell.master.write_all(b"\x05 >> result\r").unwrap();
+    shell.pump(|bytes| count(bytes, prompt) == 4);
+    assert_eq!(
+        fs::read_to_string(root.path().join("result")).unwrap(),
+        "report\nchild\nreport\n"
+    );
+}

@@ -326,3 +326,42 @@ script = "echo UNEXPECTED > marker |>\\\n\u00a0"
 status = 1
 stderr_contains = ["syntax error: unexpected input"]
 files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "simple-command.abbr-discoverable-options"
+class = "dogesh"
+mode = "command"
+script = """
+abbr -a demo echo hello > /dev/null
+abbr -s > short && abbr --show > long && cmp short long && cat long
+abbr -h > short && abbr --help > long && cmp short long && grep -F "Usage: abbr" long && echo FLAGS_HELP_OK
+help abbr
+"""
+
+[case.expect]
+status = 0
+stdout_contains = ["demo", "echo hello", "FLAGS_HELP_OK", "abbr --add --command git co checkout"]
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.scoped-abbreviation-management"
+class = "dogesh"
+mode = "command"
+script = """
+abbr -a co global-expansion > /dev/null
+abbr -a --command git co git-expansion > /dev/null
+abbr -a --command hg co hg-expansion > /dev/null
+abbr --show > all
+grep -E "[|] command +[|]" all && grep -E "git-expansion +[|] git +[|]" all && grep -E "hg-expansion +[|] hg +[|]" all && grep -E "global-expansion +[|] +[|]" all && echo BOTH
+abbr --erase --command git co > /dev/null
+abbr -e --command git co 2> missing; echo MISSING:$?
+abbr -l > remaining
+grep -F git-expansion remaining || echo ERASED
+grep -F hg-expansion remaining && abbr co && echo PRESERVED
+abbr -a run tool --command value > /dev/null && abbr run
+"""
+
+[case.expect]
+status = 0
+stdout_contains = ["BOTH", "MISSING:1", "ERASED", "global-expansion", "PRESERVED", "tool --command value"]
+stderr_exact = ""

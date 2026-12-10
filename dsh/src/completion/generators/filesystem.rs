@@ -33,6 +33,10 @@ impl FileSystemContext {
         &self.current_dir
     }
 
+    pub(crate) fn set_current_dir(&mut self, path: PathBuf) {
+        self.current_dir = path;
+    }
+
     pub(crate) fn lookup_directory(&self, dir: &str, home_expansion: bool) -> PathBuf {
         let expanded = if home_expansion {
             match &self.home {

@@ -385,7 +385,14 @@ async fn completion_respects_declared_values_and_command_position() {
             ("rg --color zzuniq", "rg --color zzuniq"),
             ("head -n zzuniq", "head -n zzuniq"),
             ("python zzuniq", "python zzuniq"),
-            (r#"python "valid-on"#, r#"python "valid-only.py"#),
+            (
+                r#"python "valid-on"#,
+                if key == KeyCode::Tab {
+                    r#"python "valid-only.py""#
+                } else {
+                    r#"python "valid-only.py"#
+                },
+            ),
             ("cat zzuniq", "cat zzunique.txt"),
             ("cat zzlookup-o", "cat zzlookup-o"),
             ("undocumented-cmd zzlookup-o", "undocumented-cmd zzlookup-o"),
@@ -594,7 +601,7 @@ async fn tab_edits_only_the_active_command_substitution_word() {
         ("", "cat $(rg --context-§", "cat $(rg --context-separator"),
         ("cat $(rg \\\n", "--context-§)", "--context-separator)"),
         ("", "cat $(rg --context-)§", "cat $(rg --context-)"),
-        ("", "cat '$(rg --context-§", "cat '$(rg --context-local"),
+        ("", "cat '$(rg --context-§", "cat '$(rg --context-local'"),
         (
             "",
             r"cat \$\(rg\ --context-§",
@@ -1065,5 +1072,208 @@ async fn assignment_command_candidate_filters_builtins_before_tab_and_ghost_sele
             .await
             .unwrap();
         assert_eq!(repl.input.as_str(), "FLAG=1 pushd-extra", "{key:?}");
+    }
+}
+
+#[tokio::test]
+async fn abbr_tab_and_ghost_respect_the_active_operand() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("locdisk"), "").unwrap();
+    let mut shell = fixture_shell();
+    {
+        let mut env = shell.environment.write();
+        env.variable_state
+            .abbreviations
+            .insert("locglobal".into(), "global".into());
+        env.variable_state
+            .abbreviations
+            .insert("-sample".into(), "sample".into());
+        env.variable_state
+            .abbreviations
+            .insert("--command=literal".into(), "literal".into());
+        env.variable_state
+            .command_abbreviations
+            .entry("git".into())
+            .or_default()
+            .insert("locgit".into(), "checkout".into());
+    }
+    let mut history = crate::history::History::new();
+    history
+        .write_batch(vec![
+            ("abbr --show local-stale".into(), 1),
+            ("abbr -e --command git locdeleted".into(), 2),
+            ("abbr -a shortcut echo historical".into(), 3),
+        ])
+        .unwrap();
+    shell.cmd_history = Some(std::sync::Arc::new(parking_lot::Mutex::new(history)));
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    let calls = Rc::new(RefCell::new(0));
+    let hook_calls = Rc::clone(&calls);
+    let hook = Value::NativeClosure(Rc::new(RefCell::new(move |_, _| {
+        *hook_calls.borrow_mut() += 1;
+        Ok(Value::NIL)
+    })));
+    repl.shell.lisp_engine.borrow().env.borrow_mut().define(
+        "*completion-hooks*".into(),
+        Value::List([hook].into_iter().collect()),
+    );
+    for line in [
+        "abbr -e --command missing loc",
+        "abbr -e --command git locd",
+        "abbr -e locd",
+        "abbr --show loc",
+        "abbr --help loc",
+        "abbr locglobal loc",
+    ] {
+        repl.input.reset(line.into());
+        repl.refresh_inline_suggestion(false);
+        assert!(repl.input.completion.is_none(), "{line}");
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), line);
+        assert_eq!(repl.input.cursor(), line.chars().count());
+    }
+    assert_eq!(*calls.borrow(), 0);
+    for (line, expected) in [
+        ("abbr -sam", "abbr -sample"),
+        ("abbr -e --command=lit", r"abbr -e --command\=literal"),
+        ("abbr locg", "abbr locglobal"),
+        (
+            "abbr -e 2> log --command git loc",
+            "abbr -e 2> log --command git locgit",
+        ),
+        ("abbr --show > locd", "abbr --show > locdisk"),
+        (
+            "abbr -a shortcut echo --command locd",
+            "abbr -a shortcut echo --command locdisk",
+        ),
+    ] {
+        repl.input.reset(line.into());
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), expected, "{line}");
+    }
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    repl.input.reset("abbr -a shortcut echo histori".into());
+    repl.refresh_inline_suggestion(false);
+    repl.handle_key_event(&KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+        .await
+        .unwrap();
+    assert_eq!(repl.input.as_str(), "abbr -a shortcut echo historical");
+}
+
+#[tokio::test]
+async fn tab_closes_quoted_files_and_keeps_quoted_directories_open() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("only file"), "").unwrap();
+    std::fs::create_dir(dir.path().join("nested")).unwrap();
+    let mut shell = fixture_shell();
+    shell
+        .environment
+        .write()
+        .set_shell_var("HOME".into(), dir.path().display().to_string());
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    for (line, expected) in [
+        ("cat 'only", "cat 'only file'"),
+        ("cat \"only", "cat \"only file\""),
+        ("cat 'nes", "cat 'nested/"),
+        (r#"cat ~/"only"#, r#"cat ~/"only file""#),
+        ("rg --ignore-file='only", "rg --ignore-file='only file'"),
+    ] {
+        repl.input.reset(line.into());
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), expected, "{line}");
+        assert_eq!(repl.input.cursor(), expected.chars().count());
+        assert!(repl.input.undo());
+        assert_eq!(repl.input.as_str(), line);
+    }
+}
+
+#[tokio::test]
+async fn tab_completes_local_paths_inside_command_substitutions() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("onlyfile"), "").unwrap();
+    std::fs::create_dir(dir.path().join("nested")).unwrap();
+    std::fs::write(dir.path().join("nested/kept"), "").unwrap();
+    std::fs::write(dir.path().join("nested/scoped"), "").unwrap();
+    std::fs::write(dir.path().join("${MISSING:-sentinel}"), "").unwrap();
+    let mut shell = fixture_shell();
+    shell
+        .environment
+        .write()
+        .variable_state
+        .abbreviations
+        .insert("--command=literal".into(), "literal".into());
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    for (marked, expected) in [
+        ("echo 日$(cat only§)後", "echo 日$(cat onlyfile§)後"),
+        (
+            "echo \"$(echo $(cat ./only§))\"",
+            "echo \"$(echo $(cat ./onlyfile§))\"",
+        ),
+        ("echo $(cat < only§)", "echo $(cat < onlyfile§)"),
+        ("echo $(cd nes§", "echo $(cd nested§"),
+        (
+            "echo $(cat nes§XX/kept) tail",
+            "echo $(cat nested§/kept) tail",
+        ),
+        (
+            "echo $(git -C missing --vers§)",
+            "echo $(git -C missing --version§)",
+        ),
+        (
+            "echo $(git -C nested status > only§)",
+            "echo $(git -C nested status > onlyfile§)",
+        ),
+        (
+            "echo $(cat ${MISSING:-sent§inel})",
+            "echo $(cat ${MISSING:-sent§inel})",
+        ),
+        (
+            "echo $(cat only§$SUFFIX) tail",
+            "echo $(cat only§$SUFFIX) tail",
+        ),
+        ("echo $(cat only§*) tail", "echo $(cat only§*) tail"),
+        (r#"echo $(cat "only§) tail"#, r#"echo $(cat "only§) tail"#),
+        (
+            "echo $(abbr -e --command=lit§)",
+            r"echo $(abbr -e --command\=literal§)",
+        ),
+        (
+            r#"echo $(cat "only§)literal" tail)"#,
+            r#"echo $(cat "onlyfile"§ tail)"#,
+        ),
+        ("echo $(cat 2>&§1)", "echo $(cat 2>&§1)"),
+        ("echo <(cat only§)", "echo <(cat only§)"),
+    ] {
+        let cursor = marked[..marked.find('§').unwrap()].chars().count();
+        let original = marked.replace('§', "");
+        repl.input.reset(original.clone());
+        repl.input.move_to(cursor);
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), expected.replace('§', ""), "{marked}");
+        assert_eq!(
+            repl.input.cursor(),
+            expected[..expected.find('§').unwrap()].chars().count(),
+            "{marked}"
+        );
+        if marked != expected {
+            assert!(repl.input.undo());
+            assert_eq!(repl.input.as_str(), original);
+            assert_eq!(repl.input.cursor(), cursor);
+        }
     }
 }

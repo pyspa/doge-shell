@@ -513,6 +513,14 @@ Useful for loading `.env` files or setup scripts.
 include setup.sh
 ```
 
+### Managing Abbreviations
+
+Use `abbr -a g git` to define a global abbreviation. To expand `co` only after
+`git`, run `abbr -a --command git co checkout`. Run `abbr --show` to see the
+expansions. When scoped entries exist, the command column shows their scope;
+a blank cell means global. Use `abbr -e --command git co` to remove just the
+Git definition. A global `co` and definitions for other commands stay available.
+
 ### Key Bindings
 
 - `Tab` - Context-aware completion

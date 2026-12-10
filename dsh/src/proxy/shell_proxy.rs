@@ -162,6 +162,8 @@ impl ShellProxy for Shell {
             CoreShellAction::Lisp => builtin::lisp::execute_lisp(self, ctx, argv),
             CoreShellAction::LispRun => builtin::lisp::execute_lisp_run(self, ctx, argv),
             CoreShellAction::Var => builtin::var::execute_var(self, ctx, argv),
+            CoreShellAction::AbbrList => builtin::abbr::list(self, ctx),
+            CoreShellAction::AbbrEraseScoped => builtin::abbr::erase(self, ctx, &argv),
             CoreShellAction::AbbrCommand => builtin::abbr::execute(self, ctx, argv),
         }
     }

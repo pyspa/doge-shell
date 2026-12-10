@@ -31,11 +31,15 @@ impl IntegratedCompletionEngine {
         {
             return None;
         }
+        let target = self.dynamic_provider_target(&parsed_command_line);
+        let abbr = self.abbr_candidates(&target, current_dir);
         let reference_site = reference::Reference::at_cursor(&parsed_command_line, cursor_pos);
         if matches!(reference_site, reference::ReferenceSite::Protected { .. }) {
             return None;
         }
-        if let reference::ReferenceSite::Name(reference, range) = reference_site {
+        if let reference::ReferenceSite::Name(reference, range) = reference_site
+            && abbr.is_none()
+        {
             if range.end != cursor_pos {
                 return None;
             }
@@ -45,16 +49,19 @@ impl IntegratedCompletionEngine {
                 .map(|suffix| format!("{input}{suffix}"));
         }
 
-        let replacement_range = completion_replacement_range(
-            input,
-            cursor_pos,
-            &self.dynamic_provider_target(&parsed_command_line),
-        )?;
-
-        let mut candidates = self.collect_dynamic_candidates_cached(&request, &parsed_command_line);
-        candidates.extend(
-            self.collect_command_candidates_for_ghost(&parsed_command_line, request.current_dir),
-        );
+        let (replacement_range, mut candidates) =
+            if let Some(candidates) = abbr {
+                (token_range_at_cursor(input, cursor_pos)?, candidates)
+            } else {
+                let range = completion_replacement_range(input, cursor_pos, &target)?;
+                let mut candidates =
+                    self.collect_dynamic_candidates_cached(&request, &parsed_command_line);
+                candidates.extend(self.collect_command_candidates_for_ghost(
+                    &parsed_command_line,
+                    request.current_dir,
+                ));
+                (range, candidates)
+            };
 
         let typed = slice_chars(input, replacement_range.start, replacement_range.end);
         let query = super::super::shell_path::query_for_range(

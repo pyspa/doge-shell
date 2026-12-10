@@ -178,6 +178,10 @@ async fn complete_shell_input(
     use completion::command_segment::{CompletionScope, char_to_byte, completion_scope};
     let scope = completion_scope(source, char_to_byte(source, cursor));
     if scope == CompletionScope::Outer
+        && !repl
+            .completion_ui
+            .integrated_completion
+            .restricted_abbr_at(source, cursor)
         && completion::integrated::parameter_word_at_cursor(source, cursor)
             == completion::integrated::ParameterWord::None
     {
@@ -261,7 +265,7 @@ async fn complete_shell_input(
                 (candidates, Some(edits))
             } else {
                 (
-                    completion::shell_path::format_candidates_for_range(
+                    completion::shell_path::prepare_tab_candidates_for_range(
                         completion_candidates,
                         format_source,
                         format_range,
@@ -270,7 +274,7 @@ async fn complete_shell_input(
                 )
             };
         let resolve = move |text: String| match &component_edits {
-            Some(edits) => edits.resolve(text, prefix_chars, replacement_range),
+            Some(edits) => edits.resolve(text, format_range.start, replacement_range),
             None => (replacement_range, text),
         };
 

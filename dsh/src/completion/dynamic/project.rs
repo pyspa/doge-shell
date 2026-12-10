@@ -75,7 +75,7 @@ pub(super) fn collect(
             parsed_command_line.command.as_str(),
             request.cache_policy,
         ),
-        "shell.abbr" => collector.collect_shell_abbr_candidates(current_token),
+        "shell.abbr" => collector.collect_shell_abbr_candidates(parsed_command_line),
         "shell.alias" => collector.collect_shell_alias_candidates(current_token),
         "shell.env_var" => collector.collect_shell_env_var_candidates(current_token),
         // Live shell-owned state is supplied by the integrated engine.
@@ -212,16 +212,31 @@ impl DynamicCompletionProvider {
             .collect::<Vec<_>>();
         shell_state_candidates(values, current_token, "shell alias")
     }
-    fn collect_shell_abbr_candidates(&self, current_token: &str) -> Vec<EnhancedCandidate> {
-        let values = self
-            .environment
-            .read()
-            .variable_state
-            .abbreviations
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        shell_state_candidates(values, current_token, "shell abbreviation")
+    fn collect_shell_abbr_candidates(&self, parsed: &ParsedCommandLine) -> Vec<EnhancedCandidate> {
+        use crate::completion::context::abbr::{AbbrOperand, abbr_operand, abbr_query};
+        let env = self.environment.read();
+        let vars = &env.variable_state;
+        let definitions = match abbr_operand(parsed) {
+            Some(AbbrOperand::Name(Some(command))) => vars.command_abbreviations.get(&command),
+            Some(
+                AbbrOperand::Name(None)
+                | AbbrOperand::Options {
+                    global_names: true, ..
+                },
+            ) => Some(&vars.abbreviations),
+            _ if parsed.command != "abbr" => Some(&vars.abbreviations),
+            _ => None,
+        };
+        let values = definitions
+            .into_iter()
+            .flat_map(|map| map.keys().cloned())
+            .collect();
+        let query = if parsed.command == "abbr" {
+            abbr_query(parsed)
+        } else {
+            parsed.completion_query()
+        };
+        shell_state_candidates(values, &query, "shell abbreviation")
     }
     fn collect_shell_env_var_candidates(&self, current_token: &str) -> Vec<EnhancedCandidate> {
         let values = self

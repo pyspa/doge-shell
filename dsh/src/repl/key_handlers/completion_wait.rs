@@ -14,15 +14,24 @@ pub(super) async fn collect(
     let engine = &repl.completion_ui.integrated_completion;
     let runtime = engine.runtime();
     let mut refresh = runtime.subscribe_refresh();
-    let first = engine
-        .complete(
-            input,
-            cursor,
-            cwd,
-            crate::completion::MAX_RESULT,
-            repl.shell.cmd_history.as_ref(),
-        )
-        .await;
+    let first = engine.complete(
+        input,
+        cursor,
+        cwd,
+        crate::completion::MAX_RESULT,
+        repl.shell.cmd_history.as_ref(),
+    );
+    use crate::completion::command_segment::{CompletionScope, char_to_byte, completion_scope};
+    let first = if matches!(
+        completion_scope(input, char_to_byte(input, cursor)),
+        CompletionScope::Substitution(_)
+    ) && crate::terminal::terminal_control_enabled()
+        && io::stdin().is_terminal()
+    {
+        wait(first, EventStream::new(), Duration::from_secs(2)).await?
+    } else {
+        first.await
+    };
     if first.disposition != CompletionDisposition::Pending {
         return Ok(first);
     }

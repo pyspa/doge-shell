@@ -9,6 +9,7 @@ use super::parser::{
     CommandLineParser, CompletionContext, ParsedCommandLine, split_inline_long_option,
 };
 
+pub(crate) mod abbr;
 mod option_values;
 pub(super) use option_values::{OptionWord, scan_scoped_options};
 mod pacman;
@@ -116,6 +117,7 @@ impl<'a> ContextCorrector<'a> {
                 }
             }
         }
+        abbr::correct_abbr_operand(&mut corrected);
         corrected
     }
 

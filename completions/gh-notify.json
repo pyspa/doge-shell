@@ -1,0 +1,29 @@
+{
+  "command": "gh-notify",
+  "description": "Show and open GitHub notifications",
+  "global_options": [
+    {
+      "short": "-r",
+      "long": "--repo",
+      "description": "Filter by repository (partial match, e.g. owner/repo)",
+      "takes_value": true,
+      "value_type": {
+        "type": "Dynamic",
+        "data": {
+          "provider": "gh.repository"
+        }
+      },
+      "multiple": true
+    },
+    {
+      "short": "-m",
+      "long": "--mark-read",
+      "description": "Mark selected notification as read after opening"
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ]
+}

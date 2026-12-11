@@ -1,0 +1,5 @@
+{
+  "command": "ga",
+  "description": "Interactively select files to stage with git add",
+  "global_options": []
+}

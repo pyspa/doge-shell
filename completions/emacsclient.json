@@ -1,0 +1,139 @@
+{
+  "command": "emacsclient",
+  "description": "Tell the Emacs server to visit the specified files",
+  "global_options": [
+    {
+      "short": "-V",
+      "long": "--version",
+      "description": "Print version info and return"
+    },
+    {
+      "short": "-H",
+      "long": "--help",
+      "description": "Print usage information and exit"
+    },
+    {
+      "short": "-nw",
+      "description": "Open a new Emacs frame on the current terminal"
+    },
+    {
+      "short": "-t",
+      "long": "--tty",
+      "description": "Open a new Emacs frame on the current terminal"
+    },
+    {
+      "short": "-c",
+      "long": "--create-frame",
+      "description": "Create a new frame instead of using the current frame"
+    },
+    {
+      "short": "-r",
+      "long": "--reuse-frame",
+      "description": "Create a new frame if none exists, otherwise reuse the current frame"
+    },
+    {
+      "short": "-F",
+      "long": "--frame-parameters",
+      "description": "Set the parameters of a new frame (ALIST)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-e",
+      "long": "--eval",
+      "description": "Evaluate the FILE arguments as Elisp expressions"
+    },
+    {
+      "short": "-n",
+      "long": "--no-wait",
+      "description": "Don't wait for the server to return"
+    },
+    {
+      "short": "-w",
+      "long": "--timeout",
+      "description": "Seconds to wait before timing out",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "short": "-q",
+      "long": "--quiet",
+      "description": "Don't display messages on success"
+    },
+    {
+      "short": "-u",
+      "long": "--suppress-output",
+      "description": "Don't display return values from the server"
+    },
+    {
+      "short": "-d",
+      "long": "--display",
+      "description": "Visit the file in the given display",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--parent-id",
+      "description": "Open in parent window ID, via XEmbed",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "short": "-s",
+      "long": "--socket-name",
+      "description": "Filename of the UNIX socket for communication",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-f",
+      "long": "--server-file",
+      "description": "Filename of the TCP authentication file",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "short": "-a",
+      "long": "--alternate-editor",
+      "description": "Editor to fallback to if the server is not running",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-T",
+      "long": "--tramp",
+      "description": "Prefix to prepend to filenames sent to the server (Tramp)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    }
+  ],
+  "arguments": [
+    {
+      "name": "file",
+      "description": "File (or +LINE[:COLUMN] FILE) to visit",
+      "required": true,
+      "multiple": true,
+      "type": {
+        "type": "File",
+        "data": {}
+      }
+    }
+  ]
+}

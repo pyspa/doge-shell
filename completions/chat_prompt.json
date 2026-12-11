@@ -1,0 +1,15 @@
+{
+  "command": "chat_prompt",
+  "description": "Set or show the system prompt for chat",
+  "global_options": [],
+  "arguments": [
+    {
+      "name": "prompt_text",
+      "description": "System prompt text",
+      "required": true,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

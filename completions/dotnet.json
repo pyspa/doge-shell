@@ -1,0 +1,412 @@
+{
+  "command": "dotnet",
+  "description": ".NET command line tools",
+  "global_options": [
+    {
+      "long": "--additionalprobingpath",
+      "description": "Path containing probing policy and assemblies to probe",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "long": "--depsfile",
+      "description": "Path to <application>.deps.json file",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "long": "--runtimeconfig",
+      "description": "Path to <application>.runtimeconfig.json file",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "long": "--fx-version",
+      "description": "Version of the installed Shared Framework to use",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--roll-forward",
+      "description": "Roll forward to framework version",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "LatestPatch",
+          "Minor",
+          "LatestMinor",
+          "Major",
+          "LatestMajor",
+          "Disable"
+        ]
+      }
+    },
+    {
+      "long": "--additional-deps",
+      "description": "Path to additional deps.json file",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Displays this help"
+    },
+    {
+      "long": "--info",
+      "description": "Display .NET information"
+    },
+    {
+      "long": "--list-runtimes",
+      "description": "Display the installed runtimes"
+    },
+    {
+      "long": "--list-sdks",
+      "description": "Display the installed SDKs"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "application",
+      "description": "Path to an application .dll file to execute",
+      "required": false,
+      "type": {
+        "type": "File",
+        "data": {
+          "extensions": [
+            ".dll"
+          ]
+        }
+      }
+    }
+  ],
+  "subcommands": [
+    {
+      "name": "build",
+      "description": "Build a project",
+      "options": [
+        {
+          "short": "-o",
+          "long": "--output",
+          "description": "Output directory",
+          "takes_value": true,
+          "value_type": {
+            "type": "Directory"
+          }
+        },
+        {
+          "long": "--no-restore",
+          "description": "Do not restore"
+        },
+        {
+          "short": "-c",
+          "long": "--configuration",
+          "description": "Configuration (Debug or Release)",
+          "takes_value": true,
+          "value_type": {
+            "type": "Choice",
+            "data": [
+              "Debug",
+              "Release"
+            ]
+          }
+        },
+        {
+          "short": "-f",
+          "long": "--framework",
+          "description": "Target framework",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "run",
+      "description": "Run the application",
+      "options": [
+        {
+          "long": "--project",
+          "description": "Project to run",
+          "takes_value": true,
+          "value_type": {
+            "type": "File",
+            "data": {}
+          }
+        },
+        {
+          "long": "--no-build",
+          "description": "Do not build"
+        },
+        {
+          "short": "-c",
+          "long": "--configuration",
+          "description": "Configuration (Debug or Release)",
+          "takes_value": true,
+          "value_type": {
+            "type": "Choice",
+            "data": [
+              "Debug",
+              "Release"
+            ]
+          }
+        },
+        {
+          "short": "-f",
+          "long": "--framework",
+          "description": "Target framework",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "test",
+      "description": "Run unit tests",
+      "options": [
+        {
+          "long": "--no-build",
+          "description": "Do not build"
+        },
+        {
+          "long": "--list-tests",
+          "description": "List tests instead of running them"
+        },
+        {
+          "short": "-c",
+          "long": "--configuration",
+          "description": "Configuration (Debug or Release)",
+          "takes_value": true,
+          "value_type": {
+            "type": "Choice",
+            "data": [
+              "Debug",
+              "Release"
+            ]
+          }
+        },
+        {
+          "short": "-f",
+          "long": "--framework",
+          "description": "Target framework",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "publish",
+      "description": "Publish the application",
+      "options": [
+        {
+          "short": "-o",
+          "long": "--output",
+          "description": "Output directory",
+          "takes_value": true,
+          "value_type": {
+            "type": "Directory"
+          }
+        },
+        {
+          "short": "-r",
+          "long": "--runtime",
+          "description": "Runtime identifier",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        },
+        {
+          "short": "-c",
+          "long": "--configuration",
+          "description": "Configuration (Debug or Release)",
+          "takes_value": true,
+          "value_type": {
+            "type": "Choice",
+            "data": [
+              "Debug",
+              "Release"
+            ]
+          }
+        },
+        {
+          "short": "-f",
+          "long": "--framework",
+          "description": "Target framework",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "pack",
+      "description": "Create NuGet packages",
+      "options": [
+        {
+          "short": "-o",
+          "long": "--output",
+          "description": "Output package directory",
+          "takes_value": true,
+          "value_type": {
+            "type": "Directory"
+          }
+        },
+        {
+          "short": "-c",
+          "long": "--configuration",
+          "description": "Configuration (Debug or Release)",
+          "takes_value": true,
+          "value_type": {
+            "type": "Choice",
+            "data": [
+              "Debug",
+              "Release"
+            ]
+          }
+        },
+        {
+          "short": "-f",
+          "long": "--framework",
+          "description": "Target framework",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "restore",
+      "description": "Restore dependencies for a project",
+      "options": [
+        {
+          "short": "-c",
+          "long": "--configuration",
+          "description": "Configuration (Debug or Release)",
+          "takes_value": true,
+          "value_type": {
+            "type": "Choice",
+            "data": [
+              "Debug",
+              "Release"
+            ]
+          }
+        },
+        {
+          "short": "-f",
+          "long": "--framework",
+          "description": "Target framework",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "clean",
+      "description": "Clean build outputs",
+      "options": [
+        {
+          "short": "-c",
+          "long": "--configuration",
+          "description": "Configuration (Debug or Release)",
+          "takes_value": true,
+          "value_type": {
+            "type": "Choice",
+            "data": [
+              "Debug",
+              "Release"
+            ]
+          }
+        },
+        {
+          "short": "-f",
+          "long": "--framework",
+          "description": "Target framework",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "add",
+      "description": "Add a package or reference",
+      "options": [
+        {
+          "short": "-v",
+          "long": "--version",
+          "description": "Package version",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "remove",
+      "description": "Remove a package or reference"
+    },
+    {
+      "name": "list",
+      "description": "List package references"
+    },
+    {
+      "name": "new",
+      "description": "Create a new project or solution"
+    },
+    {
+      "name": "sln",
+      "description": "Manage solution files"
+    },
+    {
+      "name": "tool",
+      "description": "Manage local tools"
+    },
+    {
+      "name": "workload",
+      "description": "Manage workloads"
+    },
+    {
+      "name": "nuget",
+      "description": "Manage NuGet sources and configuration"
+    },
+    {
+      "name": "format",
+      "description": "Format code"
+    },
+    {
+      "name": "watch",
+      "description": "Watch files and rerun on changes"
+    },
+    {
+      "name": "vstest",
+      "description": "Run tests from a test adapter"
+    }
+  ]
+}

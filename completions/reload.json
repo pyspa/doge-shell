@@ -1,0 +1,11 @@
+{
+  "command": "reload",
+  "description": "Reload shell configuration",
+  "global_options": [
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ]
+}

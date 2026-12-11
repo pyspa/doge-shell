@@ -1,0 +1,56 @@
+{
+  "command": "gpr",
+  "description": "List, create, or open pull requests",
+  "global_options": [
+    {
+      "short": "-c",
+      "long": "--create",
+      "description": "Create a new pull request"
+    },
+    {
+      "short": "-w",
+      "long": "--web",
+      "description": "Open PR list in web browser"
+    },
+    {
+      "short": "-t",
+      "long": "--title",
+      "description": "PR title (for --create)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-b",
+      "long": "--body",
+      "description": "PR body (for --create)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-B",
+      "long": "--base",
+      "description": "Base branch (for --create)",
+      "takes_value": true,
+      "value_type": {
+        "type": "Dynamic",
+        "data": {
+          "provider": "git.branch"
+        }
+      }
+    },
+    {
+      "short": "-d",
+      "long": "--draft",
+      "description": "Create as draft PR"
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ]
+}

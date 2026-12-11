@@ -1,0 +1,45 @@
+{
+  "command": "comp-gen",
+  "description": "Generate or audit command completion JSON",
+  "global_options": [
+    {
+      "long": "--stdout",
+      "description": "Print generated JSON to stdout instead of saving"
+    },
+    {
+      "long": "--check",
+      "description": "Re-check an existing definition instead of generating"
+    },
+    {
+      "long": "--force",
+      "description": "Overwrite an existing definition"
+    },
+    {
+      "long": "--audit",
+      "description": "Summarize JSON command/type/provider coverage in a directory",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--list-dynamic-providers",
+      "description": "List all registered dynamic completion providers"
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "command",
+      "description": "Command name to generate completion for",
+      "required": false,
+      "type": {
+        "type": "Command"
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "command": "ai-watch",
+  "description": "Watch a command with AI from the interactive REPL",
+  "global_options": [
+    {
+      "long": "--goal",
+      "description": "Detection goal text for the watched command",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "command",
+      "description": "Command to watch and record",
+      "multiple": true,
+      "type": {
+        "type": "CommandWithArgs"
+      }
+    }
+  ]
+}

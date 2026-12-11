@@ -1,0 +1,15 @@
+{
+  "command": "chat_model",
+  "description": "Set or show the AI model used for chat",
+  "global_options": [],
+  "arguments": [
+    {
+      "name": "model_name",
+      "description": "Model name to set; omitted shows current model",
+      "required": false,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

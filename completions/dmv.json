@@ -1,0 +1,44 @@
+{
+  "command": "dmv",
+  "description": "Rename files with your editor",
+  "global_options": [
+    {
+      "short": "-n",
+      "long": "--dry-run",
+      "description": "Show what would be renamed without actually doing it"
+    },
+    {
+      "short": "-v",
+      "long": "--verbose",
+      "description": "Show detailed output"
+    },
+    {
+      "short": "-f",
+      "long": "--force",
+      "description": "Overwrite existing files"
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "pattern",
+      "description": "Pattern matching files to rename (e.g. a glob or regex)",
+      "required": true,
+      "type": {
+        "type": "String"
+      }
+    },
+    {
+      "name": "replacement",
+      "description": "Replacement applied to matched names",
+      "required": true,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

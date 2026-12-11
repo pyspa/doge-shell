@@ -1,0 +1,264 @@
+{
+  "command": "aria2c",
+  "description": "Download files with multiple connections and protocols",
+  "global_options": [
+    {
+      "short": "-d",
+      "long": "--dir",
+      "description": "Directory to store the downloaded file",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      }
+    },
+    {
+      "short": "-o",
+      "long": "--out",
+      "description": "Output filename (relative to --dir)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-i",
+      "long": "--input-file",
+      "description": "File containing URIs to download",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "short": "-x",
+      "long": "--max-connection-per-server",
+      "description": "Max connections per server for each download",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "short": "-s",
+      "long": "--split",
+      "description": "Download a file using NUM connections",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "short": "-k",
+      "long": "--min-split-size",
+      "description": "Minimum split size (e.g. 20M)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-j",
+      "long": "--max-concurrent-downloads",
+      "description": "Max number of parallel downloads",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "short": "-c",
+      "long": "--continue",
+      "description": "Resume a partially downloaded file"
+    },
+    {
+      "long": "--max-download-limit",
+      "description": "Max download speed limit (e.g. 1M)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--max-overall-download-limit",
+      "description": "Max overall download speed limit",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--max-overall-upload-limit",
+      "description": "Max overall upload speed limit",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-l",
+      "long": "--log",
+      "description": "Save the download log to FILE",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "long": "--log-level",
+      "description": "Log level",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "debug",
+          "info",
+          "notice",
+          "warn",
+          "error"
+        ]
+      }
+    },
+    {
+      "short": "-q",
+      "long": "--quiet",
+      "description": "Quiet mode: suppress console output"
+    },
+    {
+      "long": "--daemon",
+      "description": "Run as a daemon"
+    },
+    {
+      "long": "--enable-rpc",
+      "description": "Enable RPC interface"
+    },
+    {
+      "long": "--rpc-listen-port",
+      "description": "RPC listen port",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--check-certificate",
+      "description": "Check the server certificate"
+    },
+    {
+      "long": "--no-check-certificate",
+      "description": "Do not check the server certificate"
+    },
+    {
+      "long": "--file-allocation",
+      "description": "File allocation mode",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "none",
+          "prealloc",
+          "falloc",
+          "trunc"
+        ]
+      }
+    },
+    {
+      "long": "--allow-overwrite",
+      "description": "Overwrite the previous output file if it exists"
+    },
+    {
+      "long": "--auto-file-renaming",
+      "description": "Rename the input file to avoid overwriting (default)"
+    },
+    {
+      "long": "--no-auto-file-renaming",
+      "description": "Do not rename the input file"
+    },
+    {
+      "long": "--retry-wait",
+      "description": "Seconds to wait before retrying",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--max-tries",
+      "description": "Max number of tries",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--timeout",
+      "description": "Timeout for the connection and download",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--connect-timeout",
+      "description": "Timeout for the connection establishment",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--lowest-speed-limit",
+      "description": "Lowest speed limit; abort if slower (e.g. 10K)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--http-proxy",
+      "description": "Use the specified proxy",
+      "takes_value": true,
+      "value_type": {
+        "type": "Url"
+      }
+    },
+    {
+      "long": "--no-proxy",
+      "description": "Do not use the proxy for matching hosts",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--conf-path",
+      "description": "Configuration file to read options from",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "long": "--version",
+      "description": "Print version and exit"
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show the help message"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "url",
+      "description": "URI(s) to download",
+      "required": false,
+      "multiple": true,
+      "type": {
+        "type": "Url"
+      }
+    }
+  ]
+}

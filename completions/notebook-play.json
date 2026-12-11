@@ -1,0 +1,26 @@
+{
+  "command": "notebook-play",
+  "description": "Play a Jupyter notebook (markdown) with variable substitution",
+  "global_options": [
+    {
+      "long": "--var",
+      "description": "Set variable NAME=value before execution",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    }
+  ],
+  "arguments": [
+    {
+      "name": "file",
+      "description": "Notebook/markdown file to play",
+      "required": true,
+      "type": {
+        "type": "File",
+        "data": {}
+      }
+    }
+  ]
+}

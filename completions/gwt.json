@@ -1,0 +1,54 @@
+{
+  "command": "gwt",
+  "description": "Manage git worktrees (add, list, remove)",
+  "global_options": [
+    {
+      "short": "-r",
+      "description": "Remove worktree interactively"
+    },
+    {
+      "short": "-P",
+      "long": "--pr",
+      "description": "Create worktree for a pull request"
+    },
+    {
+      "short": "-p",
+      "description": "Prune stale worktree registrations"
+    },
+    {
+      "short": "-f",
+      "long": "--force",
+      "description": "Force removal"
+    },
+    {
+      "short": "-n",
+      "description": "Do not change directory after creation"
+    },
+    {
+      "short": "-b",
+      "description": "Create a new branch with the worktree"
+    },
+    {
+      "short": "-e",
+      "description": "Open editor after creation"
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "branch",
+      "description": "Existing branch to create a worktree for",
+      "required": false,
+      "type": {
+        "type": "Dynamic",
+        "data": {
+          "provider": "git.branch"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,779 @@
+{
+  "command": "yt-dlp",
+  "description": "Download videos from YouTube and other sites",
+  "global_options": [
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Print this help text and exit"
+    },
+    {
+      "long": "--version",
+      "description": "Print program version and exit"
+    },
+    {
+      "short": "-U",
+      "long": "--update",
+      "description": "Update this program to the latest stable version"
+    },
+    {
+      "long": "--no-update",
+      "description": "Do not check for updates (default)"
+    },
+    {
+      "short": "-i",
+      "long": "--ignore-errors",
+      "description": "Ignore download and postprocessing errors"
+    },
+    {
+      "long": "--no-abort-on-error",
+      "description": "Continue with next video on download errors"
+    },
+    {
+      "long": "--abort-on-error",
+      "description": "Abort downloading of further videos if an error occurs"
+    },
+    {
+      "long": "--list-extractors",
+      "description": "List all supported extractors and exit"
+    },
+    {
+      "long": "--use-extractors",
+      "description": "Extractor names to use, comma-separated",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--default-search",
+      "description": "Prefix for unqualified URLs (e.g. gvsearch2:)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--ignore-config",
+      "description": "Don't load any configuration files"
+    },
+    {
+      "long": "--config-locations",
+      "description": "Location of the main configuration file",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      },
+      "multiple": true
+    },
+    {
+      "long": "--plugin-dirs",
+      "description": "Additional directory to search for plugins",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--js-runtimes",
+      "description": "JavaScript runtime to enable (deno, node, quickjs, bun)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--flat-playlist",
+      "description": "Do not extract playlist result entries"
+    },
+    {
+      "long": "--live-from-start",
+      "description": "Download livestreams from the start"
+    },
+    {
+      "long": "--color",
+      "description": "Whether to emit color codes (always, auto, never, no_color)",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "always",
+          "auto",
+          "never",
+          "no_color"
+        ]
+      },
+      "multiple": true
+    },
+    {
+      "long": "--compat-options",
+      "description": "Options to revert changes made for youtube-dl compatibility",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-t",
+      "long": "--preset-alias",
+      "description": "Predefined preset alias (mp3, aac, mp4, mkv, sleep)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--proxy",
+      "description": "Use the specified HTTP/HTTPS/SOCKS proxy",
+      "takes_value": true,
+      "value_type": {
+        "type": "Url"
+      }
+    },
+    {
+      "long": "--socket-timeout",
+      "description": "Time to wait for a connection, in seconds",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--source-address",
+      "description": "Client-side IP address to bind to",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--impersonate",
+      "description": "Client to impersonate for requests (e.g. chrome)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--no-check-certificates",
+      "description": "Suppress HTTPS certificate validation"
+    },
+    {
+      "short": "-I",
+      "long": "--playlist-items",
+      "description": "Comma-separated playlist items to download (e.g. 1:3,7)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--min-filesize",
+      "description": "Abort download if filesize is smaller than SIZE",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--max-filesize",
+      "description": "Abort download if filesize is larger than SIZE",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--date",
+      "description": "Download only videos uploaded on this date",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--datebefore",
+      "description": "Download only videos uploaded on or before DATE",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--dateafter",
+      "description": "Download only videos uploaded on or after DATE",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--match-filters",
+      "description": "Generic video filter expression",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--no-playlist",
+      "description": "Download only the video, not the playlist"
+    },
+    {
+      "long": "--yes-playlist",
+      "description": "Download the playlist instead of only the video"
+    },
+    {
+      "long": "--age-limit",
+      "description": "Download only videos suitable for the given age",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--download-archive",
+      "description": "File recording downloaded video IDs in the archive",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "long": "--max-downloads",
+      "description": "Abort after downloading NUMBER files",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "short": "-N",
+      "long": "--concurrent-fragments",
+      "description": "Number of fragments to download concurrently",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "short": "-r",
+      "long": "--limit-rate",
+      "description": "Maximum download rate (e.g. 50K or 4.2M)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-R",
+      "long": "--retries",
+      "description": "Number of retries (default 10, or infinite)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--fragment-retries",
+      "description": "Number of fragment retries",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--keep-fragments",
+      "description": "Keep downloaded fragments on disk after downloading"
+    },
+    {
+      "long": "--buffer-size",
+      "description": "Size of download buffer (e.g. 1024 or 16K)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--playlist-random",
+      "description": "Download playlist videos in random order"
+    },
+    {
+      "short": "-a",
+      "long": "--batch-file",
+      "description": "File containing URLs to download",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "short": "-P",
+      "long": "--paths",
+      "description": "The paths where the files should be downloaded",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-o",
+      "long": "--output",
+      "description": "Output filename template; see OUTPUT TEMPLATE",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--restrict-filenames",
+      "description": "Restrict filenames to only ASCII characters"
+    },
+    {
+      "long": "--windows-filenames",
+      "description": "Force filenames to be Windows-compatible"
+    },
+    {
+      "long": "--trim-filenames",
+      "description": "Limit the filename length",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "short": "-w",
+      "long": "--no-overwrites",
+      "description": "Do not overwrite any files"
+    },
+    {
+      "long": "--force-overwrites",
+      "description": "Overwrite all files"
+    },
+    {
+      "short": "-c",
+      "long": "--continue",
+      "description": "Resume partially downloaded files/fragments"
+    },
+    {
+      "long": "--part",
+      "description": "Use .part files instead of writing directly"
+    },
+    {
+      "long": "--mtime",
+      "description": "Use the Last-modified header to set the file time"
+    },
+    {
+      "long": "--write-description",
+      "description": "Write video description to a .description file"
+    },
+    {
+      "long": "--write-info-json",
+      "description": "Write video metadata to a .info.json file"
+    },
+    {
+      "long": "--write-thumbnail",
+      "description": "Write thumbnail image to disk"
+    },
+    {
+      "long": "--write-all-thumbnails",
+      "description": "Write all thumbnail formats to disk"
+    },
+    {
+      "long": "--list-thumbnails",
+      "description": "List available thumbnails of each video"
+    },
+    {
+      "long": "--load-info-json",
+      "description": "JSON file containing the video information to download",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "long": "--cookies",
+      "description": "File to read cookies from",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "long": "--cookies-from-browser",
+      "description": "Cookies from browser (BROWSER[+KEYRING][:PROFILE])",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--cache-dir",
+      "description": "Location in the filesystem where yt-dlp can store cache",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      }
+    },
+    {
+      "short": "-q",
+      "long": "--quiet",
+      "description": "Activate quiet mode"
+    },
+    {
+      "long": "--no-warnings",
+      "description": "Ignore warnings"
+    },
+    {
+      "short": "-s",
+      "long": "--simulate",
+      "description": "Do not download the video and do not write anything"
+    },
+    {
+      "long": "--skip-download",
+      "description": "Do not download, but write metadata files"
+    },
+    {
+      "short": "-O",
+      "long": "--print",
+      "description": "Field name or template to print",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-j",
+      "long": "--dump-json",
+      "description": "Quiet, but print JSON information for each video"
+    },
+    {
+      "short": "-J",
+      "long": "--dump-single-json",
+      "description": "Quiet, but print JSON for each video or playlist"
+    },
+    {
+      "long": "--newline",
+      "description": "Output progress bar as new lines"
+    },
+    {
+      "long": "--no-progress",
+      "description": "Do not print progress bar"
+    },
+    {
+      "long": "--progress",
+      "description": "Show progress bar, even in quiet mode"
+    },
+    {
+      "short": "-v",
+      "long": "--verbose",
+      "description": "Print various debugging information"
+    },
+    {
+      "long": "--encoding",
+      "description": "Force the specified encoding (experimental)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-f",
+      "long": "--format",
+      "description": "Video format code to download",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-S",
+      "long": "--format-sort",
+      "description": "Sort the formats by the given fields",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-F",
+      "long": "--list-formats",
+      "description": "List available formats of each video"
+    },
+    {
+      "long": "--merge-output-format",
+      "description": "Container to use when merging formats",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--write-subs",
+      "description": "Write subtitle file"
+    },
+    {
+      "long": "--write-auto-subs",
+      "description": "Write automatically generated subtitles"
+    },
+    {
+      "long": "--list-subs",
+      "description": "List available subtitles of each video"
+    },
+    {
+      "long": "--sub-format",
+      "description": "Subtitle format preference list",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--sub-langs",
+      "description": "Languages of the subtitles to download (e.g. en.*,ja)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-x",
+      "long": "--extract-audio",
+      "description": "Convert video files to audio-only files"
+    },
+    {
+      "long": "--audio-format",
+      "description": "Format to convert the audio to when -x is used",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "best",
+          "aac",
+          "vorbis",
+          "mp3",
+          "m4a",
+          "opus",
+          "flac",
+          "wav"
+        ]
+      }
+    },
+    {
+      "long": "--audio-quality",
+      "description": "Specify ffmpeg audio quality when extracting audio",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--remux-video",
+      "description": "Remux the video into another container",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--recode-video",
+      "description": "Re-encode the video into another format",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--postprocessor-args",
+      "description": "Give arguments to the postprocessors",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-k",
+      "long": "--keep-video",
+      "description": "Keep the intermediate video file on disk"
+    },
+    {
+      "long": "--embed-subs",
+      "description": "Embed subtitles in the video (mp4, mkv, webm)"
+    },
+    {
+      "long": "--embed-thumbnail",
+      "description": "Embed thumbnail in the video as cover art"
+    },
+    {
+      "long": "--embed-metadata",
+      "description": "Embed metadata to the video file"
+    },
+    {
+      "long": "--embed-chapters",
+      "description": "Add chapter markers to the video file"
+    },
+    {
+      "long": "--parse-metadata",
+      "description": "Parse metadata from/to fields",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--ffmpeg-location",
+      "description": "Location of the ffmpeg binary or its directory",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      }
+    },
+    {
+      "long": "--exec",
+      "description": "Execute a command after each download/postprocessing",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--convert-subs",
+      "description": "Convert the subtitles to another format",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--convert-thumbnails",
+      "description": "Convert the thumbnails to another format",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--split-chapters",
+      "description": "Split video into multiple files based on chapters"
+    },
+    {
+      "long": "--concat-playlist",
+      "description": "Concatenate videos in a playlist (policy)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--fixup",
+      "description": "Automatically correct known faults of the downloaded video",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--downloader",
+      "description": "Name or path of the external downloader to use",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--sleep-requests",
+      "description": "Sleep between requests, in seconds",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--sleep-interval",
+      "description": "Sleep between video downloads, in seconds",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--max-sleep-interval",
+      "description": "Maximum sleep interval for --sleep-interval",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--playlist-start",
+      "description": "Number of videos to download from a playlist (start)",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--playlist-end",
+      "description": "Number of videos to download from a playlist (end)",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--playlist-reverse",
+      "description": "Download playlist videos in reverse order"
+    },
+    {
+      "short": "-u",
+      "long": "--username",
+      "description": "Login with this account ID",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-p",
+      "long": "--password",
+      "description": "Account password",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-n",
+      "long": "--netrc",
+      "description": "Use .netrc authentication data"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "url",
+      "description": "URL (or search terms) to download",
+      "required": true,
+      "multiple": true,
+      "type": {
+        "type": "Url"
+      }
+    }
+  ]
+}

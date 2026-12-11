@@ -1,0 +1,5 @@
+{
+  "command": "uuid",
+  "description": "Generate a random UUID",
+  "global_options": []
+}

@@ -1,0 +1,182 @@
+{
+  "command": "perl",
+  "description": "Practical Extraction and Report Language interpreter",
+  "global_options": [
+    {
+      "short": "-0",
+      "description": "Specify record separator (attached argument)"
+    },
+    {
+      "short": "-a",
+      "description": "Autosplit mode with -n/-p (splits $_ into @F)"
+    },
+    {
+      "short": "-C",
+      "description": "Enable Unicode features (attached argument)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-c",
+      "description": "Check syntax only"
+    },
+    {
+      "short": "-d",
+      "description": "Run program under debugger (optional :MOD module)"
+    },
+    {
+      "short": "-D",
+      "description": "Set debugging flags",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-e",
+      "description": "Program specified on the command line (multiple allowed)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-E",
+      "description": "Like -e, but enables all optional features",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-f",
+      "description": "Don't do $sitelib/sitecustomize.pl at startup"
+    },
+    {
+      "short": "-F",
+      "description": "Split pattern for the -a switch",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-g",
+      "description": "Read all input in one go (slurp), alias for -0777"
+    },
+    {
+      "short": "-i",
+      "description": "Edit <> files in place (attached backup extension)"
+    },
+    {
+      "short": "-I",
+      "description": "Specify @INC directory (multiple allowed)",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-l",
+      "description": "Enable line ending processing (attached argument)"
+    },
+    {
+      "short": "-M",
+      "description": "Execute use MODULE before running the program",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-m",
+      "description": "Execute no MODULE before running the program",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-n",
+      "description": "Assume \"while (<>) { ... }\" loop around the program"
+    },
+    {
+      "short": "-p",
+      "description": "Assume \"while (<>) { ... }\" loop and print each line"
+    },
+    {
+      "short": "-s",
+      "description": "Enable rudimentary parsing for switches after programfile"
+    },
+    {
+      "short": "-S",
+      "description": "Look for programfile using PATH"
+    },
+    {
+      "short": "-t",
+      "description": "Enable tainting warnings"
+    },
+    {
+      "short": "-T",
+      "description": "Enable tainting checks"
+    },
+    {
+      "short": "-u",
+      "description": "Dump core after parsing the program"
+    },
+    {
+      "short": "-U",
+      "description": "Allow unsafe operations"
+    },
+    {
+      "short": "-v",
+      "description": "Print version, patchlevel and license"
+    },
+    {
+      "short": "-V",
+      "description": "Print configuration summary (optional :configvar)"
+    },
+    {
+      "short": "-w",
+      "description": "Enable many useful warnings"
+    },
+    {
+      "short": "-W",
+      "description": "Enable all warnings"
+    },
+    {
+      "short": "-x",
+      "description": "Ignore text before #!perl line (attached directory)"
+    },
+    {
+      "short": "-X",
+      "description": "Disable all warnings"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "programfile",
+      "description": "Program file to run",
+      "required": false,
+      "type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "name": "arguments",
+      "description": "Arguments to the program",
+      "multiple": true,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

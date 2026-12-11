@@ -42,7 +42,22 @@
         "dsh/src/shell/job_selection.rs",
         "dsh/src/process/async_list.rs",
         "dsh/src/process/job_process.rs",
-        "dsh/src/process/job_process_launch.rs"
+        "dsh/src/process/job_process_launch.rs",
+        "dsh-builtin/src/bg.rs",
+        "dsh-builtin/src/fg.rs",
+        "dsh-builtin/src/jobs.rs",
+        "dsh-builtin/src/wait.rs",
+        "dsh/src/proxy/builtin/jobs.rs",
+        "dsh/src/process/builtin.rs",
+        "dsh/src/process/foreground_gate.rs",
+        "dsh/src/process/launch_admission.rs",
+        "dsh/src/process/no_command_process.rs",
+        "dsh/src/process/pipeline_source.rs",
+        "dsh/src/process/process.rs",
+        "dsh/src/process/stage_environment.rs",
+        "dsh/src/process/state.rs",
+        "dsh/src/shell/no_command.rs",
+        "dsh/src/shell/pipeline_isolation.rs"
       ],
       "path_prefixes": [
         "dsh/src/proxy/builtin/jobs/",
@@ -82,12 +97,14 @@
         "dsh/src/process/redirect.rs",
         "dsh/src/process/child_exec.rs",
         "dsh/src/process/fork.rs",
-        "dsh/src/process/signal.rs"
+        "dsh/src/process/signal.rs",
+        "dsh/src/process/async_io.rs"
       ],
       "path_prefixes": [
         "dsh/src/terminal/",
         "dsh/src/process/io/",
-        "dsh/src/process/job_pty/"
+        "dsh/src/process/job_pty/",
+        "dsh/src/process/fork/"
       ],
       "skills": [
         "doge-shell-process-pty"
@@ -112,7 +129,11 @@
       "exact_paths": [
         "command-completion-schema.json",
         "dsh/src/completion/json_loader.rs",
-        "dsh/src/completion/dynamic.rs"
+        "dsh/src/completion/dynamic.rs",
+        "dsh-builtin/src/comp_gen.rs",
+        "dsh-builtin/src/completion_generation.rs",
+        "dsh-types/src/completion.rs",
+        "dsh/src/completion/command.rs"
       ],
       "path_prefixes": [
         "completions/",
@@ -123,7 +144,7 @@
         "doge-shell-completion-spec"
       ],
       "references": [
-        "docs/ai/skills/doge-shell-repo/references/invariants/completion.md"
+        "docs/ai/skills/doge-shell-completion-spec/references/schema.md"
       ]
     },
     {
@@ -154,7 +175,31 @@
         "dsh/src/completion/skim_adapter.rs",
         "dsh/src/repl/input_analysis.rs",
         "dsh/src/repl/last_arg.rs",
-        "dsh/src/repl/suggestion_manager.rs"
+        "dsh/src/repl/suggestion_manager.rs",
+        "dsh/src/completion.rs",
+        "dsh/src/completion/cache.rs",
+        "dsh/src/completion/command_segment.rs",
+        "dsh/src/completion/commands.rs",
+        "dsh/src/completion/context.rs",
+        "dsh/src/completion/display.rs",
+        "dsh/src/completion/errors.rs",
+        "dsh/src/completion/framework.rs",
+        "dsh/src/completion/generator.rs",
+        "dsh/src/completion/parser.rs",
+        "dsh/src/completion/path.rs",
+        "dsh/src/completion/scoped_path.rs",
+        "dsh/src/completion/selection.rs",
+        "dsh/src/completion/session_commands.rs",
+        "dsh/src/completion/shell_path.rs",
+        "dsh/src/completion/shell_token.rs",
+        "dsh/src/completion/subprocess.rs",
+        "dsh/src/completion/ui.rs",
+        "dsh/src/repl/completion.rs",
+        "dsh/src/repl/key_action.rs",
+        "dsh/src/repl/handler.rs",
+        "dsh/src/repl/placeholder.rs",
+        "dsh/src/suggestion.rs",
+        "dsh/src/command_suggestion.rs"
       ],
       "path_prefixes": [
         "dsh/src/repl/completion/",
@@ -165,7 +210,12 @@
         "dsh/src/completion/parser/",
         "dsh/src/repl/keybind/",
         "dsh/src/repl/key_handlers/",
-        "dsh/src/repl/key_action/"
+        "dsh/src/repl/key_action/",
+        "dsh/src/completion/generators/",
+        "dsh/src/completion/selection/",
+        "dsh/src/completion/cache/",
+        "dsh/src/completion/path/",
+        "dsh/src/completion/command_segment/"
       ],
       "skills": [
         "doge-shell-repl-completion"
@@ -205,12 +255,21 @@
         "dsh/src/shell/word_expand.rs",
         "dsh/src/shell/materialize.rs",
         "dsh/src/shell/dry_materialize.rs",
-        "dsh/src/shell/substitution.rs"
+        "dsh/src/shell/substitution.rs",
+        "dsh/src/shell/expansion_host.rs",
+        "dsh/src/shell/field_split.rs",
+        "dsh/src/shell/parameter_expand.rs",
+        "dsh/src/shell/word_expand_arithmetic.rs",
+        "dsh/src/shell/word_expand_invocation.rs",
+        "dsh/src/shell/word_expand_param.rs",
+        "dsh/src/shell/struct_pipe.rs"
       ],
       "path_prefixes": [
         "dsh/src/parser/",
         "dsh/src/shell/parse/",
-        "dsh/tests/spec/"
+        "dsh/tests/spec/",
+        "dsh/src/shell/arithmetic/",
+        "dsh/src/shell/word_expand/"
       ],
       "skills": [
         "doge-shell-parser-shell"
@@ -280,7 +339,13 @@
         "Lisp",
         "設定読み込み"
       ],
-      "exact_paths": [],
+      "exact_paths": [
+        "dsh-builtin/src/include.rs",
+        "dsh-builtin/src/reload.rs",
+        "dsh-builtin/src/lisp.rs",
+        "dsh/src/proxy/builtin/lisp.rs",
+        "dsh/src/proxy/builtin/reload.rs"
+      ],
       "path_prefixes": [
         "dsh/src/lisp/"
       ],
@@ -302,7 +367,14 @@
       "exact_paths": [
         "dsh-builtin/src/history.rs",
         "dsh-builtin/src/command_timing.rs",
-        "dsh/src/repl/history_nav.rs"
+        "dsh/src/repl/history_nav.rs",
+        "dsh-builtin/src/z.rs",
+        "dsh-builtin/src/blocks.rs",
+        "dsh/src/proxy/builtin/z.rs",
+        "dsh/src/proxy/builtin/history.rs",
+        "dsh/src/db.rs",
+        "dsh/src/command_timing.rs",
+        "dsh/src/history_import.rs"
       ],
       "path_prefixes": [
         "dsh/src/history/",
@@ -341,13 +413,52 @@
         "dsh-builtin/src/task.rs",
         "dsh-builtin/src/dirstack.rs",
         "dsh-builtin/src/help.rs",
-        "dsh-builtin/src/snippet.rs"
+        "dsh-builtin/src/snippet.rs",
+        "dsh-builtin/src/abbr.rs",
+        "dsh-builtin/src/add_path.rs",
+        "dsh-builtin/src/alias.rs",
+        "dsh-builtin/src/bookmark.rs",
+        "dsh-builtin/src/capability.rs",
+        "dsh-builtin/src/cd.rs",
+        "dsh-builtin/src/dashboard.rs",
+        "dsh-builtin/src/diff.rs",
+        "dsh-builtin/src/dmv.rs",
+        "dsh-builtin/src/doctor.rs",
+        "dsh-builtin/src/effective_config.rs",
+        "dsh-builtin/src/eproject.rs",
+        "dsh-builtin/src/eview.rs",
+        "dsh-builtin/src/exit.rs",
+        "dsh-builtin/src/export.rs",
+        "dsh-builtin/src/ga.rs",
+        "dsh-builtin/src/gco.rs",
+        "dsh-builtin/src/gh_notify.rs",
+        "dsh-builtin/src/github_client.rs",
+        "dsh-builtin/src/glog.rs",
+        "dsh-builtin/src/gpr.rs",
+        "dsh-builtin/src/gwt.rs",
+        "dsh-builtin/src/interactive_input.rs",
+        "dsh-builtin/src/magit.rs",
+        "dsh-builtin/src/procs.rs",
+        "dsh-builtin/src/read.rs",
+        "dsh-builtin/src/runtime_spawn.rs",
+        "dsh-builtin/src/set.rs",
+        "dsh-builtin/src/skim_runner.rs",
+        "dsh-builtin/src/text.rs",
+        "dsh-builtin/src/trigger.rs",
+        "dsh-builtin/src/uuid.rs",
+        "dsh-builtin/src/var.rs",
+        "dsh/src/proxy/builtin/abbr.rs",
+        "dsh/src/proxy/builtin/exit.rs",
+        "dsh/src/proxy/builtin/var.rs",
+        "dsh/src/proxy/shell_proxy.rs"
       ],
       "path_prefixes": [
         "dsh-builtin/src/doctor/",
         "dsh-builtin/src/project/",
         "dsh-builtin/src/project_context/",
-        "dsh-builtin/src/task/"
+        "dsh-builtin/src/task/",
+        "dsh-builtin/src/ga/",
+        "dsh-builtin/src/gwt/"
       ],
       "skills": [
         "doge-shell-builtin-commands"
@@ -403,7 +514,11 @@
         "dsh-builtin/src/chatgpt.rs",
         "dsh-builtin/src/mcp.rs",
         "dsh-builtin/src/skill.rs",
-        "dsh-types/src/mcp.rs"
+        "dsh-types/src/mcp.rs",
+        "dsh-builtin/src/chat_auth.rs",
+        "dsh-builtin/src/chat_task.rs",
+        "dsh-builtin/src/config_paths.rs",
+        "dsh/src/proxy/builtin/chat_status.rs"
       ],
       "path_prefixes": [
         "dsh-builtin/src/chatgpt/",
@@ -437,7 +552,9 @@
         "dsh/src/shell/authorize.rs",
         "dsh/src/proxy/agent_policy.rs",
         "dsh-types/src/safety_policy.rs",
-        "dsh-builtin/src/safety_policy.rs"
+        "dsh-builtin/src/safety_policy.rs",
+        "dsh-builtin/src/ai_watch.rs",
+        "dsh/src/process/isolated_shell.rs"
       ],
       "path_prefixes": [
         "dsh/src/safety/",
@@ -512,7 +629,10 @@
       "exact_paths": [
         "dsh-builtin/src/notebook_play.rs",
         "dsh-builtin/src/runbook.rs",
-        "dsh-types/src/notebook.rs"
+        "dsh-types/src/notebook.rs",
+        "dsh-builtin/src/out.rs",
+        "dsh-builtin/src/tm.rs",
+        "dsh-types/src/output_history.rs"
       ],
       "path_prefixes": [
         "dsh-builtin/src/markdown/"

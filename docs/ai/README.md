@@ -45,7 +45,7 @@ doctor skills
 - `SKILL.md` 本文には長い「when to use」を書かない。
 - バリエーションごとの詳細は `references/` に逃がす。
 - shell / Rust / reference で済むなら、新しい長文ドキュメントを増やさない。
-- 失敗しやすい実装パターンを見つけたら、`task-map.md` か該当 Skill の `references/` へ短く戻す。
+- 失敗しやすい実装パターンを見つけたら、router が返す Skill か該当 invariant へ短く戻す。`task-map.md` は router fallback の索引で、回帰メモは置かない。
 - `description` は dogesh のプロンプトでは 240 字で切られる（`skill_manage` が書き込める上限は 300 字）。trigger を先頭に置く。
 - `allowed-tools` などの他ツール向け frontmatter キーは dogesh では無視される（強制しない）。
 - `skill_manage` が書く内容の lint（拒否条件の一覧）は `docs/design/ai/skill.md` が正典。既存の canonical skill はこの検査の corpus テストを兼ねる（`cargo test -p dsh-builtin the_repositorys_own_skills_pass_the_lint`）。
@@ -60,7 +60,7 @@ doctor skills
 - Skill 自体を書き足すとき (製品利用者向けにも公開): `dsh-skill-authoring`
 - 製品利用者向け: `--profile dogesh-user` (`dsh-cron`, `dsh-skill-authoring`, `dsh-chat`)
 
-編集前の案内は `python3 scripts/agent-context.py --topic "<task>"`。構造化出力を使うツールは `--json` を指定する。`--path` は複数指定でき、`--changed` は作業ツリーの変更pathを使う。routing metadataは `agent-routing.json`、回帰ケースは `evals/routing-cases.json`。編集後の検証コマンドは `docs/ai/skills/doge-shell-repo/references/test-scope.md` で選ぶ（release バイナリが新しければ `doctor validate` の提案も使える）。Claude Codeでrust-analyzer Code Intelligenceが利用可能ならsymbol navigationを優先し、利用できなければ `rg` を使う。LSPはbuild/testの必須条件ではない。
+編集前の案内は `python3 scripts/agent-context.py --topic "<task>"`。テストの実行は `python3 scripts/cargo-test-summary.py <cargo test の引数>`（全文ログは `target/agent-logs/`、0 件実行は exit 3）。構造化出力を使うツールは `--json` を指定する。`--path` は複数指定でき、`--changed` は作業ツリーの変更pathを使う。routing metadataは `agent-routing.json`、回帰ケースは `evals/routing-cases.json`。編集後の検証コマンドは `docs/ai/skills/doge-shell-repo/references/test-scope.md` で選ぶ（release バイナリが新しければ `doctor validate` の提案も使える）。Claude Codeでrust-analyzer Code Intelligenceが利用可能ならsymbol navigationを優先し、利用できなければ `rg` を使う。LSPはbuild/testの必須条件ではない。
 
 ## 製品利用者向け Skill
 

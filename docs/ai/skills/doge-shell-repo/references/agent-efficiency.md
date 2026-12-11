@@ -20,13 +20,16 @@
 
 - routerが選んだSkillから始める。`repo-general` なら [task-map.md](task-map.md) をキーワード検索し、該当節だけ読む。パス判明後は `--path` を追加できる。
 - `rg -l` で候補ファイル、`rg -n` でシンボルと呼び出し元を特定し、必要な範囲だけ読む。全文検索は狭い検索で見つからないときに広げる。
-- 大きなテストログは一時ファイルに保存し、終了コードと失敗部分を読む。`head` や `tee` の成功をテスト成功と取り違えない。
+- テストは `scripts/cargo-test-summary.py` で実行し、全文ログを読まない。結果の読み方と環境起因の失敗の扱いは [test-scope.md](test-scope.md) に従う。
 - 同じファイルや成功済みログを再取得する代わりに、パス・シンボル・結論を保持する。変更やコンテキスト喪失後は必要な箇所を読み直す。
-- 権限、依存取得、端末制約による失敗は実装不具合と区別する。テストを弱めて環境エラーを隠さない。
 
-## Skillを追加する条件
+## Skill・routingの保守
 
 既存Skillに収まる修正は、そのSkillかreferenceへ戻す。独立したトリガー、固有の判断、繰り返し使う手順が揃う領域だけ新しいdomain Skillにする。routerに入口と実際の依頼文の回帰ケースを追加し、coreの常設公開数は増やさない。1回限りの作業記録や長いログはSkillへ入れない。
+
+- domain Skillには既定の読み先・固有の不変条件・検証候補を直接書く。task-map（routerのfallback索引）やpackage-mapを毎回読ませるポインタは置かない。回帰メモはtask-mapではなく、routerが返すSkillかinvariantに置く。
+- routeの `references` は、そのrouteの典型作業で毎回必要なものだけにする（例: 補完JSON追加にエンジンの不変条件を渡さない）。条件付きのreferenceはSkill本文に条件と一緒に書く。
+- routerはtopicだけでなく `--path` / `--changed`（再開・review packet）でも使われる。モジュールを追加・移動したら所有routeの `exact_paths` / `path_prefixes` を更新し、path caseを `routing-cases.json` に足す。prefixの重複は同点で両routeを返すので、既存prefixの内側にはexact pathを使う。
 
 ## 改善効果を測る
 

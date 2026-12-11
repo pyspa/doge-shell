@@ -6,8 +6,6 @@ description: Use for doge-shell safety, guard, safe_run, command policy, approva
 # Doge Shell Safety Policy
 
 - Start with `rg -n "safe|safety|guard|policy|approval|confirm|danger|execute" dsh/src/safety dsh/src/shell/authorize.rs dsh/src/proxy/agent_policy.rs dsh-builtin/src/safe_run.rs dsh-builtin/src/chatgpt/tool/execute.rs`.
-- Read [../doge-shell-repo/references/task-map.md](../doge-shell-repo/references/task-map.md) for safety / guard / command policy entries.
-- Read [../doge-shell-repo/references/package-map.md](../doge-shell-repo/references/package-map.md) before choosing cargo package names.
 - Read [../doge-shell-repo/references/ai-architecture.md](../doge-shell-repo/references/ai-architecture.md) for where the safety gate applies to the AI features and how the three allowlists differ; implementation invariants are in [../doge-shell-repo/references/invariants/safety.md](../doge-shell-repo/references/invariants/safety.md).
 - Default read targets are `dsh/src/safety/`, `dsh-types/src/safety_policy.rs`, `dsh-builtin/src/safe_run.rs`, `dsh-builtin/src/chatgpt/tool/execute.rs`, and `AgentCommandPolicy` (trait in `dsh-builtin/src/shell_capabilities.rs`, `Shell` impl in `dsh/src/proxy/agent_policy.rs`).
 - `SafetyLevel` and the shared command classifiers live in `dsh-types/src/safety_policy.rs`; the single source for the current level is `policy_state.safety_level`, not the `SAFETY_LEVEL` variable.

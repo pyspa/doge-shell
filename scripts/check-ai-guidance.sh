@@ -324,6 +324,9 @@ fi
 if ! sh "$repo_root/scripts/test-agent-publish.sh"; then
     fail "agent commit and PR identity checks failed"
 fi
+if ! python3 "$repo_root/scripts/test-cargo-test-summary.py" >/dev/null; then
+    fail "cargo test summary fixtures failed (scripts/test-cargo-test-summary.py)"
+fi
 if ! python3 "$repo_root/scripts/eval-agent-routing.py"; then
     fail "agent routing evaluation failed"
 fi

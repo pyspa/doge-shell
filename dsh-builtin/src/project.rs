@@ -128,7 +128,7 @@ fn help_text() -> &'static str {
         "  list | ls            List registered projects\n",
         "  remove | rm <name>   Remove a project\n",
         "  work <name>          Switch to a project\n",
-        "  jump                 Select and switch to a project interactively\n",
+        "  jump [name]          Select a project or switch by name\n",
         "  activate [--provider auto|native|mise] [--dry-run]\n",
         "\n",
         "Aliases:\n",
@@ -255,6 +255,9 @@ fn same_path(left: &Path, right: &Path) -> bool {
 }
 
 fn add(ctx: &Context, args: &[String]) -> Result<()> {
+    if args.len() > 2 {
+        return Err(anyhow::anyhow!("Usage: pm add [path] [name]"));
+    }
     let path = if args.is_empty() {
         std::env::current_dir()?
     } else {
@@ -316,7 +319,7 @@ fn list(ctx: &Context, _proxy: &mut dyn ShellProxy) -> Result<()> {
 }
 
 fn remove(ctx: &Context, args: &[String]) -> Result<()> {
-    if args.is_empty() {
+    if args.len() != 1 {
         return Err(anyhow::anyhow!("Usage: pm remove <name>"));
     }
     let name = &args[0];
@@ -335,7 +338,7 @@ fn remove(ctx: &Context, args: &[String]) -> Result<()> {
 }
 
 fn work(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()> {
-    if args.is_empty() {
+    if args.len() != 1 {
         return Err(anyhow::anyhow!("Usage: pm work <name>"));
     }
     let name = &args[0];
@@ -363,6 +366,9 @@ fn work(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()
 }
 
 fn jump(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()> {
+    if args.len() > 1 {
+        return Err(anyhow::anyhow!("Usage: pm jump [name] or pj [name]"));
+    }
     // If exact name provided, delegate to work
     if !args.is_empty() {
         return work(ctx, args, proxy);

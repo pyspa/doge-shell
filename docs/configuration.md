@@ -263,3 +263,94 @@ load a hidden group on demand when the task needs it.
 Hiding idle groups keeps every AI request small: `doctor mcp` reports active
 versus registered tool counts and warns while the active footprint is high.
 
+### Command confirmation
+
+Set the Safety Guard level at startup with `SAFETY_LEVEL=strict dogesh`.
+After startup, `SAFETY_LEVEL` reflects the current value. Change it with Lisp.
+
+```lisp
+(safety-level 'strict)
+(safety-level 'normal)
+(safety-level 'loose)
+(safety-level)
+```
+
+- **Normal** is the default. It asks about recognized destructive commands
+  such as recursive forced removal, `dd`, `mkfs`, `format`, disk and power
+  commands, recursive `chmod` or `chown`, and `cp -rf`. It also checks sensitive
+  reads, data uploads with `curl` or `wget`, and remote scripts such as
+  `curl | sh`. Ordinary `mv` and package installs can still run without asking.
+- **Strict** asks before every command.
+- **Loose** allows commands, MCP tool calls and sensitive reads without prompting.
+
+#### Foreground chat and background tasks
+
+Foreground `!` chat asks before `edit`, `str_replace` and skill scripts at
+every level, including loose. Choosing “always” remembers a file for the
+session. The `execute` tool runs a real shell command under the same guard as
+typed commands, including pipeline checks and wrappers such as `sudo`.
+It can access paths outside the chat file tools' scope.
+
+Even in loose mode, `read_file`, `ls`, `search`, `edit` and `str_replace` stay
+within the project root and runtime skills directory. The first four honor
+nested Git ignore files, repository exclusions and global excludes. They
+stop if the ignore policy cannot be evaluated and hide common secret paths.
+Chat search masks tokens, passwords, authorization headers, query tokens
+and private key markers.
+
+Background `chat_task` runs under a separate profile. A `workspace-edit` task
+can apply native writes automatically. A `read-only` task cannot. See
+[task profiles and approvals](ai-tasks.md#profiles-and-command-execution).
+
+#### Previewing a write
+
+Before you approve a change, the prompt shows the filename, line counts and
+a diff with unchanged runs collapsed.
+
+```text
+🛡️  SAFETY GUARD: AI wants to write to file: `src/main.rs` (+2 -1).
+  ⋮ 27 unchanged line(s)
+  line 28
+  line 29
+- let x = compute(a);
++ let x = compute(a)?;
++ debug!("x = {x}");
+  line 31
+Proceed? [y/N/a(Always)]:
+```
+
+Secrets are masked, long lines are clipped, and a large change stops after 40
+lines saying how many are left. `edit`, `str_replace` and `skill_manage` all go
+through it.
+
+### Secret management
+
+The default history mode, `skip`, excludes commands that match a sensitive
+pattern or keyword such as `API_KEY=xxx`. Choose `redact` to replace detected
+secrets with `***` before saving or `none` to disable filtering. Session
+secrets set with `secret-set` stay in memory for the current session.
+
+```lisp
+(secret-add-pattern "MY_.*_KEY") ; Add custom regex pattern
+(secret-add-keyword "PRIVATE")   ; Add custom keyword
+(secret-history-mode "redact")   ; Change history filtering mode
+(secret-set "DB_PASS" "xxx")     ; Set session-limited secret
+(secret-get "DB_PASS")           ; Get session secret
+(secret-clear)                   ; Clear all session secrets
+```
+
+### GitHub notifications
+
+The prompt groups notifications under 🐙 by priority. Review requests appear
+in cyan (🔍), mentions and assignments in yellow (🔔), and other notifications
+in dim text (📬). Run `gh-notify`, navigate with the arrow keys and press
+Enter to open the selected item in a browser.
+
+The prompt reads Lisp variables at startup. Use `define` in `config.lisp`
+for the personal access token and interval in seconds. The shell variable
+created by `vset` is separate.
+
+```lisp
+(define *github-pat* "your_token_here")
+(define *github-notify-interval* "60") ;; seconds
+```

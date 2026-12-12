@@ -66,7 +66,7 @@ existing shell-source contracts.
 
 ### Table / Structured Data Functions
 
-`json-parse`, `json-stringify`, `csv-parse`, `csv-stringify`, `output-parse`, and the full `table-*` family (`table-select`, `table-head`, `table-tail`, `table-count`, `table-distinct`, `table-rename`, `table-where-eq`, `table-where-ne`, `table-where-contains`, `table-where-cmp`, `table-order-by`, `table-group-by`, `table-count-by`, `table-sum`, `table-avg`, `table-min`, `table-max`, `table-display`, `table-to-ai-context`) are the Lisp side of the `|:` structured pipe — see [Structured Data Pipeline](../README.md#-structured-data-pipeline) for usage, the DSL shorthand, and `output-gen`.
+`json-parse`, `json-stringify`, `csv-parse`, `csv-stringify`, `output-parse`, and the full `table-*` family (`table-select`, `table-head`, `table-tail`, `table-count`, `table-distinct`, `table-rename`, `table-where-eq`, `table-where-ne`, `table-where-contains`, `table-where-cmp`, `table-order-by`, `table-group-by`, `table-count-by`, `table-sum`, `table-avg`, `table-min`, `table-max`, `table-display`, `table-to-ai-context`) are the Lisp side of the `|:` structured pipe — see [Structured pipelines](structured-pipelines.md) for usage, the DSL shorthand, and `output-gen`.
 
 ### Interactive UI Functions
 

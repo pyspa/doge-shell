@@ -160,17 +160,26 @@ fn path_completion_prefix_strict_with_context(
             let Candidate::Path(path) = candidate else {
                 return None;
             };
-            let matched = if path.starts_with(input) {
+            if path.starts_with(input) {
                 Some(path.as_str())
             } else {
                 // A bare 'fo' is listed as './foo'; preserve the spelling that
                 // matched so the result can be appended to the user's input.
                 path.strip_prefix("./")
                     .filter(|path| path.starts_with(input))
-            }?;
-            eligible(matched).then_some(matched)
+            }
         })
-        .min_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        .fold(None, |best: Option<&str>, matched| {
+            // Eligibility may stat an executable. Only check paths that can
+            // beat an already eligible winner, without caching permissions.
+            if best.is_none_or(|old| (matched.len(), matched) < (old.len(), old))
+                && eligible(matched)
+            {
+                Some(matched)
+            } else {
+                best
+            }
+        });
 
     Ok(best.map(str::to_owned))
 }

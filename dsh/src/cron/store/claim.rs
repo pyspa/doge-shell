@@ -76,6 +76,9 @@ fn claimed_run_from_row(
     })
 }
 
+// Job ID, slot, timeout, catch-up window and schedule.
+type DueSlot = (i64, i64, u64, u64, Schedule);
+
 impl SqliteCronStore {
     pub(super) fn claim_due_jobs(
         &self,
@@ -116,7 +119,7 @@ impl SqliteCronStore {
     ) -> Result<Vec<ClaimedRun>> {
         Self::reap_leases_in(tx, now)?;
 
-        let due: Vec<(i64, i64, u64, u64, Schedule)> = {
+        let due: Vec<DueSlot> = {
             let mut statement = tx.prepare(
                 "SELECT id, next_run_at, timeout_secs, catchup_secs, schedule_spec FROM jobs \
                  WHERE enabled = 1 AND blocked = 0 AND next_run_at IS NOT NULL \
@@ -136,6 +139,68 @@ impl SqliteCronStore {
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
 
+        Self::claim_slots(tx, now, owner, trigger, due)
+    }
+
+    /// Freeze the eligible set before the runner sleeps between batches.
+    /// Explicit manual requests already own a non-NULL due time.
+    pub(in crate::cron) fn startup_job_ids(&self, now: i64) -> Result<Vec<i64>> {
+        let connection = self.connection.lock();
+        let mut statement = connection.prepare(
+            "SELECT id FROM jobs WHERE enabled=1 AND blocked=0 AND schedule_kind='startup' \
+             AND next_run_at IS NULL AND (claimed_by IS NULL OR claimed_until <= ?1) ORDER BY id",
+        )?;
+        let ids = statement.query_map([now], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Recheck eligibility in the claim transaction. Never publish a due
+    /// time for an external tick to pick up, even if the session exits.
+    pub(in crate::cron) fn claim_startup_batch(
+        &self,
+        ids: &[i64],
+        now: i64,
+        owner: &str,
+    ) -> Result<Vec<ClaimedRun>> {
+        let mut connection = self.connection.lock();
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::reap_leases_in(&tx, now)?;
+        let mut due = Vec::new();
+        {
+            let mut statement = tx.prepare(
+                "SELECT timeout_secs, catchup_secs FROM jobs WHERE id=?1 \
+                 AND enabled=1 AND blocked=0 AND schedule_kind='startup' \
+                 AND next_run_at IS NULL AND claimed_by IS NULL",
+            )?;
+            for &id in ids {
+                if let Some(slot) = statement
+                    .query_row([id], |row| {
+                        Ok((
+                            id,
+                            now,
+                            row.get::<_, i64>(0)? as u64,
+                            row.get::<_, i64>(1)? as u64,
+                            Schedule::AtStartup,
+                        ))
+                    })
+                    .optional()?
+                {
+                    due.push(slot);
+                }
+            }
+        }
+        let claims = Self::claim_slots(&tx, now, owner, RunTrigger::Startup, due)?;
+        tx.commit()?;
+        Ok(claims)
+    }
+
+    fn claim_slots(
+        tx: &rusqlite::Transaction<'_>,
+        now: i64,
+        owner: &str,
+        trigger: RunTrigger,
+        due: Vec<DueSlot>,
+    ) -> Result<Vec<ClaimedRun>> {
         let mut claimed = Vec::new();
         for (id, scheduled_for, timeout_secs, catchup_secs, schedule) in due {
             let next =
@@ -247,7 +312,8 @@ impl SqliteCronStore {
         // instant. Advancing from `now` keeps them apart.
         let next = super::super::clock::next_run_at(schedule, now);
         tx.execute(
-            "UPDATE jobs SET next_run_at = COALESCE(?2, next_run_at) WHERE id = ?1",
+            "UPDATE jobs SET next_run_at = CASE WHEN enabled=1 THEN COALESCE(?2, next_run_at) END \
+             WHERE id = ?1",
             params![id, next],
         )?;
         tx.commit()?;

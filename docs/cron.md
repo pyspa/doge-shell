@@ -104,12 +104,15 @@ cron logs digest --json         # {"run": {...}, "stdout": "...", "stderr": "...
 | 同じジョブの前回 run がまだ実行中 | claim 段階で除外される（run 行は作られない）。history に何も残らない |
 | 外部 tick とセッション runner が同時に claim | 片方だけが成功。SQLite の条件付き UPDATE が保証 |
 | ジョブの `cwd` が消えた | run 時の `root-changed`/`transient` 判定は shell job では記録されない。`cron doctor` が `cwd-missing` として warn で報告する |
+| `cron doctor` が `cwd-relative` を報告した | 旧バージョンで登録した相対パスです。`cron edit <名前> --cwd <絶対パス>` で再設定してください。現在は `cron add`・`cron edit` 時の作業ディレクトリを基準に絶対パスを保存します。 |
 
 `cron doctor`（`--json` あり）は上の表に載らない、事前に気づける不整合を報告する: 一致し得ないスケジュール、消えた `cwd`、`config.lisp` の `sched-add` 残存、一度も run が完了していない、に加えて **`--on` が `never` 以外のジョブが1件でもあれば「通知はまだ配線されていない」旨の note を1行**、**現在 claim を握っている（`running`）ジョブがあればその経過時間を warn** で出す。
 
 ## Lisp からの登録
 
 `config.lisp` は毎起動評価されるため、`(cron-add "<name>" "<schedule>" "<command>" ["<notify>"])` は**同名なら upsert**（置き換え）します。エラーにも重複作成にもなりません。
+
+スケジュールの指定を変えたときは、再読込時点から次回の実行予定を計算します。`@manual` に変えると古い予定は消えます。指定が同じなら次回の予定や `cron run` による予約を維持します。停止中のジョブは再読込後も停止したままです。
 
 ```lisp
 (cron-add "fetch" "5m" "git fetch --all")

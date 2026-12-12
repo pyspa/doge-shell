@@ -204,3 +204,17 @@ fn cron_history_strips_ansi_from_the_preview() {
     assert!(out.contains("red-line"), "{out}");
     assert!(!out.contains('\u{1b}'), "{out}");
 }
+
+#[test]
+fn invalid_run_arguments_do_not_queue_or_launch_a_job() {
+    let sandbox = Sandbox::new();
+    sandbox.run("cron add --name probe @manual true");
+    for args in ["probe --typo", "--now probe extra", "probe --now --now"] {
+        let output = sandbox.run(&format!("cron run {args}; echo status=$?"));
+        assert!(!output.contains("status=0"), "{output}");
+    }
+    let tick: serde_json::Value =
+        serde_json::from_str(&sandbox.run("cron tick --dry-run --json")).unwrap();
+    assert_eq!(tick["would_run"], serde_json::json!([]));
+    assert_eq!(sandbox.run("cron history --json").trim(), "[]");
+}

@@ -116,7 +116,10 @@ Examples:
 }
 
 fn list_all_bookmarks(ctx: &Context, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    let bookmarks = proxy.list_bookmarks();
+    let bookmarks = match proxy.try_list_bookmarks() {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
 
     if bookmarks.is_empty() {
         ctx.write_stdout(
@@ -141,7 +144,11 @@ fn list_all_bookmarks(ctx: &Context, proxy: &mut dyn ShellProxy) -> ExitStatus {
 }
 
 fn show_specific_bookmark(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if let Some((cmd, use_count)) = proxy.get_bookmark(name) {
+    let entry = match proxy.try_get_bookmark(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if let Some((cmd, use_count)) = entry {
         ctx.write_stdout(&format!("Name: {}", name)).ok();
         ctx.write_stdout(&format!("Command: {}", cmd)).ok();
         ctx.write_stdout(&format!("Uses: {}", use_count)).ok();
@@ -170,7 +177,11 @@ fn add_bookmark(
         return ExitStatus::ExitedWith(1);
     }
 
-    if proxy.get_bookmark(name).is_some() {
+    let entry = match proxy.try_get_bookmark(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if entry.is_some() {
         ctx.write_stderr(&format!(
             "bookmark: '{name}' already exists. Use 'bookmark remove {name}' first."
         ))
@@ -190,7 +201,11 @@ fn add_bookmark(
 }
 
 fn remove_bookmark(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if proxy.remove_bookmark(name) {
+    let removed = match proxy.try_remove_bookmark(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if removed {
         ctx.write_stdout(&format!("✓ Removed bookmark: {name}"))
             .ok();
         ExitStatus::ExitedWith(0)
@@ -202,7 +217,11 @@ fn remove_bookmark(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> Exi
 }
 
 fn run_bookmark(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if let Some((command, _)) = proxy.get_bookmark(name) {
+    let entry = match proxy.try_get_bookmark(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if let Some((command, _)) = entry {
         proxy.record_bookmark_use(name);
         ctx.write_stdout(&format!("▶ Running: {}", command)).ok();
         match crate::dispatch_shell_command(ctx, proxy, command) {
@@ -218,6 +237,11 @@ fn run_bookmark(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitSt
             .ok();
         ExitStatus::ExitedWith(1)
     }
+}
+
+fn database_error(ctx: &Context, error: anyhow::Error) -> ExitStatus {
+    let _ = ctx.write_stderr(&format!("bookmark: cannot access database: {error}"));
+    ExitStatus::ExitedWith(1)
 }
 
 #[cfg(test)]

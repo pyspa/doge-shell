@@ -1,3 +1,7 @@
+//! List, inspect, edit and run saved shell commands.
+//! Keep storage failures distinct from missing entries, and pass command
+//! text through the shell dispatcher without trimming shell whitespace.
+
 use super::ShellProxy;
 use crate::text::truncate_preview;
 use dsh_types::{Context, ExitStatus};
@@ -127,7 +131,10 @@ Examples:
 
 /// List all snippets in a formatted table
 fn list_all_snippets(ctx: &Context, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    let snippets = proxy.list_snippets();
+    let snippets = match proxy.try_list_snippets() {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
 
     if snippets.is_empty() {
         ctx.write_stdout("No snippets defined. Use 'snippet add <name> <command>' to create one.")
@@ -152,7 +159,11 @@ fn list_all_snippets(ctx: &Context, proxy: &mut dyn ShellProxy) -> ExitStatus {
 
 /// Show a specific snippet's details
 fn show_specific_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if let Some(snippet) = proxy.get_snippet(name) {
+    let entry = match proxy.try_get_snippet(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if let Some(snippet) = entry {
         ctx.write_stdout(&format!("Name: {}", snippet.name)).ok();
         ctx.write_stdout(&format!("Command: {}", snippet.command))
             .ok();
@@ -190,7 +201,11 @@ fn add_snippet(
     }
 
     // Check if snippet already exists
-    if proxy.get_snippet(name).is_some() {
+    let entry = match proxy.try_get_snippet(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if entry.is_some() {
         ctx.write_stderr(&format!(
             "snippet: snippet '{name}' already exists. Use 'snippet edit {name}' to modify it."
         ))
@@ -214,7 +229,11 @@ fn add_snippet(
 
 /// Remove a snippet
 fn remove_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if proxy.remove_snippet(name) {
+    let removed = match proxy.try_remove_snippet(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if removed {
         ctx.write_stdout(&format!("✓ Removed snippet: {name}")).ok();
         ExitStatus::ExitedWith(0)
     } else {
@@ -226,7 +245,11 @@ fn remove_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> Exit
 
 /// Run a snippet
 fn run_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if let Some(snippet) = proxy.get_snippet(name) {
+    let entry = match proxy.try_get_snippet(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if let Some(snippet) = entry {
         // Record usage
         proxy.record_snippet_use(name);
 
@@ -250,7 +273,11 @@ fn run_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitSta
 
 /// Edit a snippet in external editor
 fn edit_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if let Some(snippet) = proxy.get_snippet(name) {
+    let entry = match proxy.try_get_snippet(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if let Some(snippet) = entry {
         // Open the command in external editor
         match proxy.open_editor(&snippet.command, "sh") {
             Ok(new_command) => {
@@ -283,6 +310,11 @@ fn edit_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitSt
             .ok();
         ExitStatus::ExitedWith(1)
     }
+}
+
+fn database_error(ctx: &Context, error: anyhow::Error) -> ExitStatus {
+    let _ = ctx.write_stderr(&format!("snippet: cannot access database: {error}"));
+    ExitStatus::ExitedWith(1)
 }
 
 #[cfg(test)]

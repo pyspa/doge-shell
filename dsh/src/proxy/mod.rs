@@ -11,6 +11,7 @@ mod effective_config;
 #[cfg(test)]
 mod effective_config_tests;
 mod process_environment;
+mod saved_entries;
 mod shell_options;
 mod shell_proxy;
 #[cfg(test)]

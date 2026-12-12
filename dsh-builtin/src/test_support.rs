@@ -212,6 +212,36 @@ impl Default for TestShellProxy {
     }
 }
 
+impl crate::shell_capabilities::SavedEntryCapability for TestShellProxy {
+    fn try_list_snippets(&self) -> Result<Vec<Snippet>> {
+        Ok(self.list_snippets())
+    }
+    fn try_get_snippet(&self, name: &str) -> Result<Option<Snippet>> {
+        Ok(self.get_snippet(name))
+    }
+    fn try_remove_snippet(&mut self, name: &str) -> Result<bool> {
+        Ok(self.remove_snippet(name))
+    }
+    fn try_list_bookmarks(&self) -> Result<Vec<(String, String, i64)>> {
+        Ok(self.list_bookmarks())
+    }
+    fn try_get_bookmark(&self, name: &str) -> Result<Option<(String, i64)>> {
+        Ok(self.get_bookmark(name))
+    }
+    fn try_remove_bookmark(&mut self, name: &str) -> Result<bool> {
+        Ok(self.remove_bookmark(name))
+    }
+    fn try_list_dir_aliases(&self) -> Result<Vec<(String, String)>> {
+        Ok(self.list_dir_aliases())
+    }
+    fn try_get_dir_alias(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.get_dir_alias(name))
+    }
+    fn try_remove_dir_alias(&mut self, name: &str) -> Result<bool> {
+        Ok(self.remove_dir_alias(name))
+    }
+}
+
 impl ShellProxy for TestShellProxy {
     fn exit_shell(&mut self) {
         self.exit_requests += 1;

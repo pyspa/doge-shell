@@ -45,6 +45,35 @@ fn test_detect_package_json() {
 }
 
 #[test]
+fn package_script_names_remain_one_argument() {
+    for (marker, manager) in [
+        ("package-lock.json", "npm"),
+        ("yarn.lock", "yarn"),
+        ("pnpm-lock.yaml", "pnpm"),
+        ("bun.lockb", "bun"),
+    ] {
+        let dir = tempdir().unwrap();
+        File::create(dir.path().join(marker)).unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{"scripts":{"build all":"true","team's build":"true","lint:fix":"true"}}"#,
+        )
+        .unwrap();
+        let tasks =
+            list_tasks_in_dir_for_sources(dir.path(), &[manager], &empty_runtime()).unwrap();
+        for (name, quoted) in [
+            ("build all", "'build all'"),
+            ("team's build", r"'team'\''s build'"),
+            ("lint:fix", "lint:fix"),
+        ] {
+            let task = tasks.iter().find(|t| t.name == name).unwrap();
+            assert_eq!(task.id, format!("{manager}:{name}"));
+            assert_eq!(task.command, format!("{manager} run {quoted}"));
+        }
+    }
+}
+
+#[test]
 fn test_detect_cargo_toml() {
     let dir = tempdir().unwrap();
     File::create(dir.path().join("Cargo.toml")).unwrap();

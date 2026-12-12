@@ -39,7 +39,7 @@ pub(super) fn detect_tasks_in_dir(
                 let mut task = TaskInfo::new(
                     manager.clone(),
                     name.clone(),
-                    format!("{} run {}", manager, name),
+                    format!("{} run {}", manager, shell_quote(name)),
                     cwd.clone(),
                 );
                 task.description = scripts

@@ -163,7 +163,10 @@ fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
     let mut parts = Vec::new();
     for part in body.split('/').filter(|s| !s.is_empty()) {
         let matcher = if part != "**" && part.contains(['*', '?', '[', '\\']) {
-            Some(globmatch::Builder::new(part).build_glob()?)
+            Some((
+                globmatch::Builder::new(part).build_glob()?,
+                character_pattern(part),
+            ))
         } else {
             None
         };
@@ -173,7 +176,7 @@ fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
         let last = index + 1 == parts.len();
         if *part == "**" {
             paths = globstar(paths, last);
-        } else if let Some(matcher) = matcher {
+        } else if let Some((bytes, characters)) = matcher {
             let allow_hidden = part.starts_with('.') || part.starts_with(r"\.");
             let mut hits = Vec::new();
             for dir in paths {
@@ -182,7 +185,14 @@ fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
                 };
                 for entry in entries.flatten() {
                     let name = entry.file_name();
-                    if (allow_hidden || !is_hidden(&name)) && matcher.is_match(&name) {
+                    if !allow_hidden && is_hidden(&name) {
+                        continue;
+                    }
+                    let matched = match (characters, name.to_str()) {
+                        (Some(pattern), Some(text)) if !text.is_ascii() => pattern.is_match(text),
+                        _ => bytes.is_match(&name),
+                    };
+                    if matched {
                         hits.push(entry.path());
                     }
                 }
@@ -204,6 +214,66 @@ fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
     paths.sort();
     paths.dedup();
     Ok(paths)
+}
+
+/// globmatch works in bytes. For UTF-8 names, a wildcard or bracket
+/// expression must consume a whole scalar. Translate only the single
+/// component syntax here, after globmatch has validated the pattern.
+fn character_pattern(part: &str) -> Option<regex::Regex> {
+    if !part.contains(['?', '[']) {
+        return None;
+    }
+    let mut pattern = String::from(r"(?s)\A");
+    let mut chars = part.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => pattern.push_str(&regex::escape(&chars.next()?.to_string())),
+            '*' => pattern.push_str(".*"),
+            '?' => pattern.push('.'),
+            '[' => {
+                pattern.push('[');
+                if chars.next_if(|c| matches!(c, '!' | '^')).is_some() {
+                    pattern.push('^');
+                }
+                // An initial ']' is a class member. Keep ranges and POSIX
+                // classes, escaping regex set operators such as && and ~~.
+                let mut first = true;
+                let mut range_end = false;
+                while let Some(member) = chars.next() {
+                    if !first && member == ']' {
+                        pattern.push(']');
+                        break;
+                    }
+                    // In [--9] the first hyphen is the lower endpoint and
+                    // the second is the operator. A trailing '-' is literal.
+                    if member == '-' && !first && !range_end && chars.peek() != Some(&']') {
+                        pattern.push('-');
+                        range_end = true;
+                        continue;
+                    }
+                    first = false;
+                    if member == '[' && !range_end && chars.peek() == Some(&':') {
+                        let mut end = chars.clone();
+                        end.next();
+                        let mut name = String::new();
+                        while let Some(ch) = end.next_if(char::is_ascii_alphabetic) {
+                            name.push(ch);
+                        }
+                        if !name.is_empty() && end.next() == Some(':') && end.next() == Some(']') {
+                            pattern.push_str(&format!("[:{name}:]"));
+                            chars = end;
+                            continue;
+                        }
+                    }
+                    pattern.push_str(&regex::escape(&member.to_string()));
+                    range_end = false;
+                }
+            }
+            _ => pattern.push_str(&regex::escape(&ch.to_string())),
+        }
+    }
+    pattern.push_str(r"\z");
+    regex::Regex::new(&pattern).ok()
 }
 
 fn is_hidden(name: &OsStr) -> bool {

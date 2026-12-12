@@ -577,3 +577,25 @@ script = "mkdir '*' data; echo keep > '*/x'; echo two > data/x; echo changed > *
 status = 0
 stdout_exact = "STATUS:1\nkeep\ntwo\n"
 stderr_contains = ["ambiguous redirect"]
+
+[[case]]
+id = "redirection.multibyte-name-counts-towards-ambiguity"
+class = "dogesh"
+mode = "command"
+script = "echo keep > a.txt; echo two > あ.txt; echo changed > ?.txt; echo STATUS:$?; cat a.txt あ.txt"
+
+[case.expect]
+status = 0
+stdout_exact = "STATUS:1\nkeep\ntwo\n"
+stderr_contains = ["ambiguous redirect"]
+
+[[case]]
+id = "redirection.multibyte-prefix-with-hyphen-range"
+class = "dogesh"
+mode = "command"
+script = "echo keep > 日1; echo two > 日9; echo changed > 日[--9]; echo STATUS:$?; cat 日1 日9"
+
+[case.expect]
+status = 0
+stdout_exact = "STATUS:1\nkeep\ntwo\n"
+stderr_contains = ["ambiguous redirect"]

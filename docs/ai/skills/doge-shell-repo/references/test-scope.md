@@ -1,38 +1,53 @@
 # Test Scope
 
-## 検証範囲の選び方
+検証コマンド選択の正典。router・Skill・task-map にある検証コマンドは候補で、範囲と完了条件はここで決める。
+
+## 選び方
 
 - 文書・Skill・routingだけの変更は該当するPython/shell checkerで検証し、Rustのビルドは不要。
-- 局所的なRust変更は関連する `--lib <filter>` または `--test <target>` から始める。成功終了でも0件なら検証済みにしない。`-- --list` で名前を確認し、実行件数と対象を確かめる。
-- 完了時は変更した公開挙動を証明するテストと下記の該当checkerを通す。局所変更でそれが満たされればpackage全体への拡張は不要。状態共有・複数モジュールに影響する変更、影響範囲が絞れない変更はpackage全体を実行する。
+- 局所的なRust変更は関連する `--lib <filter>` または `--test <target>` から始める。完了時は変更した公開挙動を証明するテストと下表の該当checkerを通す。局所変更でそれが満たされればpackage全体への拡張は不要。状態共有・複数モジュールに影響する変更、影響範囲が絞れない変更はpackage全体を実行する。
 - 構文・executionはcontract、PTYは実端末、OS分岐はLinux/macOSの確認も必要。unit testや静的checkerだけで代用しない。実行できなければ未検証範囲を報告する。
 - 複数crateを触る場合もまず関係するpackageを選び、workspace全体は横断的な変更・最終設計検証・リリースに使う。成功済みの同じ検証を、変更や新しい懸念なしに繰り返さない。
 
-## コマンドと対象
+## 実行と結果の読み方
 
-- `cargo test -p dsh-builtin`: builtin, chat, MCP, runtime skill loading
-- `cargo test -p dsh-builtin footprint`: prompt footprint profiler (`doctor ai --prompt-size` の計測・回帰。`budget.json` の上限更新時は `prompt_footprint_report_canonical_values_for_baselining -- --nocapture` で現在値を再測定する)
-- `cargo test -p dsh-builtin doctor`: doctor text/JSON レポート
-- `cargo test -p dsh-openai usage`: provider token usage と cache 計算
-- `cargo test -p doge-shell`: parser, repl, completion, prompt, shell behavior
-- `cargo test -p doge-shell --lib <filter>`: 局所変更の反復ループ。統合テストへの拡張は上記の契約と影響範囲で判断する。
-- `cargo test -p doge-shell --test shell_contract`: 構文・実行の契約（`dsh/tests/spec/*.toml`）を変えたとき
-- `completions/*.json` を触ったとき: `cargo test -p doge-shell --lib completion::json_loader`
-- `cargo test -p dsh-openai`: OpenAI-compatible client or config loading
-- `cargo test -p dsh-types`: shared type changes, especially MCP/project/output data shapes
-- `cargo test -p dsh-frecency`: frecency scoring or store changes
-- `cargo test`: cross-crate changes only
-- `cargo check --workspace`: broad compile check when behavior spans many crates
-- `scripts/check-portability.py`: `target_os` arms, OS-specific paths, absolute command paths in tests, or `.cargo/config.toml` changes
-- `scripts/check-file-budget.py`: a new or split `.rs` file over 400/800 lines, or path references inside `AGENTS.md`/`CLAUDE.md`/`docs/ai/`
-- `scripts/check-ai-guidance.sh`: `AGENTS.md`, `CLAUDE.md`, `docs/ai/`, Skill, runtime skill installer, or `.claude/` changes
-- `docs/ai/agent-routing.json`、`docs/ai/evals/`、`scripts/agent_routing.py`、`scripts/agent-context.py`、またはroutingに影響するSkill metadataを変えたら: `python3 scripts/eval-agent-routing.py` と `python3 scripts/check-agent-eval-fixtures.py`。mutation/task自体を変えたら `python3 scripts/check-agent-eval-fixtures.py --case <case-id> --smoke` も回す。全AI guidance変更で毎回全smokeは要求しない（routing/evalに影響する変更に限定）
-- `scripts/check-project-consistency.py`: workspace `Cargo.toml`, crate manifests, `README.md`, or `LICENSE` changes
-- `scripts/install-runtime-skills.sh --dry-run --target codex --profile codex-core`: Codex runtime profile changes
-- `scripts/install-runtime-skills.sh --status --target codex --profile codex-core`: canonical/runtime state display (always exits zero for valid arguments)
-- `scripts/install-runtime-skills.sh --check-installed --target codex --profile codex-core`: strict canonical/runtime drift gate
+- `python3 scripts/cargo-test-summary.py <cargo test の引数>` で実行する（例: `python3 scripts/cargo-test-summary.py -p doge-shell --lib completion::json_loader`）。全文ログは `target/agent-logs/` に残り、出力は件数・テストを実行したバイナリ・失敗の抜粋だけになる。0件実行は exit 3 で、検証済みにしない。既存ログは `--parse <log>` で要約できる。
+- `cargo test` を直接使うときはログをファイルへ保存し、終了コードと `test result:` 行・失敗部分だけを読む。`head` や `tee` の成功をテスト成功と取り違えない。成功終了でも0件なら検証済みにしない（`-- --list` で名前を確認する）。
+- `-p doge-shell` 全体は数分かかる。待つ間に同じコマンドを再実行しない。`target/debug` の無い状態からの初回はrusqliteのCビルドを含むフルビルドなので、`cargo check -p <package>` で温めてからtestに進む。
+- clippyはCIと同じく `--all-targets` を付け、`--message-format short` で1診断1行にする: `cargo clippy -p <package> --all-targets --message-format short -- -D warnings`。
 
-The `dsh/` directory uses the Cargo package name `doge-shell`, so prefer package names from `package-map.md` when selecting commands.
+## package
+
+`dsh/` ディレクトリのCargo package名は `doge-shell`。Never use `cargo test -p dsh`（存在しないpackageを指す）。
+
+- `doge-shell`: parser, repl, completion, prompt, shell behavior
+  - 局所: `cargo test -p doge-shell --lib <filter>`
+  - 構文・実行の契約（`dsh/tests/spec/*.toml`）を変えたら `--test shell_contract`
+  - `completions/*.json` だけなら `--lib completion::json_loader`
+- `dsh-builtin`: builtin, chat, MCP, runtime skill loading
+  - `footprint`: prompt footprint profiler（`doctor ai --prompt-size`。`budget.json` の上限更新時は `prompt_footprint_report_canonical_values_for_baselining -- --nocapture` で再測定）
+  - `doctor`: doctor text/JSON レポート
+- `dsh-openai`: OpenAI-compatible client, config loading（`usage`: token usage と cache 計算）
+- `dsh-types`: shared types, especially MCP/project/output data shapes and `DYNAMIC_COMPLETION_PROVIDERS`
+- `dsh-frecency`: frecency scoring or store
+- workspace: `cargo test` は横断的な変更だけ。広いコンパイル確認だけなら `cargo check --workspace`
+
+## 変更パスごとの必須checker
+
+| 変更 | 実行するもの |
+|---|---|
+| `.rs` 全般 | `cargo fmt --all -- --check`、触ったpackageごとのclippy（上記）、`scripts/check-portability.py`、`scripts/check-runtime-authority.py`、`scripts/check-file-budget.py` |
+| `target_os` arm、OS固有のソース（`/proc`、`/etc/passwd`、`sysctl`）、テスト内の絶対コマンドパス、`.cargo/config.toml` | `scripts/check-portability.py`（clippyはホストのarmしか見ない） |
+| `dsh/src/process/`、`dsh/src/proxy/builtin/jobs/`、`dsh/src/shell/{job,job_exit}.rs`、`dsh/src/shell/process_substitution/` | `scripts/check-execution-authority.py`、`cargo test -p doge-shell --test shell_contract` と `--test resource_contract` |
+| `ShellProxy` / capability trait | `scripts/check-shell-proxy-capabilities.py`、`cargo test -p dsh-builtin` |
+| subprocessをspawnする変更 | `scripts/check-runtime-authority.py`（`dsh-types/src/process_runtime.rs` のsnapshot経由か、理由付きallowlist） |
+| `AGENTS.md`、`CLAUDE.md`、`docs/ai/`、Skill、`.claude/`、runtime skill installer | `scripts/check-ai-guidance.sh`（routing evalを含む）、パス参照を変えたら `scripts/check-file-budget.py` |
+| `docs/ai/agent-routing.json`、`docs/ai/evals/`、`scripts/agent_routing.py`、`scripts/agent-context.py`、routingに効くSkill metadata | 上に加えて `python3 scripts/check-agent-eval-fixtures.py`。mutation/task自体を変えたら `--case <case-id> --smoke` も。全guidance変更で毎回全smokeは要求しない |
+| `scripts/cargo-test-summary.py` | `python3 scripts/test-cargo-test-summary.py` |
+| Codex runtime profile | `scripts/install-runtime-skills.sh --dry-run --target codex --profile codex-core`、厳密なdrift検査は `--check-installed`（`--status` は表示だけで常に0終了） |
+| workspace `Cargo.toml`、crate manifest、`README.md`、`LICENSE` | `scripts/check-project-consistency.py` |
+
+`./target/release/dogesh -c "doctor validate --json"`（`doctor` はCLIサブコマンドではなくbuiltin。見るのは `git status --short` の未コミット分だけ）は、releaseバイナリがソースより新しいときだけ提案として使う。無い・古いときはこの表を正とする。段階的設計変更の最終確認・リリース前は `./scripts/check.sh`。
 
 ## CI layering
 
@@ -40,25 +55,8 @@ The `dsh/` directory uses the Cargo package name `doge-shell`, so prefer package
 - develop push (`.github/workflows/stress.yml` `stress-develop`): lightweight Ubuntu execution stress (`--stress-count 2`). Not a PR merge gate.
 - nightly/manual (same file: `stress-full`, `stress-resource-fd`, `stress-resource-repeated`): full Linux/macOS stress (fast x10, FD-budget x3, repeated substitution x5) against `develop`. Full stress is never a PR merge gate.
 
-Do not start with workspace-wide tests unless the change clearly crosses crate boundaries.
+## 環境起因の失敗
 
-補完キャッシュや project Skill のテストが一時ディレクトリで失敗したら、祖先の `.git` 等も確認する。
-`/tmp/.git` があると project root の探索結果が変わる。変更前の HEAD でも再現するか切り分け、共有の印は削除せず、project marker のない `TMPDIR`（例: `/var/tmp`）で再検証する。
-
-`--message-format short` を付けると clippy / rustc の 1 診断が 8 行から 1 行になる。clippy は CI と同じく必ず `--all-targets` を付ける: `cargo clippy -p <package> --all-targets --message-format short -- -D warnings`。
-
-## CI をローカルで再現する最小セット
-
-`doctor validate`（`./target/release/dogesh -c "doctor validate --json"`）は release バイナリがソースより新しいときだけ使う。無い・古いときはこのセットと上の package 表を正とする。
-
-- Rust変更: `cargo fmt --all -- --check`、触った package ごとに `cargo clippy -p <package> --all-targets -- -D warnings`。テスト範囲は冒頭の基準で選ぶ。CI相当のpackage全体の再現が必要なら、触った package の `cargo test` を実行する。
-- `.rs` を触ったら: `scripts/check-portability.py`、`scripts/check-runtime-authority.py`、`scripts/check-file-budget.py`
-- `dsh/src/process/`・`dsh/src/proxy/builtin/jobs/`・`dsh/src/shell/{job,job_exit}.rs`・`dsh/src/shell/process_substitution/`: `scripts/check-execution-authority.py` と `cargo test -p doge-shell --test shell_contract` / `--test resource_contract`
-- `ShellProxy` / capability trait: `scripts/check-shell-proxy-capabilities.py`
-- AI guidance・Skill・`.claude/`: `scripts/check-ai-guidance.sh`
-- routing/evalに影響する変更（`docs/ai/agent-routing.json`、`docs/ai/evals/`、`scripts/agent_routing.py`、`scripts/agent-context.py`、routingに影響するSkill metadata）: `python3 scripts/eval-agent-routing.py` と `python3 scripts/check-agent-eval-fixtures.py`。mutation/task自体を変更した場合は `python3 scripts/check-agent-eval-fixtures.py --case <case-id> --smoke` も推奨
-- `Cargo.toml` / `README.md` / `LICENSE`: `scripts/check-project-consistency.py`
-
-Terminal-touching code (`dsh/src/repl/`, `dsh/src/terminal/`, `dsh/src/process/job_pty.rs`, `dsh/src/process/job_wait.rs`, `dsh/src/shell/eval.rs`): see the "テストと実端末" section of `invariants/terminal.md` first. If a run leaves the terminal misbehaving, `cargo test < /dev/null` isolates fd 0, and `reset` clears a stale DECSTBM margin that `stty sane` cannot.
-
-Never use `cargo test -p dsh`; the `dsh/` directory is the `doge-shell` package.
+- 権限・依存取得・端末制約による失敗は実装不具合と区別して報告する。テストを弱めて環境エラーを隠さない。
+- 補完キャッシュやproject Skillのテストが一時ディレクトリで失敗したら、祖先の `.git` 等も確認する。`/tmp/.git` があるとproject rootの探索結果が変わる。変更前のHEADでも再現するか切り分け、共有の印は削除せず、project markerのない `TMPDIR`（例: `/var/tmp`）で再検証する。
+- Terminal-touching code (`dsh/src/repl/`, `dsh/src/terminal/`, `dsh/src/process/job_pty.rs`, `dsh/src/process/job_wait.rs`, `dsh/src/shell/eval.rs`): see the "テストと実端末" section of `invariants/terminal.md` first. If a run leaves the terminal misbehaving, `cargo test < /dev/null` isolates fd 0, and `reset` clears a stale DECSTBM margin that `stty sane` cannot.

@@ -14,7 +14,7 @@
   {"id":"pgid-ownership","topic":"PGID ownership","expected_primary_route":"execution-semantics"},
   {"id":"pty-raw-mode-resume","topic":"PTY raw mode resume","expected_primary_route":"process-pty"},
   {"id":"dynamic-completion-provider","topic":"dynamic completion provider","expected_primary_route":"completion-spec"},
-  {"id":"completion-json","topic":"completion JSON definition","expected_primary_route":"completion-spec"},
+  {"id":"completion-json","topic":"completion JSON definition","expected_primary_route":"completion-spec","required_references":["docs/ai/skills/doge-shell-completion-spec/references/schema.md"]},
   {"id":"completion-ghost-text","topic":"ghost text suggestion","expected_primary_route":"repl-completion"},
   {"id":"parser-redirection","topic":"parser redirection","expected_primary_route":"parser-shell"},
   {"id":"macos-user-completion","topic":"macOS user completion","expected_primary_route":"repl-completion","required_references":["docs/ai/skills/doge-shell-repo/references/platform-support.md"]},
@@ -65,5 +65,11 @@
   {"id":"process-substitution-wait-ja","topic":"プロセス置換で終了待ちが戻らない","expected_primary_route":"execution-semantics","expected_risk":"high","max_routes":1},
   {"id":"command-substitution-quoting-ja","topic":"コマンド置換の引用符が消える","expected_primary_route":"parser-shell","max_routes":1},
   {"id":"tab-candidates-ja","topic":"タブ補完の候補が重複する","expected_primary_route":"repl-completion","max_routes":1},
-  {"id":"pipeline-grammar-ja","topic":"パイプラインの構文エラーを報告する","expected_primary_route":"parser-shell","max_routes":1}
+  {"id":"pipeline-grammar-ja","topic":"パイプラインの構文エラーを報告する","expected_primary_route":"parser-shell","max_routes":1},
+  {"id":"builtin-trigger-path","paths":["dsh-builtin/src/trigger.rs"],"expected_primary_route":"builtin-commands"},
+  {"id":"builtin-ga-path","paths":["dsh-builtin/src/ga.rs"],"expected_primary_route":"builtin-commands"},
+  {"id":"builtin-wait-path","paths":["dsh-builtin/src/wait.rs"],"expected_primary_route":"execution-semantics","expected_risk":"high"},
+  {"id":"comp-gen-path","paths":["dsh-builtin/src/comp_gen.rs"],"expected_primary_route":"completion-spec"},
+  {"id":"completion-generator-path","paths":["dsh/src/completion/generators/option.rs"],"expected_primary_route":"repl-completion"},
+  {"id":"arithmetic-path","paths":["dsh/src/shell/arithmetic/eval.rs"],"expected_primary_route":"parser-shell"}
 ]

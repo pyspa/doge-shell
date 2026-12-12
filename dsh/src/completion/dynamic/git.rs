@@ -5,76 +5,273 @@
 //! position where user aliases should complete alongside built-ins).
 use super::{
     CachePolicy, CandidateType, CompletionContext, DynamicCommandCacheKind,
-    DynamicCompletionProvider, EnhancedCandidate, ParsedCommandLine, dedup_sorted,
-    run_command_lines, run_command_stdout,
+    DynamicCompletionProvider, EnhancedCandidate, ParsedCommandLine, collect_command_lines,
+    dedup_sorted, runner,
 };
-use std::path::Path;
+use anyhow::Result;
+use std::path::{Path, PathBuf};
+
+/// Explicit paths are resolved once, before background work is scheduled.
+/// With --work-tree alone Git still discovers the repository from cwd.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct GitTarget {
+    pub(crate) cwd: PathBuf,
+    pub(crate) git_dir: Option<PathBuf>,
+    pub(crate) work_tree: Option<PathBuf>,
+}
+
+struct GitCommand {
+    executable: String,
+    target: GitTarget,
+}
+
+impl GitCommand {
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut command = runner::command(&self.executable);
+        command.current_dir(&self.target.cwd);
+        // Background status must not refresh the index or compete for its lock.
+        command.env("GIT_OPTIONAL_LOCKS", "0");
+        // Pass only these resolved Git paths, never arbitrary prefix flags
+        // or the command being edited.
+        if let Some(path) = &self.target.git_dir {
+            command.arg("--git-dir").arg(path);
+        }
+        if let Some(path) = &self.target.work_tree {
+            command.arg("--work-tree").arg(path);
+        }
+        command.args(args);
+        command
+    }
+
+    fn lines(&self, args: &[&str]) -> Result<Vec<String>> {
+        collect_command_lines(self.command(args))
+    }
+
+    fn branches(&self, remote: Option<&str>) -> Result<Vec<String>> {
+        let mut values =
+            self.lines(&["for-each-ref", "--format=%(refname:short)", "refs/heads"])?;
+        values.extend(self.remote_branches(remote)?);
+        Ok(dedup_sorted(values))
+    }
+
+    fn remote_branches(&self, remote: Option<&str>) -> Result<Vec<String>> {
+        Ok(parse_remote_branches(
+            &self.lines(&["for-each-ref", "--format=%(refname:short)", "refs/remotes"])?,
+            remote,
+        ))
+    }
+}
+
+struct GitQuery<'a> {
+    collector: &'a DynamicCompletionProvider,
+    current_dir: &'a Path,
+    target: Option<&'a GitTarget>,
+    token: &'a str,
+    cached_only: bool,
+}
+
+fn value_kind(name: &str) -> DynamicCommandCacheKind {
+    DynamicCommandCacheKind::CommandValue {
+        command: "git".into(),
+        value_kind: name.into(),
+    }
+}
+
+impl GitQuery<'_> {
+    /// Keep the ordinary project cache for implicit discovery. Explicit
+    /// invocations key both pending loads and cached values by all three paths.
+    fn cached(
+        &self,
+        kind: DynamicCommandCacheKind,
+        description: &str,
+        load: impl FnOnce(&GitCommand) -> Result<Vec<String>> + Send + 'static,
+    ) -> Vec<EnhancedCandidate> {
+        let (scope_dir, kind) = if let Some(target) = self.target {
+            (
+                target.cwd.clone(),
+                DynamicCommandCacheKind::GitScoped {
+                    target: Box::new(target.clone()),
+                    kind: Box::new(kind),
+                },
+            )
+        } else {
+            // Status paths are rebased to the invocation's own prefix.
+            let dir = if kind == DynamicCommandCacheKind::GitChangedPath {
+                super::canonicalize_path(self.current_dir)
+            } else {
+                self.collector.cached_project_root(self.current_dir)
+            };
+            (dir, kind)
+        };
+        let command = self
+            .collector
+            .resolve_command_path("git")
+            .map(|executable| GitCommand {
+                executable,
+                target: self.target.cloned().unwrap_or_else(|| GitTarget {
+                    cwd: self.current_dir.to_owned(),
+                    git_dir: None,
+                    work_tree: None,
+                }),
+            });
+        self.collector.collect_cached_command_candidates(
+            kind,
+            scope_dir,
+            self.token,
+            description,
+            self.cached_only,
+            move || {
+                let Some(command) = command else {
+                    return Ok(Vec::new());
+                };
+                load(&command)
+            },
+        )
+    }
+
+    fn aliases(&self) -> Vec<EnhancedCandidate> {
+        self.cached(value_kind("alias"), "git alias", |git| {
+            let lines = git.lines(&["config", "--get-regexp", "^alias\\."])?;
+            let values = lines
+                .iter()
+                .filter_map(|line| {
+                    line.strip_prefix("alias.")?
+                        .split_whitespace()
+                        .next()
+                        .map(str::to_owned)
+                })
+                .collect();
+            Ok(dedup_sorted(values))
+        })
+    }
+
+    fn revisions(&self, tracking: bool) -> Vec<EnhancedCandidate> {
+        if tracking {
+            return self.cached(value_kind("tracking-revision"), "git revision", |git| {
+                let mut refs = git.lines(&[
+                    "for-each-ref",
+                    "--format=%(refname:strip=2)",
+                    "refs/remotes",
+                ])?;
+                refs.retain(|name| name.contains('/') && !name.ends_with("/HEAD"));
+                Ok(dedup_sorted(refs))
+            });
+        }
+        self.cached(value_kind("revision"), "git revision", |git| {
+            let mut values = git.lines(&[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads",
+                "refs/tags",
+                "refs/remotes",
+            ])?;
+            values.extend([
+                "HEAD".to_string(),
+                "FETCH_HEAD".to_string(),
+                "ORIG_HEAD".to_string(),
+            ]);
+            Ok(dedup_sorted(values))
+        })
+    }
+
+    fn changed_paths(&self) -> Vec<EnhancedCandidate> {
+        let mut candidates = self.cached(
+            DynamicCommandCacheKind::GitChangedPath,
+            "git changed path",
+            |git| {
+                let prefix = runner::collect_stdout(git.command(&["rev-parse", "--show-prefix"]))?;
+                // Remove only Git's record terminator, never filename whitespace.
+                let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
+                let status = runner::collect_stdout(git.command(&["status", "--porcelain", "-z"]))?;
+                Ok(parse_status_porcelain_paths(&status)
+                    .into_iter()
+                    .map(|path| relative_status_path(&path, prefix))
+                    .collect())
+            },
+        );
+        for candidate in &mut candidates {
+            candidate.candidate_type = if candidate.text.ends_with('/') {
+                CandidateType::Directory
+            } else {
+                CandidateType::File
+            };
+        }
+        candidates
+    }
+}
 
 pub(super) fn collect(
-    collector: &super::DynamicCompletionProvider,
+    collector: &DynamicCompletionProvider,
     request: &super::registry::DynamicProviderRequest<'_>,
-) -> Option<Vec<super::EnhancedCandidate>> {
-    use super::*;
-
+) -> Option<Vec<EnhancedCandidate>> {
     let provider = request.provider.as_str();
-    let parsed_command_line = request.parsed_command_line;
-    let current_dir = request.current_dir;
-    let cached_only = request.cache_policy.is_cached_only();
-    let current_token = parsed_command_line.current_token.as_str();
-
+    let parsed = request.parsed_command_line;
+    let query = GitQuery {
+        collector,
+        current_dir: request.current_dir,
+        target: request.git_target,
+        token: &parsed.current_token,
+        cached_only: request.cache_policy.is_cached_only(),
+    };
     Some(match provider {
-        "git.alias" => {
-            collector.collect_git_alias_candidates(current_dir, current_token, cached_only)
+        "git.alias" => query.aliases(),
+        "git.branch" => query.cached(DynamicCommandCacheKind::GitBranch, "git branch", |git| {
+            git.lines(&["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+        }),
+        "git.config_key" => query.cached(value_kind("config-key"), "git config key", |git| {
+            Ok(dedup_sorted(git.lines(&[
+                "config",
+                "--name-only",
+                "--list",
+            ])?))
+        }),
+        "git.checkout_target" => query.cached(value_kind("checkout-target"), "git branch", |git| {
+            git.branches(None)
+        }),
+        "git.changed_path" => query.changed_paths(),
+        "git.remote" => query.cached(DynamicCommandCacheKind::GitRemote, "git remote", |git| {
+            git.lines(&["remote"])
+        }),
+        "git.remote_branch" | "git.push_branch" => {
+            let remote = selected_remote(parsed).map(str::to_owned);
+            let name = remote.as_deref().unwrap_or("*");
+            if provider == "git.remote_branch" {
+                query.cached(
+                    value_kind(&format!("remote-branch:{name}")),
+                    "git remote branch",
+                    move |git| git.remote_branches(remote.as_deref()),
+                )
+            } else {
+                query.cached(
+                    value_kind(&format!("push-branch:{name}")),
+                    "git branch",
+                    move |git| git.branches(remote.as_deref()),
+                )
+            }
         }
-        "git.config_key" => {
-            collector.collect_git_config_key_candidates(current_dir, current_token, cached_only)
-        }
-        "git.branch" => {
-            collector.collect_git_branch_candidates(current_dir, current_token, cached_only)
-        }
-        "git.checkout_target" => collector.collect_git_checkout_target_candidates(
-            current_dir,
-            current_token,
-            cached_only,
+        "git.revision" => query.revisions(request.scope == Some("tracking")),
+        "git.stash" => query.cached(value_kind("stash"), "git stash", |git| {
+            Ok(parse_stash_refs(&git.lines(&["stash", "list"])?))
+        }),
+        "git.tag" => query.cached(value_kind("tag"), "git tag", |git| git.lines(&["tag"])),
+        "git.worktree" => query.cached(
+            DynamicCommandCacheKind::GitWorktree,
+            "git worktree",
+            |git| {
+                Ok(git
+                    .lines(&["worktree", "list", "--porcelain"])?
+                    .into_iter()
+                    .filter_map(|line| line.strip_prefix("worktree ").map(str::to_string))
+                    .collect())
+            },
         ),
-        "git.changed_path" => {
-            collector.collect_git_changed_path_candidates(current_dir, current_token, cached_only)
-        }
-        "git.push_branch" => collector.collect_git_push_branch_candidates(
-            current_dir,
-            selected_remote(parsed_command_line),
-            current_token,
-            cached_only,
-        ),
-        "git.remote" => {
-            collector.collect_git_remote_candidates(current_dir, current_token, cached_only)
-        }
-        "git.remote_branch" => collector.collect_git_remote_branch_candidates(
-            current_dir,
-            selected_remote(parsed_command_line),
-            current_token,
-            cached_only,
-        ),
-        "git.revision" => collector.collect_git_revision_candidates(
-            current_dir,
-            current_token,
-            cached_only,
-            request.scope == Some("tracking"),
-        ),
-        "git.stash" => {
-            collector.collect_git_stash_candidates(current_dir, current_token, cached_only)
-        }
-        "git.tag" => collector.collect_git_tag_candidates(current_dir, current_token, cached_only),
-        "git.worktree" => {
-            collector.collect_git_worktree_candidates(current_dir, current_token, cached_only)
-        }
         _ => {
-            return platform::collect(
+            return super::platform::collect(
                 collector,
                 provider,
-                parsed_command_line,
-                current_dir,
-                cached_only,
+                parsed,
+                request.current_dir,
+                query.cached_only,
             );
         }
     })
@@ -90,513 +287,33 @@ pub(super) fn selected_remote(parsed_command_line: &super::ParsedCommandLine) ->
 }
 
 impl DynamicCompletionProvider {
-    /// One case the declarative JSON path (`completions/git.json`) cannot
-    /// express, so this still handles it by hand: the bare subcommand
-    /// position (`git co<TAB>`), where a user-defined git alias should
-    /// complete alongside the built-in subcommand names.
-    /// `argument_type_for_completion_context` never resolves a `Dynamic`
-    /// provider for `CompletionContext::SubCommand`, by design (that
-    /// position lists subcommand *names*, not argument values), so there is
-    /// no JSON equivalent to fall back to here.
-    ///
-    /// Every other position - every `CompletionContext::Argument`, the
-    /// inferred-subcommand case, and every option value (including
-    /// `git restore -s/--source`, which `completions/git.json` already
-    /// declares as `Dynamic { provider: "git.revision" }` on that option) -
-    /// is declared directly in `completions/git.json` and reaches the same
-    /// `collect_git_*_candidates` methods this file used to dispatch to by
-    /// hand. `completion::integrated::tests::
-    /// every_hand_dispatched_git_argument_case_matches_the_declared_json_provider`
-    /// is what proved that removal safe; extend it before removing a case
-    /// from here.
+    /// A bare subcommand can offer aliases alongside the JSON command names.
     pub(crate) fn collect_git_candidates(
         &self,
-        parsed_command_line: &ParsedCommandLine,
+        parsed: &ParsedCommandLine,
         current_dir: &Path,
         cache_policy: CachePolicy,
+        target: Option<&GitTarget>,
     ) -> Vec<EnhancedCandidate> {
-        let cached_only = cache_policy.is_cached_only();
-        let current_token = parsed_command_line.current_token.as_str();
-
-        if parsed_command_line.subcommand_path.is_empty()
-            && matches!(
-                parsed_command_line.completion_context,
-                CompletionContext::SubCommand
-            )
+        // A first argument without a static prefix uses the declared git.alias
+        // provider, which lets a cold Tab wait for its first result.
+        if !parsed.subcommand_path.is_empty()
+            || !matches!(parsed.completion_context, CompletionContext::SubCommand)
         {
-            return self
-                .collect_git_alias_candidates(current_dir, current_token, cached_only)
-                .into_iter()
-                .map(|mut candidate| {
-                    candidate.candidate_type = CandidateType::SubCommand;
-                    candidate
-                })
-                .collect();
+            return Vec::new();
         }
-
-        Vec::new()
-    }
-
-    fn collect_git_branch_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        self.collect_cached_command_candidates(
-            DynamicCommandCacheKind::GitBranch,
-            scope_dir,
-            current_token,
-            "git branch",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-
-                    run_command_lines(
-                        &command_path,
-                        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
-                        &current_dir,
-                    )
-                }
-            },
-        )
-    }
-    fn collect_git_remote_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        self.collect_cached_command_candidates(
-            DynamicCommandCacheKind::GitRemote,
-            scope_dir,
-            current_token,
-            "git remote",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-
-                    run_command_lines(&command_path, &["remote"], &current_dir)
-                }
-            },
-        )
-    }
-    fn collect_git_worktree_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        self.collect_cached_command_candidates(
-            DynamicCommandCacheKind::GitWorktree,
-            scope_dir,
-            current_token,
-            "git worktree",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-
-                    Ok(run_command_lines(
-                        &command_path,
-                        &["worktree", "list", "--porcelain"],
-                        &current_dir,
-                    )?
-                    .into_iter()
-                    .filter_map(|line| line.strip_prefix("worktree ").map(str::to_string))
-                    .collect())
-                }
-            },
-        )
-    }
-    fn collect_git_checkout_target_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        self.collect_cached_value_candidates(
-            "git",
-            "checkout-target",
-            scope_dir,
-            current_token,
-            "git branch",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-                    let mut values = run_command_lines(
-                        &command_path,
-                        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
-                        &current_dir,
-                    )?;
-                    values.extend(parse_remote_branches(
-                        &run_command_lines(
-                            &command_path,
-                            &["for-each-ref", "--format=%(refname:short)", "refs/remotes"],
-                            &current_dir,
-                        )?,
-                        None,
-                    ));
-                    Ok(dedup_sorted(values))
-                }
-            },
-        )
-    }
-    /// User-defined git aliases (`git config --get-regexp ^alias.`), surfaced at
-    /// the subcommand position (`git co<TAB>`).
-    fn collect_git_alias_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        self.collect_cached_value_candidates(
-            "git",
-            "alias",
-            scope_dir,
-            current_token,
-            "git alias",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-                    let lines = run_command_lines(
-                        &command_path,
-                        &["config", "--get-regexp", "^alias\\."],
-                        &current_dir,
-                    )?;
-                    let mut values = Vec::new();
-                    for line in lines {
-                        // e.g. "alias.co checkout" -> "co"
-                        if let Some(rest) = line.strip_prefix("alias.")
-                            && let Some(name) = rest.split_whitespace().next()
-                        {
-                            values.push(name.to_string());
-                        }
-                    }
-                    Ok(dedup_sorted(values))
-                }
-            },
-        )
-    }
-    /// Existing git config keys (`git config --name-only --list`), for
-    /// `git config <key>` completion.
-    fn collect_git_config_key_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        self.collect_cached_value_candidates(
-            "git",
-            "config-key",
-            scope_dir,
-            current_token,
-            "git config key",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-                    let lines = run_command_lines(
-                        &command_path,
-                        &["config", "--name-only", "--list"],
-                        &current_dir,
-                    )?;
-                    Ok(dedup_sorted(lines))
-                }
-            },
-        )
-    }
-    fn collect_git_remote_branch_candidates(
-        &self,
-        current_dir: &Path,
-        remote: Option<&str>,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        let remote = remote.map(str::to_string);
-        let value_kind = format!(
-            "remote-branch:{}",
-            remote
-                .as_deref()
-                .filter(|value| !value.is_empty())
-                .unwrap_or("*")
-        );
-        self.collect_cached_value_candidates(
-            "git",
-            &value_kind,
-            scope_dir,
-            current_token,
-            "git remote branch",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-                    Ok(parse_remote_branches(
-                        &run_command_lines(
-                            &command_path,
-                            &["for-each-ref", "--format=%(refname:short)", "refs/remotes"],
-                            &current_dir,
-                        )?,
-                        remote.as_deref(),
-                    ))
-                }
-            },
-        )
-    }
-    fn collect_git_push_branch_candidates(
-        &self,
-        current_dir: &Path,
-        remote: Option<&str>,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        let remote = remote.map(str::to_string);
-        let value_kind = format!(
-            "push-branch:{}",
-            remote
-                .as_deref()
-                .filter(|value| !value.is_empty())
-                .unwrap_or("*")
-        );
-        self.collect_cached_value_candidates(
-            "git",
-            &value_kind,
-            scope_dir,
-            current_token,
-            "git branch",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-                    let mut values = run_command_lines(
-                        &command_path,
-                        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
-                        &current_dir,
-                    )?;
-                    values.extend(parse_remote_branches(
-                        &run_command_lines(
-                            &command_path,
-                            &["for-each-ref", "--format=%(refname:short)", "refs/remotes"],
-                            &current_dir,
-                        )?,
-                        remote.as_deref(),
-                    ));
-                    Ok(dedup_sorted(values))
-                }
-            },
-        )
-    }
-    fn collect_git_revision_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-        tracking: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        self.collect_cached_value_candidates(
-            "git",
-            if tracking {
-                "tracking-revision"
-            } else {
-                "revision"
-            },
-            scope_dir,
-            current_token,
-            "git revision",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-                    if tracking {
-                        let mut refs = run_command_lines(
-                            &command_path,
-                            &[
-                                "for-each-ref",
-                                "--format=%(refname:strip=2)",
-                                "refs/remotes",
-                            ],
-                            &current_dir,
-                        )?;
-                        refs.retain(|name| name.contains('/') && !name.ends_with("/HEAD"));
-                        return Ok(dedup_sorted(refs));
-                    }
-                    let mut values = run_command_lines(
-                        &command_path,
-                        &[
-                            "for-each-ref",
-                            "--format=%(refname:short)",
-                            "refs/heads",
-                            "refs/tags",
-                            "refs/remotes",
-                        ],
-                        &current_dir,
-                    )?;
-                    values.extend([
-                        "HEAD".to_string(),
-                        "FETCH_HEAD".to_string(),
-                        "ORIG_HEAD".to_string(),
-                    ]);
-                    Ok(dedup_sorted(values))
-                }
-            },
-        )
-    }
-    fn collect_git_tag_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        self.collect_cached_value_candidates(
-            "git",
-            "tag",
-            scope_dir,
-            current_token,
-            "git tag",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-                    run_command_lines(&command_path, &["tag"], &current_dir)
-                }
-            },
-        )
-    }
-    fn collect_git_stash_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let scope_dir = self.cached_project_root(current_dir);
-        let command_path = self.resolve_command_path("git");
-        self.collect_cached_value_candidates(
-            "git",
-            "stash",
-            scope_dir,
-            current_token,
-            "git stash",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-                    Ok(parse_stash_refs(&run_command_lines(
-                        &command_path,
-                        &["stash", "list"],
-                        &current_dir,
-                    )?))
-                }
-            },
-        )
-    }
-    fn collect_git_changed_path_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        // The cached values are rebased to this invocation directory.
-        let scope_dir = super::canonicalize_path(current_dir);
-        let command_path = self.resolve_command_path("git");
-        self.collect_cached_value_candidates(
-            "git",
-            "changed-path",
-            scope_dir,
-            current_token,
-            "git changed path",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-                    let prefix = run_command_stdout(
-                        &command_path,
-                        &["rev-parse", "--show-prefix"],
-                        &current_dir,
-                    )?;
-                    // Remove only Git's record terminator, never filename whitespace.
-                    let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
-                    let paths = parse_status_porcelain_paths(&run_command_stdout(
-                        &command_path,
-                        &["status", "--porcelain", "-z"],
-                        &current_dir,
-                    )?);
-                    Ok(paths
-                        .into_iter()
-                        .map(|path| relative_status_path(&path, prefix))
-                        .collect())
-                }
-            },
-        )
-        .into_iter()
-        .map(|mut candidate| {
-            candidate.candidate_type = if candidate.text.ends_with('/') {
-                CandidateType::Directory
-            } else {
-                CandidateType::File
-            };
-            candidate
-        })
-        .collect()
+        let query = GitQuery {
+            collector: self,
+            current_dir,
+            target,
+            token: &parsed.current_token,
+            cached_only: cache_policy.is_cached_only(),
+        };
+        let mut candidates = query.aliases();
+        for candidate in &mut candidates {
+            candidate.candidate_type = CandidateType::SubCommand;
+        }
+        candidates
     }
 }
 
@@ -696,6 +413,37 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn git_background_queries_keep_paths_separate_and_disable_optional_locks() {
+        let git = GitCommand {
+            executable: "git".into(),
+            target: GitTarget {
+                cwd: "cwd".into(),
+                git_dir: Some("repo b/.git".into()),
+                work_tree: Some("repo b".into()),
+            },
+        };
+        let cmd = git.command(&["status", "--porcelain", "-z"]);
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("cwd")));
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [
+                "--git-dir",
+                "repo b/.git",
+                "--work-tree",
+                "repo b",
+                "status",
+                "--porcelain",
+                "-z"
+            ]
+        );
+        assert!(
+            cmd.get_envs()
+                .any(|(key, value)| key == "GIT_OPTIONAL_LOCKS"
+                    && value == Some(std::ffi::OsStr::new("0")))
+        );
+    }
+
+    #[test]
     fn changed_paths_preserve_whitespace_and_rename_destination() {
         assert_eq!(
             parse_status_porcelain_paths("??  padded.txt \0??    \0R   new.txt \0old.txt\0"),
@@ -742,24 +490,34 @@ mod tests {
         let provider = DynamicCompletionProvider::new(Environment::new_isolated());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         provider.runtime.set_notifier(tx);
+        let changed_paths = |current_dir: &Path, token: &str, cached_only| {
+            GitQuery {
+                collector: &provider,
+                current_dir,
+                target: None,
+                token,
+                cached_only,
+            }
+            .changed_paths()
+        };
         for (cwd, expected) in [
             (&root, vec!["root.txt", "sub/deleted.txt", "sub/nested.txt"]),
             (&sub, vec!["../root.txt", "deleted.txt", "nested.txt"]),
             (&root, vec!["root.txt", "sub/deleted.txt", "sub/nested.txt"]),
         ] {
-            let mut values = provider.collect_git_changed_path_candidates(cwd, "", false);
+            let mut values = changed_paths(cwd, "", false);
             if values.is_empty() {
                 tokio::time::timeout(Duration::from_secs(5), rx.recv())
                     .await
                     .unwrap()
                     .unwrap();
-                values = provider.collect_git_changed_path_candidates(cwd, "", true);
+                values = changed_paths(cwd, "", true);
             }
             let mut texts: Vec<_> = values.into_iter().map(|c| c.text).collect();
             texts.sort();
             assert_eq!(texts, expected, "cwd={cwd:?}");
         }
-        let values = provider.collect_git_changed_path_candidates(&sub, "nest", true);
+        let values = changed_paths(&sub, "nest", true);
         assert_eq!(
             values.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
             vec!["nested.txt"]

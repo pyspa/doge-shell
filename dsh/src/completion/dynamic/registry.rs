@@ -12,6 +12,7 @@ pub(crate) struct DynamicProviderRequest<'a> {
     pub(super) scope: Option<&'a str>,
     pub(super) parsed_command_line: &'a ParsedCommandLine,
     pub(super) current_dir: &'a Path,
+    pub(super) git_target: Option<&'a git::GitTarget>,
     pub(super) cache_policy: CachePolicy,
 }
 

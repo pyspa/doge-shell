@@ -70,12 +70,20 @@ pub(super) struct ExternalCompletionCacheEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum DynamicCommandCacheKind {
+    GitScoped {
+        target: Box<super::git::GitTarget>,
+        kind: Box<DynamicCommandCacheKind>,
+    },
     GitBranch,
+    GitChangedPath,
     GitRemote,
     GitWorktree,
     KubectlContext,
     KubectlNamespace,
-    CommandValue { command: String, value_kind: String },
+    CommandValue {
+        command: String,
+        value_kind: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

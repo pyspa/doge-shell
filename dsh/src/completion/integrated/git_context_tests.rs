@@ -19,11 +19,19 @@ fn git_global_option_values_preserve_subcommand_and_option_context() {
     for (input, subcommand) in [
         ("git -c color.ui=false commit --a", "commit"),
         ("git -C /somewhere switch topic", "switch"),
+        (
+            "git --git-dir repo/.git --work-tree repo switch topic",
+            "switch",
+        ),
+        (
+            "git --namespace topic --work-tree=repo checkout foo",
+            "checkout",
+        ),
     ] {
         let parsed = engine.convert_to_parsed_command_line(input, input.len());
         assert_eq!(parsed.subcommand_path, vec![subcommand], "{input}");
     }
-    for input in ["git -C ", "git -C 2>/dev/null re"] {
+    for input in ["git -C ", "git -C 2>/dev/null re", "git --work-tree re"] {
         let parsed = engine.convert_to_parsed_command_line(input, input.len());
         assert!(
             matches!(
@@ -383,6 +391,250 @@ async fn git_directory_options_scope_dynamic_paths_and_cached_ghosts() {
 }
 
 #[tokio::test]
+async fn git_inline_home_is_literal_while_a_separate_home_expands() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    fs::create_dir_all(home.join("repo-home")).unwrap();
+    fs::create_dir_all(root.join("~/repo-literal")).unwrap();
+    let engine = engine();
+    engine
+        .environment
+        .write()
+        .set_shell_var("HOME".into(), home.display().to_string());
+    for (input, expected) in [
+        ("git --work-tree=~/rep", "repo-literal"),
+        ("sudo git --git-dir=~/rep", "repo-literal"),
+        ("git --work-tree ~/rep", "repo-home"),
+    ] {
+        let result = engine.complete(input, input.len(), &root, 100, None).await;
+        let paths: Vec<_> = result
+            .candidates
+            .iter()
+            .map(|c| c.text.trim_end_matches('/'))
+            .collect();
+        assert_eq!(paths, [format!("~/{expected}")], "{input}");
+        let (filesystem, _, _) = engine
+            .filesystem_context_for_input(input, input.len(), &root)
+            .unwrap();
+        assert!(
+            filesystem
+                .lookup_directory("~", true)
+                .join(expected)
+                .is_dir(),
+            "{input}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn git_dir_accepts_directories_and_gitfiles_but_not_ordinary_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(
+        &root,
+        &["init", "-q", "--separate-git-dir=metadata", "work"],
+    );
+    let work = root.join("work");
+    assert!(work.join(".git").is_file());
+    fs::write(work.join(".gitignore"), "").unwrap();
+    git(&work, &["commit", "--allow-empty", "-qm", "fixture"]);
+    git(&work, &["branch", "zzgitfile"]);
+    let engine = engine();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    engine.set_notifier(tx);
+    for (input, expected) in [
+        ("git --git-dir=work/.gi", "work/.git"),
+        ("git --git-dir met", "metadata"),
+    ] {
+        let result = engine.complete(input, input.len(), &root, 100, None).await;
+        assert!(
+            result
+                .candidates
+                .iter()
+                .any(|c| c.text.trim_end_matches('/') == expected),
+            "{input}: {result:?}"
+        );
+        assert!(
+            !result
+                .candidates
+                .iter()
+                .any(|c| c.text.ends_with(".gitignore"))
+        );
+    }
+    settle(
+        &engine,
+        &mut rx,
+        "git --git-dir=work/.git switch zzgit",
+        &root,
+        "zzgitfile",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn git_explicit_targets_partition_refs_worktrees_and_ghosts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo b");
+    fs::create_dir(&repo).unwrap();
+    for (cwd, suffix) in [(&root, "local"), (&repo, "other")] {
+        git(cwd, &["init", "-q"]);
+        git(cwd, &["commit", "--allow-empty", "-qm", "fixture"]);
+        git(cwd, &["branch", &format!("zzbranch_{suffix}")]);
+        git(
+            cwd,
+            &["config", &format!("alias.zzalias{suffix}"), "status"],
+        );
+        fs::write(cwd.join(format!("zzprobe_{suffix}")), "").unwrap();
+    }
+    let engine = engine();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    engine.set_notifier(tx);
+    for (prefix, expected) in [
+        ("git", "zzbranch_local"),
+        (
+            "git --git-dir='repo b/.git' --work-tree='repo b'",
+            "zzbranch_other",
+        ),
+        ("git --git-dir 'repo b/.git'", "zzbranch_other"),
+        (
+            r"sudo git --git-dir 2>log repo\ b/.git --work-tree repo\ b",
+            "zzbranch_other",
+        ),
+        ("git --work-tree='repo b'", "zzbranch_local"),
+        (
+            "git --git-dir=.git --work-tree=. -C 'repo b'",
+            "zzbranch_other",
+        ),
+        (
+            "git -C 'repo b' --git-dir=../.git --work-tree=..",
+            "zzbranch_local",
+        ),
+        (
+            "git --git-dir=.git --git-dir='repo b/.git'",
+            "zzbranch_other",
+        ),
+        ("git", "zzbranch_local"),
+    ] {
+        let input = format!("{prefix} switch zzbranch_");
+        let result = settle(&engine, &mut rx, &input, &root, expected).await;
+        assert_eq!(
+            result
+                .candidates
+                .iter()
+                .filter(|c| c.text.starts_with("zzbranch_"))
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            [expected],
+            "{input}"
+        );
+        assert_eq!(
+            engine.ghost_completion(&input, input.len(), &root, None),
+            Some(format!("{prefix} switch {expected}")),
+            "{input}"
+        );
+    }
+    for (prefix, expected) in [
+        (
+            "git --git-dir='repo b/.git' --work-tree='repo b' checkout --",
+            "zzprobe_other",
+        ),
+        ("sudo git --work-tree 'repo b' checkout --", "zzprobe_other"),
+        ("git --git-dir='repo b/.git' checkout --", "zzprobe_local"),
+        (
+            "git --work-tree='repo b' --work-tree=. checkout --",
+            "zzprobe_local",
+        ),
+        (
+            "git --git-dir='repo b/.git' --work-tree='repo b' status >",
+            "zzprobe_local",
+        ),
+        ("git --work-tree=missing status >", "zzprobe_local"),
+        (
+            "git --git-dir=.git --work-tree='repo b' add",
+            "zzprobe_other",
+        ),
+        ("git --git-dir=.git --work-tree=. add", "zzprobe_local"),
+    ] {
+        let input = format!("{prefix} zzprobe_");
+        let result = settle(&engine, &mut rx, &input, &root, expected).await;
+        assert!(
+            result
+                .candidates
+                .iter()
+                .all(|c| !c.text.starts_with("zzprobe_") || c.text == expected),
+            "{input}: {:?}",
+            result.candidates
+        );
+        let (fs, _, _) = engine
+            .filesystem_context_for_input(&input, input.len(), &root)
+            .unwrap();
+        let cwd = if expected == "zzprobe_local" {
+            &root
+        } else {
+            &repo
+        };
+        assert_eq!(fs.current_dir().canonicalize().unwrap(), *cwd, "{input}");
+    }
+    let input = "git --git-dir='repo b/.git' zzalias";
+    fs::write(root.join("zzalias-file"), "").unwrap();
+    let first = engine.complete(input, input.len(), &root, 100, None).await;
+    assert_eq!(
+        first.disposition,
+        CompletionDisposition::Pending,
+        "{first:?}"
+    );
+    let result = settle(&engine, &mut rx, input, &root, "zzaliasother").await;
+    assert!(
+        !result
+            .candidates
+            .iter()
+            .any(|c| matches!(c.text.as_str(), "zzaliaslocal" | "zzalias-file"))
+    );
+
+    // Nested completions only inspect local files. Use the same tree as TAB.
+    let input = "echo $(git --work-tree='repo b' checkout -- zzprobe_)";
+    let result = engine
+        .complete(input, input.len() - 1, &root, 100, None)
+        .await;
+    assert!(
+        result.candidates.iter().any(|c| c.text == "zzprobe_other"),
+        "{result:?}"
+    );
+
+    // If Git starts inside the selected tree, paths stay relative to that subdirectory.
+    let input = "git -C 'repo b' --git-dir=../.git --work-tree=.. checkout -- zzprobe_";
+    let result = engine.complete(input, input.len(), &root, 100, None).await;
+    assert!(
+        result.candidates.iter().any(|c| c.text == "zzprobe_other"),
+        "{result:?}"
+    );
+    let input = "git --work-tree='repo b' --git-dir=re";
+    let (filesystem, _, _) = engine
+        .filesystem_context_for_input(input, input.len(), &root)
+        .unwrap();
+    assert_eq!(filesystem.current_dir(), root);
+
+    for input in [
+        "git --git-dir=missing switch zzbranch_",
+        "git --work-tree missing checkout -- zzprobe_",
+    ] {
+        let result = engine.complete(input, input.len(), &root, 100, None).await;
+        assert!(
+            result.candidates.is_empty(),
+            "{input}: {:?}",
+            result.candidates
+        );
+        assert!(
+            engine
+                .ghost_completion(input, input.len(), &root, None)
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
 async fn external_git_completion_receives_original_cwd() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -402,6 +654,10 @@ async fn external_git_completion_receives_original_cwd() {
         .find(|c| c.text == "zz-context")
         .unwrap();
     assert_eq!(candidate.description.as_deref(), root.to_str());
+    // A previously unknown subcommand may come from an external Git plugin.
+    fs::write(root.join("zz-local-file"), "").unwrap();
+    let result = settle(&engine, &mut rx, "git zz-", &root, "zz-context").await;
+    assert!(!result.candidates.iter().any(|c| c.text == "zz-local-file"));
 }
 
 #[tokio::test]

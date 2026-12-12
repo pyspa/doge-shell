@@ -287,9 +287,12 @@ pub(super) fn collect_git_dynamic_candidates(
     parsed: &ParsedCommandLine,
     cache_policy: CachePolicy,
 ) -> Vec<EnhancedCandidate> {
-    engine
-        .dynamic
-        .collect_git_candidates(parsed, request.current_dir, cache_policy)
+    engine.dynamic.collect_git_candidates(
+        parsed,
+        request.current_dir,
+        cache_policy,
+        request.git_target,
+    )
 }
 
 pub(super) fn collect_docker_dynamic_candidates(

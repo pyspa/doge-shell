@@ -100,11 +100,15 @@ impl IntegratedCompletionEngine {
                 .as_ref()
                 .map(|component| (component.raw_query().to_owned(), component.query()));
             let mut filesystem = self.filesystem_context(current_dir);
-            let steps = self.git_directory_steps(&target);
+            let Some(steps) = self.git_directory_steps(&target) else {
+                return CompletionResult::suppressed();
+            };
+            let target = target.into_owned();
             let paths = tokio::task::spawn_blocking(move || {
-                if git_directory::apply_git_directory_steps(&mut filesystem, steps).is_none() {
+                if steps.apply(&mut filesystem).is_none() {
                     return Vec::new();
                 }
+                let filesystem = filesystem.for_cursor(&target);
                 if let Some((raw, query)) = component_query {
                     return path_component::directory_matches(&raw, &query, &filesystem);
                 }

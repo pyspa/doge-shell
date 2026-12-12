@@ -273,11 +273,12 @@ impl IntegratedCompletionEngine {
         &self,
         component: &PathComponent,
         current_dir: &Path,
+        target: &ParsedCommandLine,
     ) -> Vec<EnhancedCandidate> {
         directory_matches(
             component.raw_query(),
             &component.query(),
-            &self.filesystem_context(current_dir),
+            &self.filesystem_context(current_dir).for_cursor(target),
         )
         .into_iter()
         .map(|candidate| self.convert_to_enhanced_candidate(candidate))

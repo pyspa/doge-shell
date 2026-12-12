@@ -206,6 +206,7 @@ fn every_registered_provider_has_a_dispatch_arm() {
                     &parsed,
                     &current_dir,
                     CachePolicy::CachedOnly,
+                    None,
                 )
                 .is_some(),
             "registered provider '{}' ({:?}) has no dispatch arm",
@@ -230,6 +231,7 @@ fn unknown_provider_is_not_registered_or_dispatched() {
                 &parsed,
                 &current_dir,
                 CachePolicy::CachedOnly,
+                None,
             )
             .is_none()
     );
@@ -761,6 +763,7 @@ fn wireguard_config_completion_does_not_block_the_key_handler() {
         &parsed("wg-quick up wg"),
         dir.path(),
         CachePolicy::CachedOnly,
+        None,
     );
     assert!(
         cached_only.is_empty(),
@@ -773,6 +776,7 @@ fn wireguard_config_completion_does_not_block_the_key_handler() {
         &parsed("wg-quick up wg"),
         dir.path(),
         CachePolicy::RefreshInBackground,
+        None,
     );
     assert!(cold.is_empty(), "cold provider must not block TAB");
 
@@ -784,6 +788,7 @@ fn wireguard_config_completion_does_not_block_the_key_handler() {
                 &parsed("wg-quick up wg"),
                 dir.path(),
                 CachePolicy::CachedOnly,
+                None,
             )
             .iter()
             .any(|candidate| candidate.text == "wg0")
@@ -814,6 +819,7 @@ fn journalctl_user_unit_completion_queries_user_systemd_units() {
         &parsed("journalctl --user-unit ssh"),
         dir.path(),
         CachePolicy::RefreshInBackground,
+        None,
     );
     assert!(cold.is_empty(), "cold provider must not block TAB");
     assert!(wait_until(Duration::from_secs(20), || {
@@ -824,6 +830,7 @@ fn journalctl_user_unit_completion_queries_user_systemd_units() {
                 &parsed("journalctl --user-unit ssh"),
                 dir.path(),
                 CachePolicy::CachedOnly,
+                None,
             )
             .iter()
             .any(|candidate| candidate.text == "ssh.service")
@@ -834,6 +841,7 @@ fn journalctl_user_unit_completion_queries_user_systemd_units() {
         &parsed("journalctl --user-unit ssh"),
         dir.path(),
         CachePolicy::CachedOnly,
+        None,
     );
 
     assert!(
@@ -993,6 +1001,7 @@ fn erase_completion_only_offers_names_in_the_target_command() {
             &parsed(input),
             Path::new("."),
             CachePolicy::RefreshInBackground,
+            None,
         );
         assert_eq!(
             candidates
@@ -1030,6 +1039,7 @@ fn shell_state_dynamic_providers_read_environment_maps() {
                 &parsed("unalias g"),
                 Path::new("/tmp"),
                 CachePolicy::RefreshInBackground,
+                None,
             )
             .iter()
             .any(|candidate| candidate.text == "gs")
@@ -1042,6 +1052,7 @@ fn shell_state_dynamic_providers_read_environment_maps() {
                 &parsed("abbr -e gc"),
                 Path::new("/tmp"),
                 CachePolicy::RefreshInBackground,
+                None,
             )
             .iter()
             .any(|candidate| candidate.text == "gco")
@@ -1054,6 +1065,7 @@ fn shell_state_dynamic_providers_read_environment_maps() {
                 &parsed("unset DOGESH_TEST"),
                 Path::new("/tmp"),
                 CachePolicy::RefreshInBackground,
+                None,
             )
             .iter()
             .any(|candidate| candidate.text == "DOGESH_TEST_ENV")
@@ -1489,6 +1501,7 @@ fn docker_compose_service_completion_uses_standalone_explicit_file_option() {
         &parsed,
         dir.path(),
         CachePolicy::RefreshInBackground,
+        None,
     );
 
     assert!(

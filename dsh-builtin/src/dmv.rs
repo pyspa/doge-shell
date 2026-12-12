@@ -9,6 +9,9 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+mod pattern;
+use pattern::parse_pattern;
+
 /// Built-in dmv command description
 pub fn description() -> &'static str {
     "Rename files with your editor"
@@ -95,6 +98,8 @@ Pattern Syntax:
   Use glob patterns with capture groups in parentheses
   * matches any characters except /
   ** matches any characters including /
+  A leading **/ searches regular files here and below, without following links.
+  Use (**/) to capture their relative directory (including its final slash).
   ? matches any single character
   [abc] matches any character in the set
   
@@ -106,7 +111,8 @@ Examples:
   dmv '(*).txt' '$1.bak'       # Rename all .txt files to .bak
   dmv '(*).txt' '$1.backup'     # Add .backup extension to .txt files
   dmv 'IMG_(*).jpg' 'photo_$1.jpg'  # Rename IMG_*.jpg to photo_*.jpg
-  dmv -n '*.log' 'old_*.log'    # Dry run: show what would be renamed
+  dmv -n '**/(*).log' 'old_$1.log'  # Preview changes in each original directory
+  dmv '(**/)(*).jpg' '$1new-$2.jpg' # Captured paths are relative to the working directory
 
 For safety, targets cannot be parents of other targets. Even with -f, a
 hard link to another source is treated as that source and cannot be replaced.
@@ -125,8 +131,20 @@ fn execute_dmv(
     verbose: bool,
     force: bool,
 ) -> Result<usize, String> {
-    // Parse the pattern to extract glob pattern and capture groups
-    let (glob_pattern, capture_regex) = parse_pattern(pattern)?;
+    // The scan visits each directory separately and matches basenames.
+    let captured = pattern.strip_prefix("(**/)");
+    let tail = captured.or_else(|| pattern.strip_prefix("**/"));
+    let (mut glob_pattern, capture_regex) = parse_pattern(tail.unwrap_or(pattern))?;
+    if tail.is_some() {
+        glob_pattern.insert_str(0, "**/");
+    }
+    let path_capture = if captured.is_some() {
+        let root =
+            std::env::current_dir().map_err(|e| format!("Failed to get current directory: {e}"))?;
+        Some((root, parse_pattern(pattern)?.1))
+    } else {
+        None
+    };
 
     // Find all matching files
     let matches = find_matching_files(&glob_pattern)?;
@@ -141,7 +159,22 @@ fn execute_dmv(
     // Generate rename operations
     let mut rename_ops = Vec::new();
     for file_path in matches {
-        if let Some(new_name) = generate_replacement(&file_path, &capture_regex, replacement)? {
+        // Moving a directory would invalidate subsequent operations below it.
+        if tail.is_some()
+            && !file_path
+                .symlink_metadata()
+                .map_err(|e| format!("Cannot inspect {}: {e}", file_path.display()))?
+                .is_file()
+        {
+            continue;
+        }
+        let target = if let Some((root, matcher)) = &path_capture {
+            let relative = file_path.strip_prefix(root).map_err(|e| e.to_string())?;
+            replace_name(root, relative.as_os_str(), matcher, replacement)?
+        } else {
+            generate_replacement(&file_path, &capture_regex, replacement)?
+        };
+        if let Some(new_name) = target {
             rename_ops.push((file_path, new_name));
         }
     }
@@ -195,92 +228,6 @@ fn execute_dmv(
     }
 
     Ok(count)
-}
-
-fn parse_pattern(pattern: &str) -> Result<(String, Regex), String> {
-    let mut glob_pattern = String::new();
-    let mut regex_pattern = String::from("^");
-    let mut chars = pattern.chars().peekable();
-    let mut _capture_count = 0;
-
-    while let Some(ch) = chars.next() {
-        match ch {
-            '(' => {
-                // Start of capture group
-                _capture_count += 1;
-                glob_pattern.push('*');
-                regex_pattern.push('(');
-
-                // Find the matching closing parenthesis
-                let mut paren_count = 1;
-                let mut capture_content = String::new();
-
-                for inner_ch in chars.by_ref() {
-                    if inner_ch == '(' {
-                        paren_count += 1;
-                    } else if inner_ch == ')' {
-                        paren_count -= 1;
-                        if paren_count == 0 {
-                            break;
-                        }
-                    }
-                    capture_content.push(inner_ch);
-                }
-
-                if paren_count != 0 {
-                    return Err("Unmatched parentheses in pattern".to_string());
-                }
-
-                // Convert glob pattern inside parentheses to regex
-                let inner_regex = glob_to_regex(&capture_content)?;
-                regex_pattern.push_str(&inner_regex);
-                regex_pattern.push(')');
-            }
-            '*' => {
-                if chars.peek() == Some(&'*') {
-                    chars.next(); // consume second *
-                    glob_pattern.push_str("**");
-                    regex_pattern.push_str(".*");
-                } else {
-                    glob_pattern.push('*');
-                    regex_pattern.push_str("[^/]*");
-                }
-            }
-            '?' => {
-                glob_pattern.push('?');
-                regex_pattern.push_str("[^/]");
-            }
-            '[' => {
-                glob_pattern.push('[');
-                regex_pattern.push('[');
-
-                // Copy character class
-                for class_ch in chars.by_ref() {
-                    glob_pattern.push(class_ch);
-                    regex_pattern.push(class_ch);
-                    if class_ch == ']' {
-                        break;
-                    }
-                }
-            }
-            '.' | '^' | '$' | '+' | '{' | '}' | '|' | '\\' => {
-                // Escape regex special characters
-                glob_pattern.push(ch);
-                regex_pattern.push('\\');
-                regex_pattern.push(ch);
-            }
-            _ => {
-                glob_pattern.push(ch);
-                regex_pattern.push(ch);
-            }
-        }
-    }
-
-    regex_pattern.push('$');
-
-    let regex = Regex::new(&regex_pattern).map_err(|e| format!("Invalid pattern: {e}"))?;
-
-    Ok((glob_pattern, regex))
 }
 
 fn glob_to_regex(glob: &str) -> Result<String, String> {
@@ -442,6 +389,16 @@ fn generate_replacement(
     replacement: &str,
 ) -> Result<Option<PathBuf>, String> {
     let file_name = file_path.file_name().ok_or("Invalid file path")?;
+    let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
+    replace_name(parent, file_name, capture_regex, replacement)
+}
+
+fn replace_name(
+    parent: &Path,
+    file_name: &std::ffi::OsStr,
+    capture_regex: &Regex,
+    replacement: &str,
+) -> Result<Option<PathBuf>, String> {
     // Match the same text as the directory scan, but never construct a
     // destination from a lossy capture, even with --force.
     let text = file_name.to_string_lossy();
@@ -469,14 +426,7 @@ fn generate_replacement(
     }
     result.push_str(&replacement[start..]);
 
-    // Construct new path
-    let new_path = if let Some(parent) = file_path.parent() {
-        parent.join(result)
-    } else {
-        PathBuf::from(result)
-    };
-
-    Ok(Some(new_path))
+    Ok(Some(parent.join(result)))
 }
 
 type Sources<'a> = HashMap<(u64, u64), Option<&'a Path>>;

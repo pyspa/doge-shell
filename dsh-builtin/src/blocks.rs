@@ -407,6 +407,11 @@ fn parse_list_options(args: &[String]) -> Result<BlocksOptions, String> {
         index += 1;
     }
 
+    // The persistent event ledger has no watch state.
+    if watched && scope == BlockScope::Persistent {
+        return Err("--watched requires session scope".to_string());
+    }
+
     Ok(BlocksOptions {
         mode: BlocksMode::List {
             limit,
@@ -709,6 +714,7 @@ fn help_text() -> &'static str {
         "\n",
         "Commands:\n",
         "  list [--limit N] [--failed] [--watched] [--json] [--scope session|persistent]\n",
+        "    --watched is only available in session scope.\n",
         "  show <N> [--stdout|--stderr|--all]        Show a command block\n",
         "  export [--range N..M|--ids A,B|--last N] [-o FILE] [--title T] [--ai]\n",
         "                                            Export blocks as a Markdown runbook\n",

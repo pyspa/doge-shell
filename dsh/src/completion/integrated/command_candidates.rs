@@ -38,7 +38,7 @@ impl IntegratedCompletionEngine {
             .then(|| self.runtime.clone())
     }
 
-    pub(super) fn current_cache_scope(&self, current_dir: &Path) -> u64 {
+    pub(super) fn current_cache_scope(&self, current_dir: &Path, max_results: usize) -> u64 {
         use std::hash::{Hash, Hasher};
         let environment = self.environment.read();
         let mut scope = std::collections::hash_map::DefaultHasher::new();
@@ -55,6 +55,9 @@ impl IntegratedCompletionEngine {
             std::env::current_dir().ok().hash(&mut scope);
         }
         current_dir.hash(&mut scope);
+        // Snapshots contain the already truncated list and its display
+        // framework. A different limit can change both.
+        max_results.hash(&mut scope);
         scope.finish()
     }
 

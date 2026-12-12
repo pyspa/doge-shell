@@ -58,7 +58,7 @@ async fn cache_hits_keep_the_original_refresh_deadline() {
     fs::write(dir.path().join("deadline_file"), "").unwrap();
     let engine = engine();
     let input = "cat deadline_";
-    let scope = engine.current_cache_scope(dir.path());
+    let scope = engine.current_cache_scope(dir.path(), 50);
     engine
         .complete(input, input.len(), dir.path(), 50, None)
         .await;

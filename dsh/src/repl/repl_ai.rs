@@ -153,6 +153,7 @@ impl<'a> Repl<'a> {
     }
 
     pub(crate) fn refresh_inline_suggestion(&mut self, allow_ai: bool) -> bool {
+        use crate::completion::integrated::CompletionInput;
         self.sync_input_preferences();
         if self.has_forced_inline_suggestion() {
             return false;
@@ -160,7 +161,10 @@ impl<'a> Repl<'a> {
         let current_input = self.input.as_str();
         let logical_input = self.state.logical_input(current_input);
         let automatic = self.automatic_suggestion_allowed();
-        if !automatic || !super::completion::automatic_shell_region(&logical_input) {
+        let Some(logical_source) = automatic
+            .then(|| CompletionInput::at_end(&logical_input))
+            .filter(super::completion::automatic_shell_region_for)
+        else {
             let mcp = (automatic && current_input == logical_input)
                 .then(|| super::completion::mcp_form_suggestion(current_input))
                 .flatten();
@@ -169,10 +173,16 @@ impl<'a> Repl<'a> {
             self.input.completion = mcp;
             self.ai_ui.suggestion_manager.clear();
             return changed;
-        }
+        };
 
         let completion_input = crate::parser::check::join_continued_lines(&logical_input);
-        let completion_cursor = completion_input.chars().count();
+        // Joining a continued line changes the coordinates of the raw word.
+        let source = if completion_input == logical_input {
+            logical_source
+        } else {
+            CompletionInput::at_end(&completion_input)
+        };
+        let completion_cursor = source.cursor();
         let restricted_abbr = self
             .completion_ui
             .integrated_completion
@@ -202,15 +212,8 @@ impl<'a> Repl<'a> {
             let engine = &self.completion_ui.integrated_completion;
             self.sync_completion_jobs();
             engine
-                .ghost_completion(
-                    &completion_input,
-                    completion_cursor,
-                    &current_dir,
-                    self.shell.cmd_history.as_ref(),
-                )
-                .or_else(|| {
-                    super::completion::filesystem_suggestion(self, &completion_input, &current_dir)
-                })
+                .ghost_for_input(&source, &current_dir, self.shell.cmd_history.as_ref())
+                .or_else(|| super::completion::filesystem_suggestion(self, &source, &current_dir))
                 .and_then(|full| {
                     let suffix = full.strip_prefix(completion_input.as_ref())?;
                     if suffix.is_empty() {

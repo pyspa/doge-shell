@@ -35,9 +35,19 @@ impl IntegratedCompletionEngine {
         cursor: usize,
         current_dir: &Path,
     ) -> Option<(FileSystemContext, GenericCompletion, &'a str)> {
+        self.filesystem_context_for_source(&CompletionInput::new(input, cursor), current_dir)
+    }
+
+    pub(crate) fn filesystem_context_for_source<'a>(
+        &self,
+        source: &CompletionInput<'a>,
+        current_dir: &Path,
+    ) -> Option<(FileSystemContext, GenericCompletion, &'a str)> {
+        let input = source.text();
+        let cursor = source.cursor();
         let parsed = self.convert_to_parsed_command_line(input, cursor);
         let (target, directory) = self.completion_target(&parsed, current_dir)?;
-        let range = completion_replacement_range(input, cursor, &target)?;
+        let range = source.replacement_range(&target)?;
         let start = super::super::command_segment::char_to_byte(input, range.start);
         let end = super::super::command_segment::char_to_byte(input, range.end);
         Some((

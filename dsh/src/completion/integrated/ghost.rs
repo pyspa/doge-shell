@@ -12,6 +12,21 @@ impl IntegratedCompletionEngine {
         current_dir: &Path,
         history: Option<&Arc<parking_lot::Mutex<crate::history::History>>>,
     ) -> Option<String> {
+        self.ghost_for_input(
+            &CompletionInput::new(input, cursor_pos),
+            current_dir,
+            history,
+        )
+    }
+
+    pub(crate) fn ghost_for_input(
+        &self,
+        source: &CompletionInput<'_>,
+        current_dir: &Path,
+        history: Option<&Arc<parking_lot::Mutex<crate::history::History>>>,
+    ) -> Option<String> {
+        let input = source.text();
+        let cursor_pos = source.cursor();
         if input.is_empty() || cursor_pos != input.chars().count() {
             return None;
         }
@@ -42,9 +57,9 @@ impl IntegratedCompletionEngine {
         }
 
         let (replacement_range, mut candidates) = if let Some(candidates) = abbr {
-            (token_range_at_cursor(input, cursor_pos)?, candidates)
+            (source.token_range()?, candidates)
         } else {
-            let range = completion_replacement_range(input, cursor_pos, &target)?;
+            let range = source.replacement_range(&target)?;
             let mut candidates =
                 self.collect_dynamic_candidates_for(&request, &target, CachePolicy::CachedOnly);
             candidates

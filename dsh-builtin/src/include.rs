@@ -40,10 +40,12 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     bash_cmd.env_clear().envs(&before);
     bash_cmd.arg("-c");
 
-    // We need to source the script with arguments if provided
+    // include imports exports, not script output. Scope the redirection to
+    // source so only the environment dump goes to the capture pipe.
     let escaped_script = shell_escape_single(script);
+    let source = format!("source {escaped_script} >/dev/null && env -0");
     let source_cmd = if args.is_empty() {
-        format!("source {} && env -0", escaped_script)
+        source
     } else {
         // To pass arguments to the sourced script, we can use:
         // set -- arg1 arg2 ...; source script
@@ -52,7 +54,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             .map(|a| shell_escape_single(a))
             .collect::<Vec<_>>()
             .join(" ");
-        format!("set -- {}; source {} && env -0", args_str, escaped_script)
+        format!("set -- {args_str}; {source}")
     };
 
     // A sourced script can exit bash successfully before env runs. Only
@@ -251,6 +253,38 @@ mod tests {
             proxy.get_var("DOGESH_INCLUDE_SEEN").as_deref(),
             Some("seed-value")
         );
+    }
+
+    #[test]
+    fn script_output_is_not_part_of_the_environment() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            file.path(),
+            "printf 'LOG=ready\\nOTHER=value\\0'\nprintf 'starting'\nexport IMPORTED=\"${1-default}\"",
+        )
+        .unwrap();
+        for argument in [None, Some("two words")] {
+            let mut proxy = fake_proxy();
+            proxy.set_env_var("KEEP".into(), "original".into());
+            let mut argv = vec!["include".into(), file.path().display().to_string()];
+            if let Some(arg) = argument {
+                argv.push(arg.into());
+            }
+            let status = command(&test_ctx(), argv, &mut proxy);
+            assert!(matches!(status, ExitStatus::ExitedWith(0)));
+            assert!(proxy.get_var("LOG").is_none());
+            assert_eq!(proxy.get_var("KEEP").as_deref(), Some("original"));
+            assert_eq!(
+                proxy.get_var("IMPORTED").as_deref(),
+                Some(argument.unwrap_or("default"))
+            );
+            assert!(
+                !proxy
+                    .child_process_environment()
+                    .keys()
+                    .any(|k| k.starts_with("starting"))
+            );
+        }
     }
 
     #[test]

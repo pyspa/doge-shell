@@ -34,7 +34,7 @@ pub fn get_string(pair: Pair<Rule>) -> Option<String> {
             }
             Some(out)
         }
-        Rule::word | Rule::glob_word => {
+        Rule::word | Rule::glob_word | Rule::brace_word => {
             let s = pair.as_str();
             if !s.contains('\\') {
                 return Some(s.to_string());

@@ -771,3 +771,91 @@ script = "touch 日1 日a い1 う2; echo 日[[:digit:]]; echo [あ-お][[:digit
 status = 0
 stdout_exact = "日1\nい1 う2\nい1 う2 日1\n"
 stderr_exact = ""
+
+[[case]]
+id = "expansion.source-escapes-in-patterns"
+class = "bash"
+mode = "command"
+script = '''printf '[%s]\n' a\ b*.txt \#* f\oo* {a,b\ c} a\\{b,c} {a,b\\,c}'''
+
+[case.expect]
+status = 0
+stdout_exact = "[a b*.txt]\n[#*]\n[foo*]\n[a]\n[b c]\n[a\\b]\n[a\\c]\n[a]\n[b\\]\n[c]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.escaped-separator-before-pattern"
+class = "posix"
+mode = "command"
+script = '''mkdir dir; touch dir/file; echo dir\/f*; echo 'a\ b'*; echo a\**'''
+
+[case.expect]
+status = 0
+stdout_exact = "dir/file\na\\ b*\na**\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.assignment-braces-keep-scalar-text"
+class = "dogesh"
+mode = "command"
+script = '''X=a\ b{c,d}; printf '[%s]\n' "$X"'''
+
+[case.expect]
+status = 0
+stdout_exact = "[a b{c,d}]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-escapes-preserve-quoted-class-and-backslash"
+class = "posix"
+mode = "command"
+script = '''touch a b '!'; echo [\!a]; echo dir\\/*'''
+
+[case.expect]
+status = 0
+stdout_exact = "! a\ndir\\/*\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-and-dynamic-commas-stay-literal"
+class = "dogesh"
+mode = "command"
+script = '''touch 'bfile}'; X='\,b'; printf '[%s]\n' {a"\,b"*} {a$X*} {a",b"*}'''
+
+[case.expect]
+status = 0
+stdout_exact = "[{a\\,b*}]\n[{a\\,b*}]\n[{a,b*}]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.escaped-tilde-separator"
+class = "dogesh"
+mode = "command"
+script = '''HOME=example; X=~\/{a,b}; printf '[%s]\n' ~\/{a,b} "$X" ~/{a,b}'''
+
+[case.expect]
+status = 0
+stdout_exact = "[~/a]\n[~/b]\n[~/{a,b}]\n[example/a]\n[example/b]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.dynamic-comma-does-not-add-backslash-to-class"
+class = "dogesh"
+mode = "command"
+script = '''touch , \\; X='[,]'; printf '[%s]\n' $X'''
+
+[case.expect]
+status = 0
+stdout_exact = "[,]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-does-not-reinterpret-unexpanded-braces"
+class = "bash"
+mode = "command"
+script = '''touch 'a,bxxx' '{a,bxxx}'; printf '[%s]\n' {a",b"*} {a\,b*}'''
+
+[case.expect]
+status = 0
+stdout_exact = "[{a,bxxx}]\n[{a,bxxx}]\n"
+stderr_exact = ""

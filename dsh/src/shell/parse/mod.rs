@@ -34,6 +34,7 @@ mod control;
 mod parameter;
 mod redirect;
 
+pub(crate) use control::OpenControl;
 use redirect::parse_redirect;
 pub(crate) use redirect::planned_to_concrete;
 
@@ -113,6 +114,9 @@ fn parse_commands_strict(input: &str) -> Result<pest::iterators::Pairs<'_, Rule>
     let pairs = ShellParser::parse(Rule::commands, input)
         .map_err(|e| anyhow::anyhow!("syntax error: {e}"))?;
 
+    // A trailing parse error must not hide a rejected block opener from
+    // the stdin reader.
+    control::validate(input, pairs.clone())?;
     let consumed = pairs
         .clone()
         .next()
@@ -123,7 +127,6 @@ fn parse_commands_strict(input: &str) -> Result<pest::iterators::Pairs<'_, Rule>
         anyhow::bail!("syntax error: unexpected input {tail:?}");
     }
 
-    control::validate(pairs.clone())?;
     Ok(pairs)
 }
 

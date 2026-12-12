@@ -4,42 +4,157 @@
 //! rather than decoded argv: quotes, escapes and runtime values are command
 //! data, and arguments/assignment names are not reserved-word positions.
 
-use crate::parser::Rule;
+use crate::parser::{Rule, ShellParser};
 use anyhow::Result;
+use pest::Parser as _;
 use pest::iterators::{Pair, Pairs};
 
-pub(super) fn validate(pairs: Pairs<'_, Rule>) -> Result<()> {
-    for pair in pairs {
-        validate_pair(pair)?;
+/// A rejected control header whose body could follow on stdin. The pipe
+/// reader must stop before treating those lines as independent commands.
+#[derive(Debug)]
+pub(crate) struct OpenControl(&'static str);
+
+impl std::fmt::Display for OpenControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "syntax error: unsupported control keyword `{}`", self.0)
     }
-    Ok(())
 }
 
-fn validate_pair(pair: Pair<'_, Rule>) -> Result<()> {
-    if pair.as_rule() == Rule::argv0
-        && let Some(keyword) =
-            dsh_types::safety_policy::compound_statement_keyword(pair.as_str())
-        // Grouping has its own existing syntax/semantics; this change only
-        // rejects word-based control constructs from the shared policy list.
-        && !matches!(keyword, "{" | "}" | "(" | ")")
-    {
-        anyhow::bail!("syntax error: unsupported control keyword `{keyword}`");
+impl std::error::Error for OpenControl {}
+
+pub(super) fn validate(input: &str, pairs: Pairs<'_, Rule>) -> Result<()> {
+    let Some(keyword) = pairs.flatten().find_map(|pair| keyword(&pair)) else {
+        return Ok(());
+    };
+
+    if has_open_control(input) {
+        return Err(OpenControl(keyword).into());
     }
-    // Include command/process substitutions in arguments, assignments and
-    // redirects, even when execution or operand expansion would be gated out.
-    for inner in pair.into_inner() {
-        validate_pair(inner)?;
+    anyhow::bail!("syntax error: unsupported control keyword `{keyword}`")
+}
+
+fn keyword(pair: &Pair<'_, Rule>) -> Option<&'static str> {
+    if pair.as_rule() != Rule::argv0 {
+        return None;
     }
-    Ok(())
+    dsh_types::safety_policy::compound_statement_keyword(pair.as_str())
+        .filter(|word| !matches!(*word, "{" | "}" | "(" | ")"))
+}
+
+#[derive(PartialEq)]
+enum Block {
+    End(&'static str),
+    Function,
+    CaseSubject,
+    CaseIn,
+    CasePattern,
+}
+
+// Only scan inputs already rejected by the execution parser. Its tree
+// can stop before a case pattern's ')' or a function's '}', so use the
+// tolerant lexical view of the entire input. Quoted text, comments and
+// substitutions cannot supply a closing keyword for the surrounding script.
+fn has_open_control(input: &str) -> bool {
+    let Ok(mut scan) = ShellParser::parse(Rule::completion_scan, input) else {
+        return true;
+    };
+    use Block::*;
+    let mut blocks = Vec::new();
+    let mut command_start = true;
+    let mut redirect = false;
+    let mut previous = "";
+    for token in scan.next().expect("scan root").into_inner() {
+        let word = token.as_str();
+        let prev = std::mem::replace(&mut previous, word);
+        // The continuation reader can already have collected a whole
+        // multiline group. Its header was still open at the line break.
+        if token.as_rule() == Rule::completion_newline && !blocks.is_empty() {
+            return true;
+        }
+
+        // Pattern words (including alternatives after '|') are data,
+        // even when they look like control keywords.
+        if let Some(block) = blocks.last_mut() {
+            match (&*block, word) {
+                (CaseSubject, _) => {
+                    *block = CaseIn;
+                    continue;
+                }
+                (CaseIn, "in") => {
+                    *block = CasePattern;
+                    continue;
+                }
+                (End("esac"), ";") if prev == ";" => {
+                    *block = CasePattern;
+                    continue;
+                }
+                (CasePattern, "esac") if matches!(prev, "in" | ";") => {
+                    blocks.pop();
+                    command_start = false;
+                    continue;
+                }
+                (CasePattern, _)
+                    if word == ")" || (word.starts_with('(') && word.ends_with(')')) =>
+                {
+                    *block = End("esac");
+                    command_start = true;
+                    continue;
+                }
+                (CaseIn | CasePattern, _) => continue,
+                (Function, "{") => {
+                    *block = End("}");
+                    command_start = true;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+
+        match token.as_rule() {
+            Rule::completion_control | Rule::completion_newline | Rule::completion_unsupported => {
+                command_start = true;
+                redirect = false;
+            }
+            Rule::completion_redirect => redirect = true,
+            Rule::completion_word if std::mem::take(&mut redirect) => {}
+            Rule::completion_word if command_start => {
+                // A condition or a body can start with another header.
+                match word {
+                    "if" => blocks.push(End("fi")),
+                    "while" | "until" => blocks.push(End("done")),
+                    "then" | "else" | "elif" | "do" | "!" => {}
+                    "{" => blocks.push(End("}")),
+                    _ if word.contains('=')
+                        && ShellParser::parse(Rule::assignment, word).is_ok() => {}
+                    _ => {
+                        command_start = false;
+                        match word {
+                            "case" => blocks.push(CaseSubject),
+                            "for" | "select" => blocks.push(End("done")),
+                            "function" => blocks.push(Function),
+                            // A prefix assignment or redirect can precede a
+                            // command name, but not a closing reserved word.
+                            _ if matches!(prev, ";" | "&")
+                                && matches!(blocks.last(), Some(End(end)) if *end == word) =>
+                            {
+                                blocks.pop();
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    !blocks.is_empty()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::environment::Environment;
-    use crate::parser::ShellParser;
     use crate::shell::parse::parse_execution_plan;
-    use pest::Parser as _;
     use std::sync::Arc;
 
     #[test]
@@ -64,7 +179,7 @@ mod tests {
                 format!("echo $((1 + $({keyword})))"),
             ] {
                 let pairs = ShellParser::parse(Rule::commands, &input).expect("editor parse");
-                let err = validate(pairs).expect_err(&input);
+                let err = validate(&input, pairs).expect_err(&input);
                 assert!(err.to_string().contains(&format!("`{keyword}`")), "{err}");
             }
             for input in [

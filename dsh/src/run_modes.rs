@@ -603,13 +603,16 @@ impl Read for ScriptFile {
     }
 }
 
-/// Evaluates one complete command read from piped stdin. Returns true when
-/// `exit [N]` ran, which stops reading input and becomes the status.
+/// Stop reading on explicit exit or an unsupported control header. The
+/// evaluator has already published the status in either case.
 async fn run_piped_command(repl: &mut Repl<'_>, ctx: &mut Context, input: &str) -> bool {
     debug!("Processing pipe input: {}", input);
     if let Err(err) = repl.shell.eval_str(ctx, input.to_string(), false).await {
         eprint!("Error executing '{input}': ");
         display_user_error(&err, true);
+        if err.is::<crate::shell::parse::OpenControl>() {
+            return true;
+        }
     }
     repl.shell.exited.is_some()
 }

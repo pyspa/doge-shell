@@ -37,7 +37,7 @@ indicatif = "0.18"
 toml = "1"
 rmcp = { version = "3.9", features = ["client", "transport-child-process", "transport-streamable-http-client", "transport-streamable-http-client-reqwest"] }
 pulldown-cmark = "0.13"
-walkdir = "2.4"
+walkdir = "3"
 wait-timeout = "0.2"
 glob = "0.3"
 ignore = "0.4"

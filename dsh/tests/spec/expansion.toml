@@ -472,6 +472,17 @@ stdout_exact = "[.]h\n"
 stderr_exact = ""
 
 [[case]]
+id = "expansion.glob-trailing-slash-selects-directories"
+class = "posix"
+mode = "command"
+script = "mkdir -p sub/inner .hidden; touch plain sub/file; ln -s sub link; printf '[%s]\\n' */ ./*/ sub/*/ plain*/"
+
+[case.expect]
+status = 0
+stdout_exact = "[link/]\n[sub/]\n[./link/]\n[./sub/]\n[sub/inner/]\n[plain*/]\n"
+stderr_exact = ""
+
+[[case]]
 id = "expansion.glob-dot-slash-prefix"
 class = "posix"
 mode = "command"

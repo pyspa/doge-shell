@@ -367,6 +367,20 @@ stdout_contains = ["BOTH", "MISSING:1", "ERASED", "global-expansion", "PRESERVED
 stderr_exact = ""
 
 [[case]]
+id = "simple-command.dmv-character-class"
+class = "dogesh"
+mode = "command"
+script = '''
+touch a-one.txt b-two.txt 日-three.txt z-four.txt
+dmv '[a-b日]-(*).txt' '$1.bak' && echo *
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "one.bak three.bak two.bak z-four.txt\n"
+stderr_exact = ""
+
+[[case]]
 id = "simple-command.implicit-cd-requires-one-word"
 class = "dogesh"
 mode = "command"

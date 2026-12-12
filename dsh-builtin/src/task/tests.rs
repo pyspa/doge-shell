@@ -405,6 +405,35 @@ fn filtered_tasks_for_request_supports_known_source_qualifier() {
 }
 
 #[test]
+fn empty_discovery_fails_named_runs_but_allows_listing() {
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let mut proxy = TestShellProxy {
+        current_dir: dir.path().to_owned(),
+        ..TestShellProxy::default()
+    };
+    let pid = nix::unistd::getpid();
+    let ctx = Context::new_safe(pid, pid, false);
+    for (args, code) in [
+        ("task absent", 1),
+        ("task --source cargo absent", 1),
+        ("task cargo:absent", 1),
+        ("task", 0),
+        ("task --list absent", 0),
+        ("task --json", 0),
+        ("task --source cargo --json absent", 0),
+    ] {
+        let argv = args.split_whitespace().map(str::to_string).collect();
+        assert_eq!(
+            command(&ctx, argv, &mut proxy),
+            ExitStatus::ExitedWith(code),
+            "{args}"
+        );
+    }
+    assert!(proxy.dispatched.is_empty());
+}
+
+#[test]
 fn command_dispatches_selected_task_through_shell_without_duplicate_sh() {
     let dir = tempdir().unwrap();
     File::create(dir.path().join("Cargo.toml")).unwrap();

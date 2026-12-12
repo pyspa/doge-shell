@@ -66,15 +66,31 @@
     },
     {
       "long": "--git-dir",
+      "inherit": false,
+      "takes_value": true,
+      "value_type": { "type": "File", "data": { "extensions": [".git"] } },
       "description": "Set the path to the repository"
     },
     {
       "long": "--work-tree",
+      "inherit": false,
+      "takes_value": true,
+      "value_type": { "type": "Directory" },
       "description": "Set the path to the working tree"
     },
     {
       "long": "--namespace",
+      "inherit": false,
+      "takes_value": true,
+      "value_type": { "type": "String" },
       "description": "Set the git namespace"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "alias",
+      "description": "Git alias",
+      "type": { "type": "Dynamic", "data": { "provider": "git.alias" } }
     }
   ],
   "subcommands": [

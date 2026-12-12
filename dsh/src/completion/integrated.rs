@@ -79,6 +79,7 @@ const MAKE_TASK_SOURCES: &[&str] = &["make"];
 struct CompletionRequest<'a> {
     input: &'a str,
     current_dir: &'a Path,
+    git_target: Option<&'a super::dynamic::GitTarget>,
     max_results: usize,
     cursor_pos: usize,
 }
@@ -88,6 +89,7 @@ impl<'a> CompletionRequest<'a> {
         Self {
             input,
             current_dir,
+            git_target: None,
             max_results,
             cursor_pos,
         }
@@ -500,7 +502,7 @@ impl IntegratedCompletionEngine {
         }
 
         let source_request = CompletionRequest::new(input, current_dir, max_results, cursor_pos);
-        let request = CompletionRequest::new(input, &completion_dir, max_results, cursor_pos);
+        let request = completion_dir.request(input, max_results, cursor_pos);
         let replacement_range = completion_replacement_range(input, cursor_pos, &target);
         let dynamic_generation = self.dynamic.refresh_generation();
         // A request that starts while dynamic data is in flight stays
@@ -508,7 +510,8 @@ impl IntegratedCompletionEngine {
         // request has already observed only part of the old/new state, so a
         // later "pending became false" is not proof that this request built a
         // stable snapshot. A later request may publish the settled result.
-        let mut cache_allowed = cursor_pos == input_len
+        let mut cache_allowed = request.git_target.is_none()
+            && cursor_pos == input_len
             && !parsed_command_line
                 .source
                 .as_ref()
@@ -568,11 +571,7 @@ impl IntegratedCompletionEngine {
         let component =
             self.path_component_at(&request, &target, replacement_range, argument_type.as_ref());
         let (dynamic_batch, cold_pending) = DynamicCompletionProvider::observe_pending(|| {
-            self.collect_dynamic_candidates_with_files(
-                &request,
-                &parsed_command_line,
-                component.is_none(),
-            )
+            self.collect_dynamic_candidates_with_files(&request, &target, component.is_none())
         });
         // Empty while loading is not a settled "no matches" result. Preserve
         // that distinction through Tab selection, including a refresh that
@@ -617,9 +616,13 @@ impl IntegratedCompletionEngine {
                     .collected
                     .retain(|candidate| !candidate.candidate_type.is_path());
                 if let Some(component) = &component {
-                    aggregator.collected.extend(
-                        self.directory_component_candidates(component, request.current_dir),
-                    );
+                    aggregator
+                        .collected
+                        .extend(self.directory_component_candidates(
+                            component,
+                            request.current_dir,
+                            &target,
+                        ));
                 }
                 let mut results = aggregator.finalize(history);
                 if results.candidates.is_empty() {
@@ -664,7 +667,7 @@ impl IntegratedCompletionEngine {
             // A bare executable name from the left-side query is ineligible.
             CandidateBatch::empty()
         } else {
-            self.collect_command_candidates(&request, &parsed_command_line)
+            self.collect_command_candidates(&request, &target)
         };
         timing.mark("json");
         // Untyped providers cannot enforce a closed value set or a path filter.
@@ -672,6 +675,7 @@ impl IntegratedCompletionEngine {
         if !aggregator.extend(command_batch)
             || generic.owns_candidates()
             || generic == GenericCompletion::Command
+            || (generic == GenericCompletion::SubcommandName && !aggregator.collected.is_empty())
         {
             let mut results = finish(aggregator);
             timing.mark("finalize");

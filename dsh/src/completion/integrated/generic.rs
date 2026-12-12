@@ -11,6 +11,7 @@ pub(crate) enum GenericCompletion {
     ExternalCommand,
     DeclaredValues,
     OptionName,
+    SubcommandName,
 }
 
 impl GenericCompletion {
@@ -69,6 +70,13 @@ impl IntegratedCompletionEngine {
             // fallback. A typed option value must not turn into a file on a miss.
             Some(ArgumentType::String | ArgumentType::Url) if option_value => {
                 GenericCompletion::DeclaredValues
+            }
+            Some(ArgumentType::Dynamic { provider, .. })
+                if provider == "git.alias"
+                    && parsed.command == "git"
+                    && parsed.subcommand_path.is_empty() =>
+            {
+                GenericCompletion::SubcommandName
             }
             Some(ArgumentType::Dynamic { provider, .. })
                 if provider_owns_values(&provider, &parsed.command, option_value) =>
@@ -148,6 +156,7 @@ impl IntegratedCompletionEngine {
                 target,
                 cwd,
                 CachePolicy::CachedOnly,
+                None,
             ));
         }
         Some(candidates)

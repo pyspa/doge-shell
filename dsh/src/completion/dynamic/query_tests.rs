@@ -64,6 +64,7 @@ fn cached_queries_decode_source_once_and_preserve_values() {
                 &parsed,
                 dir.path(),
                 CachePolicy::CachedOnly,
+                None,
             );
             assert!(
                 result.iter().any(|c| c.text == expected),
@@ -114,6 +115,7 @@ fn inherited_inline_quotes_match_cached_values_without_changing_raw_metadata() {
             &parsed,
             dir.path(),
             CachePolicy::CachedOnly,
+            None,
         );
         assert!(
             result.iter().any(|candidate| candidate.text == expected),

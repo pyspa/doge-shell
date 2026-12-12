@@ -86,8 +86,6 @@ impl IntegratedCompletionEngine {
         request: &CompletionRequest,
         parsed_command_line: &parser::ParsedCommandLine,
     ) -> CandidateBatch {
-        let target = self.dynamic_provider_target(parsed_command_line);
-        let parsed_command_line = target.as_ref();
         if parsed_command_line.completion_context == parser::CompletionContext::Command {
             debug!("No completion context found - skipping JSON completion");
             return CandidateBatch::empty();
@@ -99,6 +97,7 @@ impl IntegratedCompletionEngine {
             self.runtime_completion_snapshot(request.current_dir);
         let db_lock = self.command_completion.lock();
 
+        let filesystem = filesystem.for_cursor(parsed_command_line);
         let completion_generator = CompletionGenerator::with_runtime_environment_ticket(
             &db_lock,
             &environment_names,

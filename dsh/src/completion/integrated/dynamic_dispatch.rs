@@ -61,28 +61,27 @@ impl IntegratedCompletionEngine {
     pub(super) fn collect_dynamic_candidates_with_files(
         &self,
         request: &CompletionRequest,
-        parsed_command_line: &parser::ParsedCommandLine,
+        target: &parser::ParsedCommandLine,
         include_files: bool,
     ) -> CandidateBatch {
-        let target = self.dynamic_provider_target(parsed_command_line);
         let mut candidates =
-            self.collect_dynamic_candidates_for(request, &target, CachePolicy::RefreshInBackground);
+            self.collect_dynamic_candidates_for(request, target, CachePolicy::RefreshInBackground);
 
         // `git checkout`/`git restore` accept BOTH refs and working-tree paths.
         // The dynamic provider only yields branches, and these subcommands are
         // treated as exclusive (so later file stages never run), which would
         // otherwise make `git checkout <file>` impossible to complete. Merge in
         // file/directory candidates so both branches and paths are offered.
-        if include_files && git_subcommand_accepts_paths(&target) {
+        if include_files && git_subcommand_accepts_paths(target) {
             candidates
                 .extend(self.file_candidates_for_token(&target.current_token, request.current_dir));
         }
 
         let task_id_argument = matches!(
-            self.argument_type_for_completion_context(&target),
+            self.argument_type_for_completion_context(target),
             Some(ArgumentType::Dynamic { provider, .. }) if provider == "shell.chat_task"
         );
-        if task_id_argument || dynamic_candidates_are_exclusive(&target) {
+        if task_id_argument || dynamic_candidates_are_exclusive(target) {
             CandidateBatch::exclusive_with_framework(candidates, CompletionFrameworkKind::Skim)
         } else if candidates.is_empty() {
             CandidateBatch::empty()
@@ -163,6 +162,7 @@ impl IntegratedCompletionEngine {
             parsed_command_line,
             request.current_dir,
             cache_policy,
+            request.git_target,
         )
     }
 
@@ -173,14 +173,5 @@ impl IntegratedCompletionEngine {
         self.ensure_command_completion_loaded(&parsed_command_line.command);
         let db_lock = self.command_completion.lock();
         argument_type_for_completion_context(&db_lock, parsed_command_line)
-    }
-
-    pub(super) fn collect_dynamic_candidates_cached(
-        &self,
-        request: &CompletionRequest,
-        parsed_command_line: &parser::ParsedCommandLine,
-    ) -> Vec<EnhancedCandidate> {
-        let target = self.dynamic_provider_target(parsed_command_line);
-        self.collect_dynamic_candidates_for(request, &target, CachePolicy::CachedOnly)
     }
 }

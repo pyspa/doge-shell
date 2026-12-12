@@ -322,7 +322,9 @@ pub(super) fn cached_value_matches(values: Vec<String>, current_token: &str) -> 
 
 pub(super) fn dynamic_cache_kind_label(kind: &DynamicCommandCacheKind) -> String {
     match kind {
+        DynamicCommandCacheKind::GitScoped { kind, .. } => dynamic_cache_kind_label(kind),
         DynamicCommandCacheKind::GitBranch => "git.branch".to_string(),
+        DynamicCommandCacheKind::GitChangedPath => "git.changed-path".to_string(),
         DynamicCommandCacheKind::GitRemote => "git.remote".to_string(),
         DynamicCommandCacheKind::GitWorktree => "git.worktree".to_string(),
         DynamicCommandCacheKind::KubectlContext => "kubectl.context".to_string(),

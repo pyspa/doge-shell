@@ -23,7 +23,7 @@ impl IntegratedCompletionEngine {
         }
         let parsed_command_line = self.convert_to_parsed_command_line(input, cursor_pos);
         let (target, completion_dir) = self.completion_target(&parsed_command_line, current_dir)?;
-        let request = CompletionRequest::new(input, &completion_dir, 10, cursor_pos);
+        let request = completion_dir.request(input, 10, cursor_pos);
         let abbr = self.abbr_candidates(&target, current_dir);
         let reference_site = reference::Reference::at_cursor(&parsed_command_line, cursor_pos);
         if matches!(reference_site, reference::ReferenceSite::Protected { .. }) {
@@ -41,19 +41,16 @@ impl IntegratedCompletionEngine {
                 .map(|suffix| format!("{input}{suffix}"));
         }
 
-        let (replacement_range, mut candidates) =
-            if let Some(candidates) = abbr {
-                (token_range_at_cursor(input, cursor_pos)?, candidates)
-            } else {
-                let range = completion_replacement_range(input, cursor_pos, &target)?;
-                let mut candidates =
-                    self.collect_dynamic_candidates_cached(&request, &parsed_command_line);
-                candidates.extend(self.collect_command_candidates_for_ghost(
-                    &parsed_command_line,
-                    request.current_dir,
-                ));
-                (range, candidates)
-            };
+        let (replacement_range, mut candidates) = if let Some(candidates) = abbr {
+            (token_range_at_cursor(input, cursor_pos)?, candidates)
+        } else {
+            let range = completion_replacement_range(input, cursor_pos, &target)?;
+            let mut candidates =
+                self.collect_dynamic_candidates_for(&request, &target, CachePolicy::CachedOnly);
+            candidates
+                .extend(self.collect_command_candidates_for_ghost(&target, request.current_dir));
+            (range, candidates)
+        };
 
         let typed = slice_chars(input, replacement_range.start, replacement_range.end);
         let query = super::super::shell_path::query_for_range(
@@ -113,8 +110,6 @@ impl IntegratedCompletionEngine {
         parsed_command_line: &parser::ParsedCommandLine,
         current_dir: &Path,
     ) -> Vec<EnhancedCandidate> {
-        let target = self.dynamic_provider_target(parsed_command_line);
-        let parsed_command_line = target.as_ref();
         if matches!(
             parsed_command_line.completion_context,
             parser::CompletionContext::Argument { .. }
@@ -177,18 +172,11 @@ impl IntegratedCompletionEngine {
             return Vec::new();
         };
 
-        if let ArgumentType::Dynamic { provider, scope } = arg_type {
-            drop(db_lock);
-            if provider == "shell.job" {
-                return self.collect_shell_job_candidates(&parsed_command_line.current_token);
-            }
-            return self.dynamic.collect_declared_dynamic_candidates(
-                &provider,
-                scope.as_deref(),
-                parsed_command_line,
-                current_dir,
-                CachePolicy::CachedOnly,
-            );
+        // All declared dynamic values (including Git and shell jobs) are
+        // already collected by collect_dynamic_candidates_for with the
+        // resolved request. Never retry them against an unscoped directory.
+        if matches!(arg_type, ArgumentType::Dynamic { .. }) {
+            return Vec::new();
         }
 
         if !is_ghost_safe_argument_type(&arg_type) {

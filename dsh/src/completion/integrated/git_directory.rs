@@ -1,8 +1,28 @@
-//! Git's global `-C` options select the cwd shared by TAB, cached ghost
-//! providers and filesystem candidates. Resolve source words without executing
+//! Git global options select the repository and filesystem lookup locations
+//! shared by TAB and ghost providers. Resolve source words without executing
 //! shell syntax, and stop at the cursor or the first subcommand.
 use super::*;
-use crate::completion::shell_path::decode_literal_word;
+use crate::completion::dynamic::GitTarget;
+use crate::completion::shell_path::{decode_literal_word, is_literal_path_word};
+
+pub(super) struct CompletionDirectory<'a> {
+    files: Cow<'a, Path>,
+    git_target: Option<GitTarget>,
+}
+
+impl CompletionDirectory<'_> {
+    pub(super) fn request<'a>(
+        &'a self,
+        input: &'a str,
+        max_results: usize,
+        cursor: usize,
+    ) -> CompletionRequest<'a> {
+        CompletionRequest {
+            git_target: self.git_target.as_ref(),
+            ..CompletionRequest::new(input, &self.files, max_results, cursor)
+        }
+    }
+}
 
 impl IntegratedCompletionEngine {
     /// Share TAB's lookup context with the REPL's cheap path-only fallback.
@@ -18,7 +38,8 @@ impl IntegratedCompletionEngine {
         let start = super::super::command_segment::char_to_byte(input, range.start);
         let end = super::super::command_segment::char_to_byte(input, range.end);
         Some((
-            self.filesystem_context(&directory),
+            self.filesystem_context(&directory.files)
+                .for_cursor(&target),
             self.generic_completion(&target),
             &input[start..end],
         ))
@@ -62,7 +83,7 @@ impl IntegratedCompletionEngine {
         &self,
         parsed: &'a ParsedCommandLine,
         current_dir: &'a Path,
-    ) -> Option<(Cow<'a, ParsedCommandLine>, Cow<'a, Path>)> {
+    ) -> Option<(Cow<'a, ParsedCommandLine>, CompletionDirectory<'a>)> {
         if parsed
             .source
             .as_ref()
@@ -74,79 +95,162 @@ impl IntegratedCompletionEngine {
         if target.completion_context == parser::CompletionContext::Exhausted {
             return None;
         }
-        let steps = self.git_directory_steps(&target);
-        if steps.is_empty() {
-            return Some((target, Cow::Borrowed(current_dir)));
+        let steps = self.git_directory_steps(&target)?;
+        let mut directory = CompletionDirectory {
+            files: Cow::Borrowed(current_dir),
+            git_target: None,
+        };
+        if !steps.is_empty() {
+            let mut filesystem = self.filesystem_context(current_dir);
+            let git = steps.apply(&mut filesystem)?;
+            if git.git_dir.is_some() || git.work_tree.is_some() {
+                directory.git_target = Some(git);
+            }
+            directory.files = Cow::Owned(filesystem.current_dir().to_owned());
         }
-        let mut filesystem = self.filesystem_context(current_dir);
-        apply_git_directory_steps(&mut filesystem, steps)?;
-        Some((target, Cow::Owned(filesystem.current_dir().to_path_buf())))
+        Some((target, directory))
     }
 
-    pub(super) fn git_directory_steps(&self, target: &ParsedCommandLine) -> Vec<(String, bool)> {
-        // Redirection is performed by the shell, before Git changes cwd.
+    pub(super) fn git_directory_steps(
+        &self,
+        target: &ParsedCommandLine,
+    ) -> Option<GitDirectorySteps> {
+        let mut steps = GitDirectorySteps::default();
+        // The shell opens redirects before Git changes its working directory.
         let Some(source) = target
             .source
             .as_ref()
             .filter(|source| target.command == "git" && !source.cursor_follows_redirect())
         else {
-            return Vec::new();
+            return Some(steps);
         };
         let db = self.command_completion.lock();
         let Some(definition) = db.get_command("git") else {
-            return Vec::new();
+            return Some(steps);
         };
+        let globals: Vec<_> = definition.global_options.iter().collect();
         let mut words = source
             .argv()
             .take_while(|(i, _)| *i < source.cursor_word)
-            .map(|(_, word)| word);
-        let mut steps = Vec::new();
-        while let Some(word) = words.next() {
-            let option = decode_literal_word(word);
-            if let Some(attached_path) = option.strip_prefix("-C") {
-                let (path, home_expansion) = if attached_path.is_empty() {
-                    let Some(value) = words.next() else { break };
-                    (
-                        decode_literal_word(value),
-                        value == "~" || value.starts_with("~/"),
-                    )
-                } else {
-                    (attached_path.to_string(), false)
-                };
-                // `-C ''` intentionally leaves the current directory alone.
-                if !path.is_empty() {
-                    steps.push((path, home_expansion));
-                }
-            } else if let Some(option) = definition
-                .global_options
-                .iter()
-                .find(|o| o.matches_name(&option))
-            {
-                if option.takes_separate_value() {
-                    words.next();
-                }
-            } else if option.starts_with('-') {
-                // Attached/inline values occupy one word. Never interpret a
-                // `-C` inside a config value as another directory option.
-                continue;
-            } else {
+            .map(|(_, w)| w);
+        while let Some(raw) = words.next() {
+            let word = decode_literal_word(raw);
+            if !word.starts_with('-') || word == "--" {
                 break;
             }
+            // The active word may itself be the value. Only apply completed
+            // options, and never treat the value of -c as a path selector.
+            let separate = super::super::context::OptionWord::visit(&word, &globals, |_, _| {})
+                .is_some_and(|option| option.takes_separate_value());
+            let (name, value) = if separate {
+                let Some(value) = words.next() else { break };
+                if !matches!(word.as_str(), "-C" | "--git-dir" | "--work-tree") {
+                    continue;
+                }
+                (
+                    word.as_str(),
+                    GitPath::literal(value, decode_literal_word(value), true)?,
+                )
+            } else if let Some(path) = word.strip_prefix("-C").filter(|s| !s.is_empty()) {
+                ("-C", GitPath::literal(raw, path.to_owned(), false)?)
+            } else if let Some((name @ ("--git-dir" | "--work-tree"), path)) = word.split_once('=')
+            {
+                (name, GitPath::literal(raw, path.to_owned(), false)?)
+            } else {
+                continue;
+            };
+            match name {
+                "-C" if !value.path.is_empty() => steps.changes.push(value),
+                "--git-dir" => steps.git_dir = Some(value),
+                "--work-tree" => steps.work_tree = Some(value),
+                _ => {}
+            }
         }
-        steps
+        // Values of Git's global path options are relative to -C. An earlier
+        // work-tree must not change the base for editing another global path.
+        if target.subcommand_path.is_empty()
+            && matches!(
+                target.completion_context,
+                parser::CompletionContext::OptionValue { .. }
+            )
+        {
+            steps.work_tree = None;
+            steps.git_dir = None;
+        }
+        Some(steps)
     }
 }
 
-pub(super) fn apply_git_directory_steps(
-    filesystem: &mut FileSystemContext,
-    steps: Vec<(String, bool)>,
-) -> Option<()> {
-    for (path, home_expansion) in steps {
-        let next = filesystem.lookup_directory(&path, home_expansion);
-        if !next.is_dir() {
-            return None;
-        }
-        filesystem.set_current_dir(next);
+struct GitPath {
+    path: String,
+    expand_home: bool,
+}
+
+impl GitPath {
+    fn literal(raw: &str, path: String, separate: bool) -> Option<Self> {
+        is_literal_path_word(raw, None).then(|| Self {
+            path,
+            expand_home: separate && (raw == "~" || raw.starts_with("~/")),
+        })
     }
-    Some(())
+}
+
+#[derive(Default)]
+pub(super) struct GitDirectorySteps {
+    changes: Vec<GitPath>,
+    git_dir: Option<GitPath>,
+    work_tree: Option<GitPath>,
+}
+
+impl GitDirectorySteps {
+    fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.git_dir.is_none() && self.work_tree.is_none()
+    }
+
+    /// -C steps are sequential. Both explicit paths are relative to the final
+    /// invocation directory even if written before -C.
+    pub(super) fn apply(self, filesystem: &mut FileSystemContext) -> Option<GitTarget> {
+        for step in self.changes {
+            let next = filesystem.lookup_directory(&step.path, step.expand_home);
+            if !next.is_dir() {
+                return None;
+            }
+            filesystem.set_current_dir(next);
+        }
+        let mut cwd = filesystem.current_dir().to_owned();
+        if self.git_dir.is_some() || self.work_tree.is_some() {
+            cwd = cwd.canonicalize().ok()?;
+        }
+        let resolve = |step: GitPath| {
+            if step.path.is_empty() {
+                return None;
+            }
+            filesystem
+                .lookup_directory(&step.path, step.expand_home)
+                .canonicalize()
+                .ok()
+        };
+        let git_dir = match self.git_dir {
+            Some(path) => Some(resolve(path)?),
+            None => None,
+        };
+        let work_tree = match self.work_tree {
+            Some(path) => Some(resolve(path)?),
+            None => None,
+        };
+        if let Some(tree) = &work_tree {
+            if !tree.is_dir() {
+                return None;
+            }
+            // Git preserves the relative prefix inside the selected tree.
+            if !cwd.starts_with(tree) {
+                filesystem.set_current_dir(tree.clone());
+            }
+        }
+        Some(GitTarget {
+            cwd,
+            git_dir,
+            work_tree,
+        })
+    }
 }

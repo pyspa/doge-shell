@@ -135,7 +135,9 @@ pub(super) fn completion_suggestion(
         || input_state.cursor() != input_state.len()
         || matches!(
             policy,
-            GenericCompletion::DeclaredValues | GenericCompletion::OptionName
+            GenericCompletion::DeclaredValues
+                | GenericCompletion::OptionName
+                | GenericCompletion::SubcommandName
         )
     {
         return None;

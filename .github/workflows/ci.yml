@@ -59,9 +59,6 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # dsh/tests/ launch the shell as a child process, and a test binary
-      # inherits fd 0. There is no tty on a runner, but closing it keeps the
-      # suite honest about never reading one.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
@@ -94,12 +91,22 @@ jobs:
           cargo test -p dsh-builtin --lib
           agent::sandbox::tests::real_sandbox -- --ignored --nocapture
 
-      # Fail fast on a runaway suite: a healthy workspace run takes a few
-      # minutes, so hitting this 15-minute step timeout means a regression,
-      # not a slow day.
+      # Test children inherit fd 0. Keep stdin disconnected on both platforms.
       - name: Test
+        if: runner.os == 'Linux'
         timeout-minutes: 15
         run: cargo test --workspace < /dev/null
+
+      # Split the macOS workspace across the two existing runners. The lib
+      # suite includes lifecycle_property. Without integration targets Cargo
+      # doesn't build the standalone dogesh used by re-exec helpers.
+      - name: Unit tests and doctests
+        if: runner.os == 'macOS'
+        timeout-minutes: 15
+        run: |
+          cargo build -p doge-shell --bin dogesh
+          cargo test --workspace --lib --bins < /dev/null
+          cargo test --workspace --doc < /dev/null
 
       - name: Agent eval fixture contract
         run: |
@@ -146,19 +153,30 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y mold
 
+      # Let Cargo expand the quoted glob to every integration target, including
+      # the shell, resource and execution boundary contracts and future suites.
+      - name: Integration tests and contracts
+        if: runner.os == 'macOS'
+        timeout-minutes: 15
+        run: cargo test --workspace --test '*' < /dev/null
+
       - name: Shell execution contract
+        if: runner.os == 'Linux'
         timeout-minutes: 15
         run: cargo test -p doge-shell --test shell_contract < /dev/null
 
       - name: Resource ownership contract
+        if: runner.os == 'Linux'
         timeout-minutes: 15
         run: cargo test -p doge-shell --test resource_contract < /dev/null
 
       - name: Lifecycle property
+        if: runner.os == 'Linux'
         timeout-minutes: 10
         run: cargo test -p doge-shell --lib lifecycle_property < /dev/null
 
       - name: Execution boundary regressions
+        if: runner.os == 'Linux'
         timeout-minutes: 15
         run: >
           cargo test -p doge-shell --test fd_ownership

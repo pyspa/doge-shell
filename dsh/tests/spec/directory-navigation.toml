@@ -1,6 +1,36 @@
 version = 1
 
 [[case]]
+id = "directory-navigation.z-failures-stop-and-chain"
+class = "dogesh"
+mode = "command"
+script = """
+pwd > before
+z absent && echo UNEXPECTED || echo NO_JUMP
+z rm missing && echo UNEXPECTED || echo NO_REMOVE
+pwd > after; cmp before after && echo PRESERVED
+z -l absent && echo LISTED
+mkdir sub; z add dest sub > /dev/null && z dest > /dev/null && z rm dest > /dev/null && echo OK
+"""
+[case.expect]
+status = 0
+stdout_exact = "NO_JUMP\nNO_REMOVE\nPRESERVED\nLISTED\nOK\n"
+stderr_contains = ["history not available", "no alias named 'missing'"]
+
+[[case]]
+id = "directory-navigation.z-add-unavailable-database"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir -p "$XDG_DATA_HOME/dogesh/dsh.db"
+z add blocked && echo UNEXPECTED
+"""
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["failed to add alias 'blocked'"]
+
+[[case]]
 id = "directory-navigation.rejects-extra-operands-before-moving"
 class = "dogesh"
 mode = "command"

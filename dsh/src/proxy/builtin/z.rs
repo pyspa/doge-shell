@@ -84,14 +84,12 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                 let path = if argv.len() >= 4 {
                     argv[3].clone()
                 } else {
-                    std::env::current_dir()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default()
+                    std::env::current_dir()?.display().to_string()
                 };
                 if shell.add_dir_alias(alias.clone(), path.clone()) {
                     ctx.write_stdout(&format!("✓ Added alias: {} → {}", alias, path))?;
                 } else {
-                    ctx.write_stderr(&format!("z add: failed to add alias '{}'", alias))?;
+                    anyhow::bail!("add: failed to add alias '{alias}'");
                 }
                 return Ok(());
             }
@@ -104,7 +102,7 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                 if shell.remove_dir_alias(alias) {
                     ctx.write_stdout(&format!("✓ Removed alias: {}", alias))?;
                 } else {
-                    ctx.write_stderr(&format!("z remove: no alias named '{}'", alias))?;
+                    anyhow::bail!("remove: no alias named '{alias}'");
                 }
                 return Ok(());
             }
@@ -153,8 +151,7 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
             shell.changepwd(&old_pwd)?;
             return Ok(());
         } else {
-            ctx.write_stderr("z: OLDPWD not set")?;
-            return Err(anyhow::anyhow!("z: OLDPWD not set"));
+            anyhow::bail!("OLDPWD not set");
         }
     }
 
@@ -213,9 +210,11 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                     | crate::completion::CompletionSelection::Input(_) => None,
                 } {
                     shell.changepwd(&selected)?;
+                } else {
+                    anyhow::bail!("selection cancelled");
                 }
             } else {
-                ctx.write_stderr("z: no matching history found")?;
+                anyhow::bail!("no matching history found");
             }
         } else {
             // Direct jump (query present, not interactive, not list)
@@ -225,12 +224,13 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                 ctx.write_stdout(&format!("z: jumping to {}", target))?;
                 shell.changepwd(target)?;
             } else {
-                ctx.write_stderr("z: no matching history found")?;
-                return Err(anyhow::anyhow!("z: no match found"));
+                anyhow::bail!("no matching history found");
             }
         }
-    } else {
+    } else if list {
         ctx.write_stderr("z: history not available")?;
+    } else {
+        anyhow::bail!("history not available");
     }
 
     Ok(())

@@ -36,6 +36,15 @@ non-zero with the script path in the diagnostic.
 > `mv ~/.config/dsh ~/.config/dogesh`, rename each project's `.dsh` to
 > `.dogesh`, and replace `DSH_` with `DOGESH_` in your hook scripts and settings.
 
+At the prompt, bracketed paste lets you edit multiple lines before running
+them. The prompt reports the previous command's status and duration, and
+finished jobs appear above the input line. Send a job to the background
+with `&` and manage it with `jobs`, `fg` and `bg`.
+
+Use `|` for text pipelines or [`|:` for structured data](structured-pipelines.md).
+The shell also supports redirection, command substitution, process
+substitution (`<(...)` and `>(...)`) and integer arithmetic in `$((...))`.
+
 ### Smart Pipe
 
 Use `|` at the start of a command to pipe the output of the immediately preceding command.
@@ -504,6 +513,31 @@ task --json
 task cargo:test -- --nocapture
 ```
 
+Use `pm add [path] [name]` to register another project. Run `pm list` to see
+projects by last access, `pm work <name>` to switch, or `pm jump` (`pj`) to pick
+one interactively. Entering a project via these commands or `cd` sets
+`DOGESH_PROJECT` and triggers the Lisp hooks in `*on-project-switch-hooks*`.
+
+`pm status` reports the activation provider, mise trust, lockfile and missing
+tools, Dev Container detection, runtimes and tasks. Preview changes to
+`.env`, allowed `.envrc`, virtual environments and PATH with
+`pm activate --dry-run`. Sensitive values are masked. The provider can be
+`auto`, `native` or `mise`. For trusted or conservatively classified safe mise
+projects, activation can overlay `mise --no-hooks env --json`. It never runs
+`mise trust`, installs tools or runs mise hooks automatically.
+
+### Task Catalog
+
+`task --json` exposes a stable `id/source/name/command/description/cwd` schema.
+Run a task unambiguously with `task <source>:<name> -- <args>`. Static project
+file parsers remain the fallback. When installed, mise, Nx, and Turbo providers
+prefer their official JSON output with a bounded timeout. Results are cached by
+project input metadata plus runtime/provider identity, and Nx/Turbo continue
+to own graph, affected, and artifact-cache behavior.
+
+For example, `task npm:test -- --watch` invokes `npm run test -- --watch`.
+Arguments for other providers are forwarded using that runner's native syntax.
+
 ### `include` Command
 
 Source a bash script and import its environment variables into the current shell session.
@@ -553,6 +587,48 @@ All of the above are defaults and can be changed — see [Custom Key Bindings](#
 - `Alt+[` / `Alt+]` - Rotate through suggestions
 - `Alt+w` - Wrap the current input with `ai-watch --`
 - `Alt+m` - Open Macro Recorder
+
+### Command Palette
+
+Press Alt+X and type part of an action name. You can run Doctor Setup or
+Fix, inspect a project, browse output history or perform Git operations.
+You can also run `safe-run` on the current input or choose the action that
+generates completion JSON for the current command. AI actions can explain a command, diagnose an error, suggest
+improvements or describe a directory. Add actions with the Rust `Action`
+trait or Lisp `register-action`.
+
+### Command Suggestions
+
+When a command is not found, dogesh can suggest close command names. If the current directory exposes tasks through the built-in task runner, task suggestions may also appear as `task <name>` candidates.
+
+After a failed command, `Alt+f` first uses the local deterministic Quick Fix
+engine (command/Git typos, missing upstream, occupied port, local execute bit,
+and missing project runtime). It only falls back to the optional AI fixer
+when no deterministic candidate exists. Suggestions only replace the input.
+They are never executed automatically. The same engine is available for old
+failures through `blocks fix <N> [--json] [--ai]`. Port fixes require an
+explicit `:PORT` or `port PORT` diagnostic so version, PID, and errno numbers do
+not become accidental kill suggestions.
+
+### Macro Recorder
+
+1. Press Alt+M to open recent command history.
+2. Move with Up and Down. Press Tab to toggle each command and Enter to confirm.
+3. Give the macro a name such as `project-status`, then run it by name.
+
+The recorder saves a Lisp function in `config.lisp` for use across sessions.
+
+```lisp
+(fn project-status ()
+  (sh "pwd")
+  (sh "git status --short"))
+```
+
+### Terminal integration
+
+Inside VS Code, dogesh emits each OSC 633 command marker once in A/B/E/C/D order,
+plus Cwd and HasRichCommandDetection properties. Prompt redraws do not duplicate
+the B marker. Other terminals keep the existing OSC 133 and OSC 7 integration.
 
 ### Custom Key Bindings
 
@@ -660,6 +736,11 @@ declared set of values, such as `rg --color`, complete from that set. At a
 command position, completion includes shell aliases, builtins, exported Lisp
 commands, and executable names on PATH.
 
+If you see `PATH scanning…`, wait for `PATH ready · Tab again`, then press
+Tab again. The second hint appears even if the scan found no commands.
+Editing or Escape clears the hint. It needs room on the row and works with
+the status line disabled.
+
 While a suggestion is visible at the end of the line, Right or Ctrl+F accepts
 the whole suffix and Ctrl+Right accepts the next shell word, including quoted
 or escaped spaces such as `space\ name.txt`. Esc dismisses the suggestion until
@@ -696,3 +777,28 @@ spelling and are never inserted into the template as executable shell code.
 
 Developer toolchains are covered as well: `rustup` components and targets, crates installed with `cargo install`, `cargo` test and bench targets, `cargo nextest`, `cargo watch`, `sccache`, `bacon`, Jujutsu (`jj`), PDM, Pipenv, Pyright, Biome, golangci-lint, GoReleaser, Delve, Meson, watchexec, and ghq, in addition to the existing language and editor tools. Dynamic candidates include Jujutsu bookmarks, revisions, and workspaces; Meson targets; golangci-lint linters; ghq repositories; and scripts or jobs declared by bacon, PDM, and Pipenv. Definitions that live in project files — `bacon.toml` jobs, `pyproject.toml` PDM scripts, `Pipfile` scripts, `noxfile.py` sessions, `tox` environments, `hatch` environments, `pre-commit` hook ids, and `just` recipes and `make` targets through the shared project task provider — are parsed directly, so completion never imports or evaluates project code. Local CLI probes use a one-second cache and two-second error backoff; missing tools, permission failures, timeouts, and malformed output safely produce no dynamic candidates.
 
+### Built-in completion definitions
+
+Completion definitions for platform-specific tools (`systemctl`, `journalctl`, `pacman`,
+`brew`, …) ship on every platform and simply produce no candidates where the tool is
+absent, so a Linux-only definition never gets in the way on macOS.
+
+Built-in CLI definitions include [Herdr](https://herdr.ink/docs/cli-reference),
+[mise](https://mise.jdx.dev/cli/),
+[Google Workspace](https://github.com/googleworkspace/cli) (`gws`), and
+[Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md)
+(`pi`). Dynamic completion offers saved Herdr machine labels/IDs and session
+names (`herdr.machine`, `herdr.session`), available mise registry tools
+(`mise.registry_tool`), installed plugins (`mise.plugin`), installed tools
+(`mise.tool`), and project task names (`project.task`). The CLI-backed lists use
+read-only queries through the shared bounded subprocess and cache path.
+
+Omarchy completion includes nested commands and aliases from Omarchy 4.0.0.alpha.
+`omarchy theme set` and `omarchy theme dir` suggest installed theme names
+from `omarchy theme list --folders`.
+
+Other definitions support [Unity CLI](https://github.com/Unity-Technologies/skills/blob/main/skills/unity-cli/SKILL.md)
+for Editor installation, projects and agent skills, [Codex](https://developers.openai.com/codex/cli/reference)
+for sessions, execution and app-server commands, [Claude Code](https://code.claude.com/docs/en/cli-reference)
+for sessions, MCP and plugins, and [Emacs](https://www.gnu.org/software/emacs/manual/html_node/emacs/Emacs-Invocation.html)
+for startup and Lisp-loading options. File and directory arguments use path completion.

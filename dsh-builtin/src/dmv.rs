@@ -474,6 +474,8 @@ fn generate_replacement(
     Ok(Some(new_path))
 }
 
+mod destinations;
+
 type Sources<'a> = HashMap<(u64, u64), Option<&'a Path>>;
 
 fn check_rename_conflicts(
@@ -496,31 +498,21 @@ fn check_rename_conflicts(
     for (source, target) in rename_ops {
         check_target(&sources, source, target, force)?;
 
-        // Check for duplicate targets
-        if let Some(existing_source) = target_files.get(target) {
-            return Err(format!(
-                "Multiple files would be renamed to {}: {} and {}\nhint: reference a capture group ($1, ...) in the replacement to keep names distinct",
-                target.display(),
-                existing_source.display(),
-                source.display()
-            ));
-        }
-
-        target_files.insert(target.clone(), source.clone());
-    }
-
-    for target in target_files.keys() {
-        if let Some(parent) = target
-            .ancestors()
-            .skip(1)
-            .find(|p| target_files.contains_key(*p))
-        {
-            return Err(format!(
-                "Target is also a parent of another target: {}",
-                parent.display()
-            ));
+        // Retain lexical parent checks even when a symlink is itself a target.
+        let resolved = destinations::resolve_parent(target)?;
+        for key in std::iter::once(target).chain(Some(&resolved).filter(|p| *p != target)) {
+            if let Some(existing_source) = target_files.insert(key.clone(), source.clone()) {
+                return Err(format!(
+                    "Multiple files would be renamed to {}: {} and {}\nhint: reference a capture group ($1, ...) in the replacement to keep names distinct",
+                    target.display(),
+                    existing_source.display(),
+                    source.display()
+                ));
+            }
         }
     }
+
+    destinations::check_ancestors(&target_files)?;
     Ok(sources)
 }
 

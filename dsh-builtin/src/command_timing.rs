@@ -253,8 +253,10 @@ pub fn command(ctx: &Context, argv: Vec<String>, _proxy: &mut dyn ShellProxy) ->
         }
     };
 
-    let mut timing = CommandTiming::load_from_file(&timing_file).unwrap_or_default();
+    command_for_file(ctx, &argv, timing_file)
+}
 
+fn command_for_file(ctx: &Context, argv: &[String], timing_file: PathBuf) -> ExitStatus {
     // Parse arguments
     let json_output = argv.iter().any(|arg| arg == "--json");
     let args: Vec<&str> = argv
@@ -264,6 +266,12 @@ pub fn command(ctx: &Context, argv: Vec<String>, _proxy: &mut dyn ShellProxy) ->
         .filter(|arg| *arg != "--json")
         .collect();
 
+    if args.contains(&"--clear") && args.len() != 1 {
+        let _ = ctx.write_stderr("timing: use --clear alone to clear all statistics");
+        return ExitStatus::ExitedWith(1);
+    }
+
+    let mut timing = CommandTiming::load_from_file(&timing_file).unwrap_or_default();
     if json_output {
         let value = match args.first().copied() {
             Some("--slow") => serde_json::json!({"mode": "slow", "stats": timing.top_slowest(10)}),
@@ -527,7 +535,7 @@ fn help_text() -> String {
         "  --slow       Show top 10 slowest commands by average execution time",
         "  --frequent   Show top 10 most frequently executed commands",
         "  --failures   Show commands that failed in the last 24 hours",
-        "  --clear      Clear all timing statistics",
+        "  --clear      Clear all timing statistics (use alone)",
         "  -h, --help   Show this help message",
         "",
         "Examples:",
@@ -601,6 +609,72 @@ mod tests {
         assert!(path.is_some());
         let path = path.expect("path should be some");
         assert!(path.to_string_lossy().contains("timing.json"));
+    }
+
+    #[test]
+    fn clear_requires_a_standalone_flag_and_preserves_data_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timing.json");
+        let mut timing = CommandTiming::new();
+        for name in ["demo", "control"] {
+            timing.stats.insert(
+                name.to_string(),
+                CommandStats {
+                    command: name.to_string(),
+                    total_calls: 1,
+                    total_duration_ms: 1,
+                    max_duration_ms: 1,
+                    min_duration_ms: 1,
+                    failures: 0,
+                    last_executed: Utc::now(),
+                },
+            );
+        }
+        let before = serde_json::to_vec(&timing).unwrap();
+        fs::write(&path, &before).unwrap();
+        let epoch = timing_reset_epoch(&path);
+        for line in [
+            "timing --clear demo",
+            "timing demo --clear",
+            "timing --clear --clear",
+            "timing --clear --json",
+            "timing --json --clear",
+            "timing --slow --clear",
+        ] {
+            let (ctx, observer) = observed_context();
+            let argv = line
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                command_for_file(&ctx, &argv, path.clone()),
+                ExitStatus::ExitedWith(1),
+                "{line}"
+            );
+            assert!(
+                observer
+                    .lock()
+                    .unwrap()
+                    .snapshot()
+                    .stderr
+                    .contains("--clear")
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(timing_reset_epoch(&path), epoch);
+        }
+        let (ctx, _) = observed_context();
+        let argv = ["timing".into(), "--clear".into()];
+        assert_eq!(
+            command_for_file(&ctx, &argv, path.clone()),
+            ExitStatus::ExitedWith(0)
+        );
+        assert_ne!(timing_reset_epoch(&path), epoch);
+        assert!(
+            CommandTiming::load_from_file(&path)
+                .unwrap()
+                .stats
+                .is_empty()
+        );
     }
 
     #[test]

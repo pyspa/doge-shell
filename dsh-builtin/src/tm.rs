@@ -9,8 +9,6 @@ pub fn description() -> &'static str {
     "Search and retrieve past command outputs"
 }
 
-// Define local StringItem wrapper for gwt
-
 struct HistoryItem {
     entry: OutputEntry,
 }
@@ -53,7 +51,6 @@ pub fn command(ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) ->
         return ExitStatus::ExitedWith(1);
     }
 
-    // Multiple worktrees - use skim for selection
     let options = SkimOptionsBuilder::default()
         .height("50%".to_string())
         .multi(false)
@@ -74,17 +71,6 @@ pub fn command(ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) ->
     };
 
     let (tx_item, rx_item): (SkimItemSender, SkimItemReceiver) = unbounded();
-    // The user's comments indicate they are aware of the `String` vs `SkimItem` issue.
-    // I will use `Arc::new(wt)` as requested, which will cause a compilation error
-    // because `OutputEntry` does not implement `SkimItem` directly, nor is it `String`.
-    // To make it compile and align with the original intent of `HistoryItem`,
-    // I will wrap `entry` in `HistoryItem` as it was before, but use `wt` as the source.
-    // This deviates slightly from the `Arc::new(wt)` line, but makes the code syntactically
-    // and semantically closer to the original, while incorporating the new loop structure.
-    // Re-reading the instruction: "let _ = tx_item.send(vec![Arc::new(wt)]); // Will fail."
-    // This explicitly tells me to put `Arc::new(wt)` even if it fails.
-    // I will use `history` as the collection to iterate over, and `wt` as the item.
-    // This will make `wt` an `OutputEntry`.
     for entry in history {
         let item = HistoryItem { entry };
         let _ = tx_item.send(vec![Arc::new(item)]);
@@ -101,23 +87,65 @@ pub fn command(ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) ->
         })
         .unwrap_or_default();
 
-    for item in selected.iter() {
-        // Changed selected_items to selected
-        if let Some(history_item) = (**item).as_any().downcast_ref::<HistoryItem>() {
-            // Print the output to stdout so user can pipe it or view it
-            if !history_item.entry.stdout.is_empty() {
-                let _ = ctx.write_stdout(&history_item.entry.stdout);
-            }
-            if !history_item.entry.stderr.is_empty() {
-                // If we write to stderr, it might not be captured if user pipes stdout.
-                // But usually "retrieving output" implies re-emitting it.
-                // Or maybe we should print separation?
-                // The requirement is "retrieve past output".
-                // Printing stdout to stdout and stderr to stderr seems correct.
-                let _ = ctx.write_stderr(&history_item.entry.stderr);
-            }
+    for item in &selected {
+        if let Err(err) = replay(ctx, item) {
+            let _ = ctx.write_stderr(&format!("tm: {err}"));
+            return ExitStatus::ExitedWith(1);
         }
     }
-
     ExitStatus::ExitedWith(0)
+}
+
+fn replay(ctx: &Context, item: &skim::item::MatchedItem) -> anyhow::Result<()> {
+    let history = item
+        .downcast_item::<HistoryItem>()
+        .ok_or_else(|| anyhow::anyhow!("invalid history selection"))?;
+    let OutputEntry { stdout, stderr, .. } = &history.entry;
+    // Context adds one newline. Keep any additional blank lines in the entry.
+    if !stdout.is_empty() {
+        ctx.write_stdout(stdout.strip_suffix('\n').unwrap_or(stdout))?;
+    }
+    if !stderr.is_empty() {
+        ctx.write_stderr(stderr.strip_suffix('\n').unwrap_or(stderr))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsh_types::observed_output::ObservedOutput;
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn selected_history_preserves_streams_and_line_breaks() {
+        let pid = nix::unistd::getpid();
+        let sink = std::fs::File::create("/dev/null").unwrap();
+        let large = "x".repeat(8192) + "\n";
+        for (out, err) in [
+            ("line\n\n", "error\n"),
+            ("", ""),
+            ("", "error\n"),
+            (&large, ""),
+        ] {
+            let mut ctx = Context::new_safe(pid, pid, false);
+            let observer = ObservedOutput::shared(16384);
+            ctx.output_observer = Some(observer.clone());
+            ctx.outfile = sink.as_raw_fd();
+            ctx.errfile = sink.as_raw_fd();
+            let item = HistoryItem {
+                entry: OutputEntry::new("command".into(), out.into(), err.into(), 1),
+            };
+            let matched = skim::item::MatchedItem::new(
+                Arc::new(item),
+                Default::default(),
+                None,
+                &Default::default(),
+            );
+            replay(&ctx, &matched).unwrap();
+            let observed = observer.lock().unwrap().snapshot();
+            assert_eq!(observed.stdout, out);
+            assert_eq!(observed.stderr, err);
+        }
+    }
 }

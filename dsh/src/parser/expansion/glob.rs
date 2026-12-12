@@ -134,7 +134,11 @@ pub(crate) fn expand_glob_pattern(
             continue;
         }
 
-        let (root, glob) = find_glob_root(&pat);
+        // The trailing slash constrains the file type. Keep it separate
+        // from the matcher and restore it in each expanded argument.
+        let body = pat.trim_end_matches('/');
+        let suffix = &pat[body.len()..];
+        let (root, glob) = find_glob_root(body);
         debug!("glob pattern: root:{} {:?} ", root, glob);
 
         let effective_root = if Path::new(&root).is_absolute() {
@@ -145,8 +149,11 @@ pub(crate) fn expand_glob_pattern(
 
         match globmatch::Builder::new(&glob).build(&effective_root) {
             Ok(builder) => {
-                let paths: Vec<_> = builder.into_iter().flatten().collect();
-                let paths = filter_and_sort_glob_hits(&glob, &effective_root, paths);
+                let paths = builder.into_iter().flatten().collect();
+                let mut paths = filter_and_sort_glob_hits(&glob, &effective_root, paths);
+                if !suffix.is_empty() {
+                    paths.retain(|path| path.is_dir());
+                }
                 if paths.is_empty() {
                     debug!("dsh: no matches for wildcard '{}'", &glob);
                     out.push(pat);
@@ -171,6 +178,7 @@ pub(crate) fn expand_glob_pattern(
                         if pat.starts_with("./") && !display_string.starts_with("./") {
                             display_string.insert_str(0, "./");
                         }
+                        display_string.push_str(suffix);
                         // Callers unescape every result to turn a no-match
                         // pattern back into text; escape real names first so
                         // a file called `a\*b` survives that round trip.

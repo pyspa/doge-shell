@@ -69,6 +69,17 @@ fn cwd_sensitive_glob() {
 }
 
 #[test]
+fn absolute_glob_preserves_directory_suffix() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("sub")).unwrap();
+    std::fs::write(root.path().join("plain"), "x").unwrap();
+
+    let base = root.path().display();
+    let out = stdout_of(&format!(r#"printf '[%s]\n' "{base}"/*/"#));
+    assert_eq!(out, format!("[{base}/sub/]\n"));
+}
+
+#[test]
 fn tilde_sees_same_line_home() {
     let home = tempfile::tempdir().expect("tempdir");
     let home_str = home.path().to_string_lossy().to_string();

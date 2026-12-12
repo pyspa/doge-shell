@@ -1,3 +1,5 @@
+//! Discover project tasks and route requests to listing, selection or execution.
+
 use super::ShellProxy;
 use crate::project_context;
 use anyhow::Result;
@@ -154,7 +156,8 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         }
     };
 
-    if tasks.is_empty() {
+    // Named runs must reach the same not-found path even with no candidates.
+    if tasks.is_empty() && (opts.target.is_none() || opts.list) {
         let _ = ctx.write_stdout(if opts.json {
             "[]"
         } else {

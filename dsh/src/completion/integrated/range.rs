@@ -11,12 +11,68 @@ pub struct CompletionReplacementRange {
     pub end: usize,
 }
 
+/// One immutable input/cursor pair for a suggestion pass. Only the raw
+/// range is shared: alias and option corrections belong to the target.
+pub(crate) struct CompletionInput<'a> {
+    input: &'a str,
+    cursor: usize,
+    range: std::cell::OnceCell<Option<CompletionReplacementRange>>,
+}
+
+impl<'a> CompletionInput<'a> {
+    pub(super) fn new(input: &'a str, cursor: usize) -> Self {
+        Self {
+            input,
+            cursor,
+            range: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn at_end(input: &'a str) -> Self {
+        Self::new(input, input.chars().count())
+    }
+
+    pub(crate) fn text(&self) -> &'a str {
+        self.input
+    }
+
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub(crate) fn token_range(&self) -> Option<CompletionReplacementRange> {
+        *self
+            .range
+            .get_or_init(|| token_range_at_cursor(self.input, self.cursor))
+    }
+
+    pub(super) fn replacement_range(
+        &self,
+        target: &ParsedCommandLine,
+    ) -> Option<CompletionReplacementRange> {
+        Some(adjusted_range(
+            self.input,
+            self.cursor,
+            self.token_range()?,
+            target,
+        ))
+    }
+}
+
 pub(super) fn completion_replacement_range(
     input: &str,
     cursor_pos: usize,
     parsed_command_line: &ParsedCommandLine,
 ) -> Option<CompletionReplacementRange> {
-    let mut token_range = token_range_at_cursor(input, cursor_pos)?;
+    CompletionInput::new(input, cursor_pos).replacement_range(parsed_command_line)
+}
+
+fn adjusted_range(
+    input: &str,
+    cursor_pos: usize,
+    mut token_range: CompletionReplacementRange,
+    parsed_command_line: &ParsedCommandLine,
+) -> CompletionReplacementRange {
     if parsed_command_line.command == "pacman"
         && matches!(&parsed_command_line.completion_context,
             parser::CompletionContext::OptionValue { option_name, .. }
@@ -41,7 +97,7 @@ pub(super) fn completion_replacement_range(
             token_range.start = cursor - parsed_command_line.current_token.chars().count();
         }
     }
-    Some(token_range)
+    token_range
 }
 
 pub(crate) fn token_range_at_cursor(
@@ -139,4 +195,31 @@ pub(super) fn replace_char_range(
         result.push_str(replacement);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_suggestion_pass_reuses_only_the_original_source_range() {
+        let raw = CompletionInput::at_end("echo あ | git --file=名");
+        assert!(raw.range.get().is_none());
+        let expected = raw.token_range().unwrap();
+        assert_eq!(
+            slice_chars(raw.text(), expected.start, expected.end),
+            "--file=名"
+        );
+        assert_eq!(raw.range.get(), Some(&Some(expected)));
+        let parsed = CommandLineParser::new().parse(raw.text(), raw.text().len());
+        assert!(matches!(
+            parsed.completion_context,
+            parser::CompletionContext::OptionValue { .. }
+        ));
+        let adjusted = raw.replacement_range(&parsed).unwrap();
+        assert_eq!(slice_chars(raw.text(), adjusted.start, adjusted.end), "名");
+        assert_eq!(raw.token_range(), Some(expected));
+        let other = CompletionInput::new(raw.text(), 6);
+        assert_ne!(other.token_range(), Some(expected));
+    }
 }

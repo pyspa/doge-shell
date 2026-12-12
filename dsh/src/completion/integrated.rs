@@ -55,8 +55,8 @@ pub(crate) use predicates::matches_prefix;
 use predicates::*;
 use providers::*;
 pub use range::CompletionReplacementRange;
-pub(crate) use range::editable_token_range_at_cursor;
 use range::*;
+pub(crate) use range::{CompletionInput, editable_token_range_at_cursor};
 use scoring::*;
 use timing::*;
 

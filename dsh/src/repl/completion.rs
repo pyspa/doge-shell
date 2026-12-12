@@ -5,7 +5,7 @@
 use crate::completion::generators::filesystem::{
     FileSystemContext, file_name_matches_extension_filters, normalize_extension_filters,
 };
-use crate::completion::integrated::GenericCompletion;
+use crate::completion::integrated::{CompletionInput, GenericCompletion};
 use crate::completion::path::path_completion_prefix_for_shell_token_filtered;
 use crate::completion::shell_path::{decode_literal_word, escape_unquoted};
 use crate::completion::shell_token::{self, SeparatorMode};
@@ -24,12 +24,15 @@ const MCP_FORM_SUGGESTIONS: &[&str] =
 mod tests;
 
 pub(super) fn automatic_shell_region(input: &str) -> bool {
+    automatic_shell_region_for(&CompletionInput::at_end(input))
+}
+
+pub(super) fn automatic_shell_region_for(source: &CompletionInput<'_>) -> bool {
     use crate::ai_task_input::{TabAction, tab_action};
     use crate::completion::command_segment::{CompletionScope, completion_scope};
-    use crate::completion::integrated::{
-        ParameterWord, editable_token_range_at_cursor, parameter_word_at_cursor,
-    };
-    let cursor = input.chars().count();
+    use crate::completion::integrated::{ParameterWord, parameter_word_at_cursor};
+    let input = source.text();
+    let cursor = source.cursor();
     if completion_scope(input, input.len()) != CompletionScope::Outer
         || !matches!(tab_action(input, cursor), TabAction::Shell)
     {
@@ -40,23 +43,22 @@ pub(super) fn automatic_shell_region(input: &str) -> bool {
         // Append-only history can continue after a closed expansion, while
         // ordinary completion still protects the containing shell word.
         ParameterWord::Outside => true,
-        ParameterWord::None => editable_token_range_at_cursor(input, cursor, 0).is_some(),
+        ParameterWord::None => source.token_range().is_some(),
     }
 }
 
 pub(super) fn filesystem_suggestion(
     repl: &super::Repl<'_>,
-    input: &str,
+    source: &CompletionInput<'_>,
     current_dir: &std::path::Path,
 ) -> Option<String> {
     use crate::completion::scoped_path::CompletionSearchPath;
 
     let engine = &repl.completion_ui.integrated_completion;
-    let cursor = input.chars().count();
-    let (filesystem, policy, token) =
-        engine.filesystem_context_for_input(input, cursor, current_dir)?;
+    let input = source.text();
+    let (filesystem, policy, token) = engine.filesystem_context_for_source(source, current_dir)?;
     let (search, env_prefix) = if policy == GenericCompletion::Command {
-        engine.command_search_context(input, cursor, filesystem.current_dir())
+        engine.command_search_context(input, source.cursor(), filesystem.current_dir())
     } else {
         (CompletionSearchPath::Session, false)
     };

@@ -77,6 +77,9 @@ impl IntegratedCompletionEngine {
         history: Option<&Arc<parking_lot::Mutex<crate::history::History>>>,
         command_context: Option<&str>,
     ) -> Vec<EnhancedCandidate> {
+        if max_results == 0 {
+            return Vec::new();
+        }
         // Boost priority based on history
         if let Some(history_arc) = history
             && let Some(history) = history_arc.try_lock()
@@ -108,8 +111,6 @@ impl IntegratedCompletionEngine {
             return candidates.into_iter().min_by(compare).into_iter().collect();
         }
 
-        // Sorting before dedup keeps the best-ranked candidate for duplicate text.
-        candidates.sort_by(compare);
         // Normalize away a trailing path separator before deduping: different
         // candidate sources (e.g. the JSON/FileSystemGenerator stage vs. the
         // fish-fallback stage) disagree on whether a directory's text ends in
@@ -117,14 +118,49 @@ impl IntegratedCompletionEngine {
         // The candidate_type is kept as part of the key so this normalization
         // can't accidentally merge an unrelated candidate (e.g. a git branch or
         // history entry) that happens to share text with a trimmed directory.
-        let mut seen = HashSet::with_capacity(candidates.len());
-        candidates.retain(|candidate| {
-            // Candidate text is raw: backslashes are not separators or escapes.
-            let key = candidate.text.trim_end_matches('/');
-            seen.insert((candidate.candidate_type.clone(), key.to_string()))
-        });
+        // For large listings, rank indices so partitioning doesn't move strings.
+        // Break ties by source index to match the stable sort below. Start with
+        // room for two sources (e.g. files and fish) per result, but never
+        // discard the tail: more duplicates may require lower-ranked matches.
+        if candidates.len() > max_results.saturating_mul(4) {
+            let mut order: Vec<_> = (0..candidates.len()).collect();
+            let by_rank = |&a: &usize, &b: &usize| {
+                compare(&candidates[a], &candidates[b]).then_with(|| a.cmp(&b))
+            };
+            let prefix = max_results * 2;
+            order.select_nth_unstable_by(prefix, by_rank);
+            let (first, remaining) = order.split_at_mut(prefix);
+            let mut seen = HashSet::with_capacity(max_results);
+            let mut results = Vec::with_capacity(max_results);
+            for chunk in [first, remaining] {
+                chunk.sort_unstable_by(by_rank);
+                for &index in chunk.iter() {
+                    let candidate = &candidates[index];
+                    if seen.insert((
+                        &candidate.candidate_type,
+                        candidate.text.trim_end_matches('/'),
+                    )) {
+                        results.push(candidate.clone());
+                        if results.len() == max_results {
+                            return results;
+                        }
+                    }
+                }
+            }
+            return results;
+        }
 
-        candidates.truncate(max_results);
+        // Sorting before dedup keeps the best-ranked candidate for duplicate text.
+        candidates.sort_by(compare);
+        let mut seen = HashSet::with_capacity(candidates.len().min(max_results));
         candidates
+            .into_iter()
+            .filter(|candidate| {
+                // Candidate text is raw: backslashes are not separators or escapes.
+                let key = candidate.text.trim_end_matches('/');
+                seen.insert((candidate.candidate_type.clone(), key.to_string()))
+            })
+            .take(max_results)
+            .collect()
     }
 }

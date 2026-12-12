@@ -30,6 +30,27 @@ fn assert_same_first(engine: &IntegratedCompletionEngine, candidates: Vec<Enhanc
 }
 
 #[test]
+fn bounded_ranking_reads_past_a_prefix_of_duplicate_directories() {
+    let engine = IntegratedCompletionEngine::new(Environment::new());
+    let mut values = vec![candidate("dir/", 100, CandidateType::Directory); 40];
+    values[0].description = Some("first source".into());
+    values.extend([
+        candidate("dir", 99, CandidateType::Directory),
+        candidate("dir", 98, CandidateType::Generic),
+        candidate("tail", 97, CandidateType::File),
+    ]);
+    let full = engine.deduplicate_and_sort(values.clone(), usize::MAX, None, None);
+    assert_eq!(full.len(), 3);
+    for limit in [0, 2, 3, 4, 10, 11] {
+        let bounded = engine.deduplicate_and_sort(values.clone(), limit, None, None);
+        assert_eq!(
+            signature(&bounded),
+            signature(&full[..limit.min(full.len())])
+        );
+    }
+}
+
+#[test]
 fn single_candidate_preserves_stable_ties_and_directory_dedup() {
     let engine = IntegratedCompletionEngine::new(Environment::new());
     let mut first = candidate("same", 100, CandidateType::Generic);
@@ -55,7 +76,8 @@ fn single_candidate_preserves_stable_ties_and_directory_dedup() {
 
 proptest::proptest! {
     #[test]
-    fn single_candidate_matches_full_order(
+    fn bounded_candidates_match_full_order(
+        limit in 2usize..32,
         values in proptest::collection::vec((0u32..20, 0u8..6, 0u8..5), 0..200)
     ) {
         let engine = IntegratedCompletionEngine::new(Environment::new());
@@ -70,7 +92,10 @@ proptest::proptest! {
             let mut value = candidate(&format!("value{}/{}", text / 2, if text % 2 == 0 { "" } else { "x" }), priority, kind);
             value.description = Some(index.to_string());
             value
-        }).collect();
+        }).collect::<Vec<_>>();
+        let full = engine.deduplicate_and_sort(candidates.clone(), usize::MAX, None, None);
+        let bounded = engine.deduplicate_and_sort(candidates.clone(), limit, None, None);
+        proptest::prop_assert_eq!(signature(&bounded), signature(&full[..limit.min(full.len())]));
         assert_same_first(&engine, candidates);
     }
 }

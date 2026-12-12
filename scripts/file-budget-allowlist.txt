@@ -15,7 +15,6 @@ no-doc	dsh-builtin/src/blocks.rs
 no-doc	dsh-builtin/src/chatgpt/mcp/mod.rs
 no-doc	dsh-builtin/src/chatgpt/tool/mod.rs
 no-doc	dsh-builtin/src/chatgpt/tool/search.rs
-no-doc	dsh-builtin/src/dmv.rs
 no-doc	dsh-builtin/src/gh_notify.rs
 no-doc	dsh-builtin/src/glog.rs
 no-doc	dsh-builtin/src/markdown/mod.rs

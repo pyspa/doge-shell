@@ -154,10 +154,13 @@ pub(super) fn get_linked_worktrees(proxy: &mut dyn ShellProxy) -> Result<Vec<Str
         return Err(stderr.trim().to_string());
     }
 
+    parse_linked_worktrees(&output.stdout)
+}
+
+fn parse_linked_worktrees(stdout: &[u8]) -> Result<Vec<String>, String> {
     // Git lists the main repository first even when it is bare. Skip
     // that record exactly once and keep each linked path unquoted.
-    output
-        .stdout
+    stdout
         .split(|&byte| byte == 0)
         .filter_map(|field| field.strip_prefix(b"worktree "))
         .skip(1)
@@ -311,43 +314,24 @@ mod tests {
 
     #[test]
     fn only_the_first_worktree_is_skipped_for_normal_and_bare_repositories() {
-        let root = tempfile::tempdir().unwrap();
-        let git = root.path().join("git");
-        let mut proxy = TestShellProxy {
-            command_search_paths: vec![root.path().to_owned()],
-            current_dir: root.path().to_owned(),
-            ..Default::default()
-        };
-        for main in ["HEAD abc\nbranch refs/heads/main", "bare"] {
-            let mut listing = format!("worktree /main\n{main}\n\n");
+        for main in ["HEAD abc\0branch refs/heads/main", "bare"] {
+            let mut listing = format!("worktree /main\0{main}\0\0").into_bytes();
             let mut expected = Vec::new();
-            for next in [None, Some("/one tree"), Some("/two")] {
+            for next in [None, Some("/one tree"), Some("/two\nlines")] {
                 if let Some(path) = next {
-                    listing.push_str(&format!("worktree {path}\nHEAD abc\ndetached\n\n"));
+                    listing.extend_from_slice(format!("worktree {path}\0HEAD abc\0").as_bytes());
+                    listing.extend_from_slice(b"branch refs/heads/topic-\xff\0\0");
                     expected.push(path);
                 }
-                let script = format!(
-                    "#!/bin/sh\n[ \"$4\" = -z ] || exit 1\nprintf '{}'\n",
-                    listing
-                        .replace('\n', "\\000")
-                        .replace("detached", "branch refs/heads/topic-\\377")
-                );
-                std::fs::write(&git, script).unwrap();
-                std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
                 assert_eq!(
-                    get_linked_worktrees(&mut proxy).unwrap(),
+                    parse_linked_worktrees(&listing).unwrap(),
                     expected,
                     "{main}"
                 );
             }
         }
-        std::fs::write(
-            &git,
-            "#!/bin/sh\nprintf 'worktree /main\\000\\000worktree /bad-\\377\\000\\000'\n",
-        )
-        .unwrap();
         assert!(
-            get_linked_worktrees(&mut proxy)
+            parse_linked_worktrees(b"worktree /main\0\0worktree /bad-\xff\0\0")
                 .unwrap_err()
                 .contains("UTF-8")
         );
@@ -361,7 +345,7 @@ mod tests {
             &git,
             r#"#!/bin/sh
 case "$1 $2" in
-    "worktree list") printf 'worktree /main\000\000worktree /one tree\000\000' ;;
+    "worktree list") [ "$4" = -z ] || exit 1; printf 'worktree /main\000\000worktree /one tree\000\000' ;;
     "worktree remove") printf '%s\n' "$@" > requests ;;
     *) exit 1 ;;
 esac

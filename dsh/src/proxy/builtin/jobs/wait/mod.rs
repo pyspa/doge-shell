@@ -745,7 +745,7 @@ async fn wait_next_until(
         if !viable {
             return Ok(WaitNextOutcome::NoTargets);
         }
-        tokio::time::sleep(backoff.next_delay()).await;
+        backoff.wait().await;
     }
 }
 

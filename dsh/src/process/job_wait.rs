@@ -1,3 +1,5 @@
+//! Wait on a job's known processes and keep its output and terminal ownership
+//! in sync with observed state transitions.
 use super::job::Job;
 use super::job_process::JobProcess;
 use super::state::ProcessState;
@@ -96,23 +98,45 @@ pub enum JobWaitOutcome {
 const WAIT_POLL_MIN: Duration = Duration::from_millis(1);
 const WAIT_POLL_MAX: Duration = Duration::from_millis(20);
 
-#[derive(Debug, Clone, Copy)]
 pub(crate) struct WaitBackoff {
     delay: Duration,
+    events: Option<tokio::signal::unix::Signal>,
 }
 
 impl WaitBackoff {
     pub(crate) fn new() -> Self {
         Self {
             delay: WAIT_POLL_MIN,
+            // Subscribe before the first scan to cover exits between waitpid
+            // and the first wait. Registration failure leaves timer polling.
+            events: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child()).ok(),
         }
     }
 
-    /// Delay to sleep before the next `waitpid`, doubling up to [`WAIT_POLL_MAX`].
-    pub(crate) fn next_delay(&mut self) -> Duration {
+    /// SIGCHLD can be coalesced or belong to another job. It only wakes the
+    /// known-PID scan. Keep the timer for output, SIGINT and missed events.
+    pub(crate) async fn wait(&mut self) {
         let delay = self.delay;
         self.delay = (self.delay * 2).min(WAIT_POLL_MAX);
-        delay
+        let event = async {
+            match &mut self.events {
+                Some(receiver) => receiver.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        if Self::wait_until_change(delay, event).await.is_none() {
+            // A closed stream must not turn polling into a busy loop.
+            self.events = None;
+        }
+    }
+
+    /// Both a timer tick and a notification request a rescan. Only a
+    /// permanently closed receiver disables notifications for later scans.
+    async fn wait_until_change(
+        delay: Duration,
+        event: impl Future<Output = Option<()>>,
+    ) -> Option<()> {
+        time::timeout(delay, event).await.unwrap_or(Some(()))
     }
 
     /// A process just changed state; its siblings are likely to follow shortly,
@@ -382,7 +406,7 @@ async fn wait_loop(job: &mut Job, policy: JobWaitPolicy) -> Result<JobWaitOutcom
         {
             Ok(Ok(KnownWaitResult::State(pid, state))) => (pid, state),
             Ok(Ok(KnownWaitResult::StillAlive)) => {
-                time::sleep(backoff.next_delay()).await;
+                backoff.wait().await;
                 continue;
             }
             Ok(Ok(
@@ -599,6 +623,37 @@ mod tests {
     use nix::unistd::{getpgrp, setpgid};
     use std::os::unix::process::CommandExt;
     use std::process::{Command as StdCommand, Stdio};
+
+    #[tokio::test]
+    async fn child_notification_wakes_a_long_backoff_without_waiting_for_the_timer() {
+        use std::future::{pending, ready};
+        let delay = Duration::from_secs(60);
+        let mut wake = std::pin::pin!(WaitBackoff::wait_until_change(delay, ready(Some(()))));
+        assert_eq!(futures::poll!(&mut wake), std::task::Poll::Ready(Some(())));
+        assert_eq!(
+            WaitBackoff::wait_until_change(delay, ready(None)).await,
+            None
+        );
+        assert_eq!(
+            WaitBackoff::wait_until_change(Duration::ZERO, pending()).await,
+            Some(())
+        );
+    }
+
+    #[tokio::test]
+    async fn unavailable_notifications_keep_the_bounded_timer() {
+        let mut backoff = WaitBackoff {
+            delay: WAIT_POLL_MIN,
+            events: None,
+        };
+        backoff.wait().await;
+        assert_eq!(backoff.delay, WAIT_POLL_MIN * 2);
+        backoff.delay = WAIT_POLL_MAX;
+        backoff.wait().await;
+        assert_eq!(backoff.delay, WAIT_POLL_MAX);
+        backoff.reset();
+        assert_eq!(backoff.delay, WAIT_POLL_MIN);
+    }
 
     #[tokio::test]
     async fn job_wait_does_not_reap_unrelated_completion_child() {

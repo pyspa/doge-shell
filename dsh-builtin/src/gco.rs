@@ -10,16 +10,21 @@ pub fn description() -> &'static str {
     "Checkout git branches with fzf selection"
 }
 
-// Define a simple wrapper since String doesn't impl SkimItem in skim 2.0
-struct StringItem(String);
+#[derive(Debug)]
+struct BranchItem {
+    label: String,
+    reference: String,
+    target: String,
+}
 
-impl SkimItem for StringItem {
+impl SkimItem for BranchItem {
     fn text(&self) -> std::borrow::Cow<'_, str> {
-        std::borrow::Cow::Borrowed(&self.0)
+        std::borrow::Cow::Borrowed(&self.label)
     }
 
     fn output(&self) -> std::borrow::Cow<'_, str> {
-        std::borrow::Cow::Borrowed(&self.0)
+        // Skim uses output for the preview command's {} placeholder.
+        std::borrow::Cow::Borrowed(&self.reference)
     }
 }
 
@@ -30,11 +35,10 @@ pub fn command(ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) ->
         return ExitStatus::ExitedWith(1);
     }
 
-    // Get git log entries
     let branch_entries = match get_git_branches(proxy) {
         Ok(entries) => entries,
         Err(err) => {
-            ctx.write_stderr(&format!("gco: failed to get git log: {err}"))
+            ctx.write_stderr(&format!("gco: failed to list branches: {err}"))
                 .ok();
             return ExitStatus::ExitedWith(1);
         }
@@ -46,38 +50,33 @@ pub fn command(ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) ->
         return ExitStatus::ExitedWith(1);
     }
 
-    // Check if there's only one candidate - if so, checkout directly without showing skim interface
-    if branch_entries.len() == 1 {
-        let branch = extract_branch_name(&branch_entries[0]);
-        debug!(
-            "gco: only one branch candidate, checking out directly: {}",
-            branch
-        );
-        let args = vec!["checkout", &branch];
-        match checkout_branch(proxy, &args) {
-            Ok(output) => {
-                if !output.status.success() {
-                    let error = String::from_utf8_lossy(&output.stderr);
-                    let err = error.trim().to_string();
-                    ctx.write_stderr(&format!("gco: failed to checkout branch: {err}"))
-                        .ok();
-                    return ExitStatus::ExitedWith(1);
-                } else {
-                    let output = String::from_utf8_lossy(&output.stdout);
-                    let output = output.trim().to_string();
-                    ctx.write_stdout(&output.to_string()).ok();
-                }
-            }
-            Err(err) => {
-                let err = err.to_string();
-                ctx.write_stderr(&format!("gco: failed to checkout branch: {err}"))
-                    .ok();
-                return ExitStatus::ExitedWith(1);
-            }
-        }
+    let branch = if branch_entries.len() == 1 {
+        branch_entries[0].target.clone()
+    } else if let Some(target) = select_branch(branch_entries) {
+        target
+    } else {
         return ExitStatus::ExitedWith(0);
+    };
+    debug!("selected branch {:?}", branch);
+    match checkout_branch(proxy, &["checkout", &branch]) {
+        Ok(output) if output.status.success() => {
+            ctx.write_stdout(String::from_utf8_lossy(&output.stdout).trim())
+                .ok();
+            ExitStatus::ExitedWith(0)
+        }
+        result => {
+            let error = match result {
+                Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                Err(err) => err.to_string(),
+            };
+            ctx.write_stderr(&format!("gco: failed to checkout branch: {error}"))
+                .ok();
+            ExitStatus::ExitedWith(1)
+        }
     }
+}
 
+fn select_branch(branch_entries: Vec<BranchItem>) -> Option<String> {
     let selected = std::thread::spawn(move || {
         let options = SkimOptionsBuilder::default()
             .bind(vec!["Enter:accept".to_string()])
@@ -92,7 +91,7 @@ pub fn command(ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) ->
 
         let (tx_item, rx_item): (SkimItemSender, SkimItemReceiver) = unbounded();
         for branch in branch_entries {
-            let item = Arc::new(StringItem(branch));
+            let item = Arc::new(branch);
             let _ = tx_item.send(vec![item]);
         }
         drop(tx_item);
@@ -111,35 +110,12 @@ pub fn command(ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) ->
     .join()
     .unwrap_or_default();
 
-    if !selected.is_empty() {
-        let val = selected[0].output().to_string();
-        let val = extract_branch_name(&val);
-        debug!("selected branch {:?}", val);
-        let args = vec!["checkout", &val];
-        match checkout_branch(proxy, &args) {
-            Ok(output) => {
-                if !output.status.success() {
-                    let error = String::from_utf8_lossy(&output.stderr);
-                    let err = error.trim().to_string();
-                    ctx.write_stderr(&format!("gco: failed to get git log: {err}"))
-                        .ok();
-                    return ExitStatus::ExitedWith(1);
-                } else {
-                    let output = String::from_utf8_lossy(&output.stdout);
-                    let output = output.trim().to_string();
-                    ctx.write_stdout(&output.to_string()).ok();
-                }
-            }
-            Err(err) => {
-                let err = err.to_string();
-                ctx.write_stderr(&format!("gco: failed to get git log: {err}"))
-                    .ok();
-                return ExitStatus::ExitedWith(1);
-            }
-        }
-    }
+    selected.first().and_then(selected_target)
+}
 
-    ExitStatus::ExitedWith(0)
+fn selected_target(item: &skim::item::MatchedItem) -> Option<String> {
+    item.downcast_item::<BranchItem>()
+        .map(|branch| branch.target.clone())
 }
 
 /// Check if current directory is within a git repository
@@ -168,13 +144,17 @@ fn checkout_branch(
     command.args(args).output()
 }
 
-/// Get formatted git log entries
-fn get_git_branches(proxy: &mut dyn ShellProxy) -> Result<Vec<String>, String> {
-    let args = vec!["branch", "--all"];
-
+/// Query refs directly: no color, worktree markers or detached-HEAD pseudo-branch.
+fn get_git_branches(proxy: &mut dyn ShellProxy) -> Result<Vec<BranchItem>, String> {
+    let args = [
+        "for-each-ref",
+        "--format=%(refname)%00%(symref)",
+        "refs/heads",
+        "refs/remotes",
+    ];
     let output = crate::runtime_spawn::runtime_command(proxy, "git")
         .map_err(|e| format!("failed to execute git: {e}"))?
-        .args(&args)
+        .args(args)
         .output()
         .map_err(|e| format!("failed to execute git: {e}"))?;
 
@@ -183,37 +163,38 @@ fn get_git_branches(proxy: &mut dyn ShellProxy) -> Result<Vec<String>, String> {
         return Err(error.trim().to_string());
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let entries: Vec<String> = stdout
-        .lines()
-        .map(|line| line.replace("*", "").trim().to_string())
-        .filter(|line| !line.is_empty())
-        .collect();
-
-    Ok(entries)
+    // A ref that the text picker cannot represent must not hide unrelated
+    // branches or supply a lossy replacement name to checkout.
+    Ok(output
+        .stdout
+        .split(|&b| b == b'\n')
+        .filter_map(|row| std::str::from_utf8(row).ok())
+        .filter_map(branch_item)
+        .collect())
 }
 
-fn extract_branch_name(branch: &str) -> String {
-    let branch = branch.trim();
-
-    // Handle "remotes/origin/HEAD -> origin/main" case
-    if let Some(arrow_idx) = branch.find(" -> ") {
-        // Use the part after " -> " which is usually "origin/main"
-        let target = &branch[arrow_idx + 4..];
-        // Now parse "origin/main" to "main"
-        if let Some((_remote, local)) = target.split_once('/') {
-            return local.to_string();
-        }
-        return target.to_string();
+fn branch_item(line: &str) -> Option<BranchItem> {
+    let (reference, symbolic_target) = line.split_once('\0')?;
+    if !symbolic_target.is_empty() {
+        return None;
     }
-
-    if let Some(stripped) = branch.strip_prefix("remotes/") {
-        let parts: Vec<&str> = stripped.splitn(2, '/').collect();
-        if parts.len() == 2 {
-            return parts[1].to_string();
-        }
+    let (label, target) = if let Some(local) = reference.strip_prefix("refs/heads/") {
+        (local, local)
+    } else {
+        // Retain the remote in the picker. As before, let Git check out
+        // the local branch or infer its upstream from the short name.
+        let remote = reference.strip_prefix("refs/remotes/")?;
+        let (_, local) = remote.split_once('/')?;
+        (reference.strip_prefix("refs/")?, local)
+    };
+    if target.is_empty() || target.starts_with('-') {
+        return None;
     }
-    branch.to_string()
+    Some(BranchItem {
+        label: label.to_owned(),
+        reference: reference.to_owned(),
+        target: target.to_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -221,25 +202,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_extract_branch_name() {
-        assert_eq!(extract_branch_name("master"), "master");
-        assert_eq!(extract_branch_name("  master  "), "master");
-        assert_eq!(extract_branch_name("remotes/origin/master"), "master");
+    fn checkout_uses_a_ref_even_when_branch_display_is_decorated() {
+        use crate::test_support::TestShellProxy;
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let git = root.path().join("git");
+        std::fs::write(
+            &git,
+            r#"#!/bin/sh
+case "$1" in
+    rev-parse) echo .git ;;
+    branch) printf '* \033[32mmain\033[0m\n' ;;
+    for-each-ref) printf 'refs/heads/main\000\nrefs/heads/bad-\377\000\nrefs/remotes/origin/HEAD\000refs/remotes/origin/main\n' ;;
+    checkout) printf '%s\n' "$@" > request ;;
+    *) exit 1 ;;
+esac
+"#,
+        ).unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut proxy = TestShellProxy {
+            command_search_paths: vec![root.path().to_owned()],
+            current_dir: root.path().to_owned(),
+            ..Default::default()
+        };
+        let pid = nix::unistd::getpid();
+        let ctx = Context::new_safe(pid, pid, false);
         assert_eq!(
-            extract_branch_name("remotes/origin/feature/foo"),
-            "feature/foo"
+            command(&ctx, vec!["gco".into()], &mut proxy),
+            ExitStatus::ExitedWith(0)
         );
-        assert_eq!(extract_branch_name("remotes/upstream/v1.0"), "v1.0");
-        assert_eq!(extract_branch_name("feature/bar"), "feature/bar");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("request")).unwrap(),
+            "checkout\nmain\n"
+        );
+    }
 
-        // Symref handling
-        assert_eq!(
-            extract_branch_name("remotes/origin/HEAD -> origin/main"),
-            "main"
-        );
-        assert_eq!(
-            extract_branch_name("remotes/origin/HEAD -> origin/feature/bar"),
-            "feature/bar"
-        );
+    #[test]
+    fn picker_labels_do_not_change_checkout_targets() {
+        for (line, label, target) in [
+            ("refs/heads/main\0", "main", "main"),
+            (
+                "refs/heads/remotes/origin/team\0",
+                "remotes/origin/team",
+                "remotes/origin/team",
+            ),
+            (
+                "refs/remotes/origin/feature/foo\0",
+                "remotes/origin/feature/foo",
+                "feature/foo",
+            ),
+            (
+                "refs/remotes/upstream/v1.0\0",
+                "remotes/upstream/v1.0",
+                "v1.0",
+            ),
+        ] {
+            let entry = branch_item(line).unwrap();
+            assert_eq!(entry.text(), label);
+            assert_eq!(entry.output(), line.trim_end_matches('\0'));
+            let matched = skim::item::MatchedItem::new(
+                Arc::new(entry),
+                Default::default(),
+                None,
+                &Default::default(),
+            );
+            assert_eq!(selected_target(&matched).as_deref(), Some(target));
+        }
+        for line in [
+            "refs/remotes/origin/HEAD\0refs/remotes/origin/main",
+            "* (HEAD detached at deadbee)",
+            "+ other",
+            "refs/tags/main\0",
+            "refs/remotes/origin/-bad\0",
+        ] {
+            assert!(branch_item(line).is_none(), "{line}");
+        }
     }
 }

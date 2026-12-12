@@ -240,6 +240,35 @@ fn parse_default_lists_blocks() {
 }
 
 #[test]
+fn watched_requires_session_scope_in_either_order() {
+    for input in [
+        "list --watched --scope persistent",
+        "list --scope persistent --watched --json",
+        "--scope persistent --failed --limit 1 --watched",
+    ] {
+        let args = input
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let error = parse_options(&args).unwrap_err();
+        assert!(
+            error.contains("--watched") && error.contains("session"),
+            "{error}"
+        );
+    }
+    for input in [
+        "list --watched --scope session",
+        "list --scope persistent --failed --json",
+    ] {
+        let args = input
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        parse_options(&args).unwrap();
+    }
+}
+
+#[test]
 fn parse_list_filters() {
     let args = vec![
         "list".to_string(),

@@ -620,13 +620,10 @@ impl Job {
                                 // redundant once the child is already in the group.
                                 already_in_group
                             };
-                            // Fast-exiting pipeline stages (e.g. the `true` tail in
-                            // `denied | true`) can exit before the parent runs
-                            // `setpgid`. macOS returns ESRCH for such a zombie,
-                            // while Linux still succeeds. The child already
-                            // attempted its own `setpgid` before exec, so the
-                            // parent failure is benign in any PTY mode: the
-                            // existing wait path reaps the real exit status.
+                            // An ungated stage can exit before parent setup,
+                            // and a gated stage can be killed while waiting.
+                            // macOS returns ESRCH for a zombie. The existing
+                            // wait path owns the real exit status in both cases.
                             let tolerated_fast_exit_race = e == nix::errno::Errno::ESRCH
                                 && (already_in_group || pgid_probe.is_err());
                             if !(tolerated_output_only_race || tolerated_fast_exit_race) {
@@ -645,6 +642,9 @@ impl Job {
                                 pgid_probe.is_err()
                             );
                         }
+                    }
+                    if let Some(admission) = &self.launch_admission {
+                        admission.confirm_external_group(pid)?;
                     }
                 } else {
                     debug!(

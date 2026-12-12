@@ -4,6 +4,21 @@ use anyhow::{Context, Result};
 use nix::unistd::Pid;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
+// External stages wait for the parent to finish setpgid before resetting
+// signals and announcing readiness. Only the later F permits execution.
+pub(super) const GROUP_READY: u8 = b'G';
+
+fn send_gate_token(gate: &OwnedFd, pid: Pid, token: u8) -> Result<()> {
+    loop {
+        match nix::unistd::write(gate, &[token]) {
+            Err(nix::errno::Errno::EINTR) => continue,
+            // A child that exited during setup retains its real wait status.
+            Ok(1) | Err(nix::errno::Errno::EPIPE) => return Ok(()),
+            result => anyhow::bail!("write launch gate for {pid}: {result:?}"),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct LaunchAdmission {
     stages: Vec<AdmittedStage>,
@@ -73,6 +88,16 @@ impl LaunchAdmission {
             completed: false,
             helper: stage.helper,
         });
+    }
+
+    pub(super) fn confirm_external_group(&self, pid: Pid) -> Result<()> {
+        let gate = self
+            .stages
+            .last()
+            .filter(|stage| stage.pid == pid && !stage.helper)
+            .and_then(|stage| stage.gate.as_ref())
+            .context("missing external stage launch gate")?;
+        send_gate_token(gate, pid, GROUP_READY)
     }
 }
 impl Job {
@@ -192,15 +217,7 @@ impl Job {
             }
             for stage in &mut admission.stages {
                 if let Some(gate) = stage.gate.take() {
-                    loop {
-                        match nix::unistd::write(&gate, b"F") {
-                            Err(nix::errno::Errno::EINTR) => continue,
-                            Ok(1) | Err(nix::errno::Errno::EPIPE) => break,
-                            result => {
-                                anyhow::bail!("release admission for {}: {result:?}", stage.pid)
-                            }
-                        }
-                    }
+                    send_gate_token(&gate, stage.pid, b'F')?;
                 }
             }
             admission.released = true;
@@ -210,5 +227,80 @@ impl Job {
             self.launch_admission = Some(admission);
         }
         result.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LaunchAdmission;
+    use crate::process::fork::{ForkLaunchOptions, fork_process_admitted};
+    use crate::process::preexec_full_proxy_tests::OwnedJob;
+    use crate::process::{Job, JobProcess, Process, ProcessState};
+    use crate::{environment::Environment, shell::Shell};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn external_stage_requires_confirmed_group_before_exec() {
+        // A premature release or an untrue group confirmation must fail
+        // before readiness. Only the parent can establish the job group.
+        for (tokens, group_child, expected) in [
+            (&b"F"[..], false, 1),
+            (b"F", true, 1),
+            (b"GF", false, 1),
+            (b"GF", true, 42),
+        ] {
+            let mut shell = Shell::new(Environment::new());
+            let mut ctx = dsh_types::Context::new_safe(shell.pid, shell.pgid, true);
+            ctx.interactive = true;
+            ctx.foreground = true;
+            let mut owner = OwnedJob(Job::new("sh".into(), shell.pgid));
+            let mut process = Process::new(
+                "/bin/sh".into(),
+                vec!["sh".into(), "-c".into(), "exit 42".into()],
+            );
+            let mut admission = LaunchAdmission::default();
+            let (pid, _, _, _report) = fork_process_admitted(
+                &ctx,
+                None,
+                &mut process,
+                &mut shell,
+                None,
+                None,
+                ForkLaunchOptions {
+                    pipeline_read: None,
+                    admission: Some(&mut admission),
+                },
+            )
+            .unwrap();
+            process.pid = Some(pid);
+            owner.0.pid = Some(pid);
+            owner.0.set_process(JobProcess::Command(process));
+            if group_child {
+                nix::unistd::setpgid(pid, pid).unwrap();
+            }
+            let mut stage = admission.stages.pop().unwrap();
+            let gate = stage.gate.take().unwrap();
+            assert_eq!(nix::unistd::write(&gate, tokens).unwrap(), tokens.len());
+            drop(gate);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !owner.0.is_process_tree_completed() {
+                owner.0.update_status();
+                assert!(Instant::now() < deadline, "stage did not exit");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(
+                owner.0.process.as_ref().unwrap().get_state(),
+                ProcessState::Completed(expected, None)
+            );
+            let mut ready = [0];
+            match nix::unistd::read(&stage.ready, &mut ready) {
+                Ok(1) => {
+                    assert_eq!(ready, *b"R");
+                    assert_eq!(expected, 42);
+                }
+                Ok(0) | Err(nix::errno::Errno::EAGAIN) => assert_eq!(expected, 1),
+                result => panic!("unexpected readiness read: {result:?}"),
+            }
+        }
     }
 }

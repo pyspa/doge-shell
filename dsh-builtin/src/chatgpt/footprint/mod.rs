@@ -21,7 +21,7 @@
 //! CI logs.
 use super::*;
 use crate::shell_capabilities::AgentCommandPolicy;
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 
 /// Diagnostic schema version for `doctor ai --prompt-size --json`.
 ///
@@ -329,27 +329,25 @@ pub(super) fn build_and_record_request(
     current_messages
 }
 
-/// The last main chat-loop request's footprint: metrics only, never prompt
-/// text, tool results, or file contents.
-static LAST_REQUEST_FOOTPRINT: LazyLock<Mutex<Option<RequestFootprint>>> =
-    LazyLock::new(|| Mutex::new(None));
-
-/// Serialize test access to the process-wide snapshot.
-///
-/// The test harness runs tests in parallel threads; without this, a
-/// `record_request` from one test can land between another test's seed and
-/// its assertion and flake it. Production needs no equivalent: chat turns
-/// are synchronous and single-threaded per process.
-#[cfg(test)]
-static LAST_REQUEST_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
-/// Hold across a test's whole seed-act-assert sequence on the snapshot.
-/// Follows the existing `env_lock()` pattern for shared global test state.
-#[cfg(test)]
-pub(crate) fn snapshot_test_guard() -> std::sync::MutexGuard<'static, ()> {
-    LAST_REQUEST_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
+/// Keep the last main request process-wide in the shell. In unit tests each
+/// thread runs an independent shell fixture, including chat turns that record
+/// a request without explicitly inspecting its footprint.
+fn with_snapshot<R>(f: impl FnOnce(&mut Option<RequestFootprint>) -> R) -> Option<R> {
+    let access = |snapshot: &Mutex<Option<RequestFootprint>>| {
+        snapshot.lock().ok().map(|mut slot| f(&mut slot))
+    };
+    #[cfg(not(test))]
+    {
+        static SNAPSHOT: Mutex<Option<RequestFootprint>> = Mutex::new(None);
+        access(&SNAPSHOT)
+    }
+    #[cfg(test)]
+    {
+        thread_local! {
+            static SNAPSHOT: Mutex<Option<RequestFootprint>> = const { Mutex::new(None) };
+        }
+        SNAPSHOT.with(access)
+    }
 }
 
 /// Record a main-loop request immediately before sending, with
@@ -359,9 +357,7 @@ pub(crate) fn snapshot_test_guard() -> std::sync::MutexGuard<'static, ()> {
 /// `pub(crate)` rather than `pub(super)` so `doctor` tests can seed a
 /// deterministic snapshot without running a chat turn.
 pub(crate) fn record_request(footprint: RequestFootprint) {
-    if let Ok(mut slot) = LAST_REQUEST_FOOTPRINT.lock() {
-        *slot = Some(footprint);
-    }
+    with_snapshot(|slot| *slot = Some(footprint));
 }
 
 /// Annotate the recorded request with the provider's own usage block.
@@ -381,11 +377,11 @@ pub(super) fn attach_provider_usage(response: &Value) {
         cache_hit_ratio: usage.cache_hit_ratio(),
         cache_reporting_available: response_has_cached_tokens(response),
     };
-    if let Ok(mut slot) = LAST_REQUEST_FOOTPRINT.lock()
-        && let Some(recorded) = slot.as_mut()
-    {
-        recorded.provider_usage = Some(footprint);
-    }
+    with_snapshot(|slot| {
+        if let Some(recorded) = slot {
+            recorded.provider_usage = Some(footprint);
+        }
+    });
 }
 
 /// Did the provider actually report cached tokens, as opposed to omitting
@@ -411,10 +407,7 @@ fn response_has_cached_tokens(response: &Value) -> bool {
 /// The recorded footprint of the last main chat-loop request, if this
 /// process has sent one.
 pub(crate) fn last_request() -> Option<RequestFootprint> {
-    LAST_REQUEST_FOOTPRINT
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone())
+    with_snapshot(|slot| slot.clone()).flatten()
 }
 
 /// Resolve this turn's [`McpToolMode`] from the operator preference.

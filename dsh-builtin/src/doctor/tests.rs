@@ -1166,11 +1166,26 @@ fn seed_last_request() {
     });
 }
 
+#[test]
+fn doctor_ai_prompt_size_keeps_parallel_chat_fixtures_separate() {
+    use crate::chatgpt::footprint;
+
+    seed_last_request();
+    let mut other = footprint::last_request().unwrap();
+    other.iteration = 1;
+    std::thread::spawn(move || {
+        footprint::record_request(other);
+        assert_eq!(footprint::last_request().unwrap().iteration, 1);
+    })
+    .join()
+    .unwrap();
+    assert_eq!(footprint::last_request().unwrap().iteration, 2);
+}
+
 /// `doctor ai --prompt-size` renders offline with no API key: the footprint
 /// section appears alongside the usual `warn api-key` line.
 #[test]
 fn doctor_ai_prompt_size_renders_offline_without_an_api_key() {
-    let _snapshot = crate::chatgpt::footprint::snapshot_test_guard();
     let dir = tempfile::tempdir().unwrap();
     let mut proxy = TestProxy {
         current_dir: dir.path().to_path_buf(),
@@ -1272,7 +1287,6 @@ fn doctor_prompt_size_is_rejected_outside_ai() {
 /// with real numbers - never stringified JSON.
 #[test]
 fn doctor_ai_prompt_size_json_reports_versioned_numbers() {
-    let _snapshot = crate::chatgpt::footprint::snapshot_test_guard();
     let dir = tempfile::tempdir().unwrap();
     for argv in [
         vec![

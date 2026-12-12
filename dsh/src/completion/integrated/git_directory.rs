@@ -1,9 +1,12 @@
 //! Git global options select the repository and filesystem lookup locations
 //! shared by TAB and ghost providers. Resolve source words without executing
 //! shell syntax, and stop at the cursor or the first subcommand.
+use super::dynamic_dispatch::EnvPrefix;
 use super::*;
 use crate::completion::dynamic::GitTarget;
 use crate::completion::shell_path::{decode_literal_word, is_literal_path_word};
+
+mod environment;
 
 pub(super) struct CompletionDirectory<'a> {
     files: Cow<'a, Path>,
@@ -91,11 +94,11 @@ impl IntegratedCompletionEngine {
         {
             return None;
         }
-        let target = self.dynamic_provider_target(parsed);
+        let (target, prefixes) = self.provider_target_with_env(parsed);
         if target.completion_context == parser::CompletionContext::Exhausted {
             return None;
         }
-        let steps = self.git_directory_steps(&target)?;
+        let steps = self.git_directory_steps(&target, parsed, &prefixes)?;
         let mut directory = CompletionDirectory {
             files: Cow::Borrowed(current_dir),
             git_target: None,
@@ -114,18 +117,35 @@ impl IntegratedCompletionEngine {
     pub(super) fn git_directory_steps(
         &self,
         target: &ParsedCommandLine,
+        outer: &ParsedCommandLine,
+        prefixes: &[EnvPrefix<'_>],
     ) -> Option<GitDirectorySteps> {
         let mut steps = GitDirectorySteps::default();
-        // The shell opens redirects before Git changes its working directory.
-        let Some(source) = target
-            .source
-            .as_ref()
-            .filter(|source| target.command == "git" && !source.cursor_follows_redirect())
-        else {
+        // The shell finds argv0 and opens redirects before Git changes cwd.
+        let Some(source) = target.source.as_ref().filter(|source| {
+            source.cursor_word > source.command_word && !source.cursor_follows_redirect()
+        }) else {
             return Some(steps);
         };
+        // Other commands can declare Git providers (gwt, gpr --base, ...).
+        // They share selectors but do not parse Git's global options.
+        if target.command != "git"
+            && !matches!(argument_type_for_completion_context(&self.command_completion.lock(), target),
+                Some(ArgumentType::Dynamic { provider, .. }) if provider.starts_with("git."))
+        {
+            return Some(steps);
+        }
+        let mut selectors =
+            environment::GitEnvironment::from_command(outer, &self.environment.read());
         let db = self.command_completion.lock();
-        let Some(definition) = db.get_command("git") else {
+        if !prefixes.is_empty() {
+            let options: Vec<_> = db.get_command("env")?.global_options.iter().collect();
+            for prefix in prefixes {
+                selectors.apply_env(prefix, &options, &mut steps)?;
+            }
+        }
+        let Some(definition) = db.get_command("git").filter(|_| target.command == "git") else {
+            selectors.fill_missing(&mut steps)?;
             return Some(steps);
         };
         let globals: Vec<_> = definition.global_options.iter().collect();
@@ -176,6 +196,8 @@ impl IntegratedCompletionEngine {
         {
             steps.work_tree = None;
             steps.git_dir = None;
+        } else {
+            selectors.fill_missing(&mut steps)?;
         }
         Some(steps)
     }

@@ -29,6 +29,9 @@ impl GitCommand {
     fn command(&self, args: &[&str]) -> std::process::Command {
         let mut command = runner::command(&self.executable);
         command.current_dir(&self.target.cwd);
+        // The shell may have unset or overridden these since startup. Only
+        // the resolved target below represents the current invocation.
+        command.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
         // Background status must not refresh the index or compete for its lock.
         command.env("GIT_OPTIONAL_LOCKS", "0");
         // Pass only these resolved Git paths, never arbitrary prefix flags
@@ -424,6 +427,12 @@ mod tests {
         };
         let cmd = git.command(&["status", "--porcelain", "-z"]);
         assert_eq!(cmd.get_current_dir(), Some(Path::new("cwd")));
+        for name in ["GIT_DIR", "GIT_WORK_TREE"] {
+            assert!(
+                cmd.get_envs()
+                    .any(|(key, value)| key == name && value.is_none())
+            );
+        }
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
             [
@@ -472,6 +481,8 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
                 .args(args)
                 .current_dir(&root)
                 .output()

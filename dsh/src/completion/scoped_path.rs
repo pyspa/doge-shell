@@ -1,4 +1,4 @@
-//! Resolve the active simple command's local PATH without materializing it.
+//! Resolve the active command's assignments without executing shell syntax.
 
 use super::command_segment::CommandSource;
 use super::parser::assignment_words;
@@ -28,9 +28,29 @@ pub(super) fn command_search_path(
         return CompletionSearchPath::Session;
     }
 
+    let mut path_override = None;
+    visit_assignments(source, environment, |name, value| {
+        if name == "PATH" {
+            path_override = value.map(str::to_owned);
+        }
+    });
+    match path_override {
+        Some(path) => {
+            CompletionSearchPath::Override(path.split(':').map(|p| cwd.join(p)).collect())
+        }
+        None => CompletionSearchPath::Unresolved,
+    }
+}
+
+/// Preserve explicit assignments in source order, even when a later
+/// expansion makes the staging environment unknown.
+pub(super) fn visit_assignments(
+    source: &CommandSource,
+    environment: &Environment,
+    mut visit: impl FnMut(&str, Option<&str>),
+) {
     let mut staged = HashMap::new();
     let mut environment_known = true;
-    let mut path_override = None;
     for (name, raw) in assignment_words(source) {
         let name = join_continued_lines(name).into_owned();
         let word = plan_assignment_word(&join_continued_lines(raw));
@@ -54,18 +74,8 @@ pub(super) fn command_search_path(
                 None => None,
             })
         });
-        if name == "PATH" {
-            // Execution keeps the value computed for each explicit assignment
-            // even if a later expansion mutates its staging environment.
-            path_override.clone_from(&value);
-        }
+        visit(&name, value.as_deref());
         staged.insert(name, value);
-    }
-    match path_override {
-        Some(path) => {
-            CompletionSearchPath::Override(path.split(':').map(|p| cwd.join(p)).collect())
-        }
-        None => CompletionSearchPath::Unresolved,
     }
 }
 

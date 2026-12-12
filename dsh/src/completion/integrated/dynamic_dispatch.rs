@@ -3,6 +3,13 @@
 //! and cached-only variants, and the argument type the context implies.
 use super::*;
 
+/// Keep only the outer sources needed to interpret env's arguments. The
+/// command boundary belongs to the same option scan used to unwrap it.
+pub(super) struct EnvPrefix<'a> {
+    pub(super) parsed: Cow<'a, ParsedCommandLine>,
+    pub(super) end: usize,
+}
+
 impl IntegratedCompletionEngine {
     /// The command line the dynamic providers should be keyed off.
     ///
@@ -15,18 +22,34 @@ impl IntegratedCompletionEngine {
         &self,
         parsed: &'a parser::ParsedCommandLine,
     ) -> Cow<'a, parser::ParsedCommandLine> {
+        self.provider_target_with_env(parsed).0
+    }
+
+    pub(super) fn provider_target_with_env<'a>(
+        &self,
+        parsed: &'a ParsedCommandLine,
+    ) -> (Cow<'a, ParsedCommandLine>, Vec<EnvPrefix<'a>>) {
         let mut current = Cow::Borrowed(parsed);
+        let mut prefixes = Vec::new();
 
         for _ in 0..MAX_COMMAND_WRAPPER_DEPTH {
-            let Some(inner) = self.unwrap_command_with_args_once(&current) else {
+            let Some((inner, command_word)) = self.unwrap_command_with_args_once(&current) else {
                 break;
             };
+            if current.command == "env"
+                && let Some(end) = command_word
+            {
+                prefixes.push(EnvPrefix {
+                    parsed: current,
+                    end,
+                });
+            }
             // unwrap_command_with_args_once checks source progress before
             // aliases can add the wrapped command's fixed arguments.
             current = Cow::Owned(inner);
         }
 
-        current
+        (current, prefixes)
     }
 
     pub(super) fn collect_dynamic_candidates_for(

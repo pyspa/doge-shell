@@ -76,7 +76,7 @@ pub fn launch_editor(
 ///
 /// # Returns
 ///
-/// * `Result<String>` - The modified content after the editor is closed.
+/// * `Result<String>` - The exact edited content, including trailing newlines.
 pub fn open_editor(
     snapshot: &CommandRuntimeSnapshot,
     visual: Option<&str>,
@@ -84,8 +84,7 @@ pub fn open_editor(
     content: &str,
     extension: &str,
 ) -> Result<String> {
-    let text = edit_file(snapshot, visual, editor, content, extension)?;
-    Ok(text.trim_end_matches('\n').to_owned())
+    edit_file(snapshot, visual, editor, content, extension)
 }
 
 /// Read back the exact contents, including any newlines in a command buffer.
@@ -149,7 +148,7 @@ mod tests {
             "{} $HOME #draft --wait",
             shell_words::join([editor.to_str().unwrap(), "two words", ""])
         );
-        let text = edit_file(&empty_snapshot(), Some(&command), None, "", "sh").unwrap();
+        let text = open_editor(&empty_snapshot(), Some(&command), None, "", "sh").unwrap();
         assert_eq!(text, "6\ntwo words\n\n$HOME\n#draft\n--wait\n");
         let bad = edit_file(&empty_snapshot(), Some("'unclosed"), None, "", "sh").unwrap_err();
         assert!(bad.to_string().contains("quoting"));

@@ -683,3 +683,58 @@ script = 'printf "<%s>\n" before "${DSH_MISSING:-$@}" after'
 [case.expect]
 status = 0
 stdout_exact = "<before>\n<>\n<after>\n"
+
+[[case]]
+id = "expansion.glob-directory-name-is-not-a-pattern-prefix"
+class = "posix"
+mode = "command"
+script = "mkdir 'dir[1]' dir1; touch 'dir[1]/a' dir1/b; echo 'dir[1]'/* dir[1]/*"
+
+[case.expect]
+status = 0
+stdout_exact = "dir[1]/a dir1/b\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-repeated-separator-after-unicode"
+class = "posix"
+mode = "command"
+script = "mkdir あい; touch あい/a; echo あ*//a"
+
+[case.expect]
+status = 0
+stdout_exact = "あい/a\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-directory-link-with-bounded-depth"
+class = "dogesh"
+mode = "command"
+script = "mkdir dir; touch dir/file; ln -s dir link; echo */file; echo **/file"
+
+[case.expect]
+status = 0
+stdout_exact = "dir/file link/file\ndir/file\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-preserves-terminal-dot-and-escaped-leading-dot"
+class = "posix"
+mode = "command"
+script = 'mkdir dir; touch data .hidden; echo d*/. \.*'
+
+[case.expect]
+status = 0
+stdout_exact = "dir/. .hidden\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-malformed-tail-stays-literal"
+class = "dogesh"
+mode = "command"
+script = "mkdir -p a/b; touch 'a/b/['; echo **/["
+
+[case.expect]
+status = 0
+stdout_exact = "**/[\n"
+stderr_exact = ""

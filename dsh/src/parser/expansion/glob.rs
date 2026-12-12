@@ -1,45 +1,7 @@
-//! Turning a pattern into the filenames it names: brace expansion, splitting a
-//! pattern into its fixed root and its wildcard tail, the glob walk itself, and
-//! the escaping that keeps text from a quote or a variable value literal.
+//! Expand braces and walk pathname components while preserving quoted text.
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tracing::debug;
-
-fn find_glob_root(path: &str) -> (String, String) {
-    let mut root = Vec::new();
-    let mut glob = Vec::new();
-    let mut find_glob = false;
-    let path = Path::new(path);
-    if path.is_relative() {
-        return (".".to_string(), path.to_string_lossy().to_string());
-    }
-    for p in path.iter() {
-        let file = p.to_string_lossy();
-        if !find_glob && (file.contains("*") || file.contains("?") || file.contains("[")) {
-            find_glob = true;
-        }
-        if find_glob {
-            glob.push(file.to_string());
-        } else {
-            root.push(file.to_string());
-        }
-    }
-
-    let mut root = root.join(std::path::MAIN_SEPARATOR_STR);
-    let mut glob = glob.join(std::path::MAIN_SEPARATOR_STR);
-    if Path::new(&glob).is_absolute() {
-        glob = glob[1..].to_string();
-    }
-
-    if root.is_empty() {
-        (".".to_string(), glob.to_string())
-    } else {
-        if root.starts_with("//") {
-            root = root[1..].to_string();
-        }
-        (root.to_string(), glob.to_string())
-    }
-}
 
 pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
     let mut result = Vec::new();
@@ -135,35 +97,27 @@ pub(crate) fn expand_glob_pattern(
             continue;
         }
 
-        // The trailing slash constrains the file type. Keep it separate
-        // from the matcher and restore it in each expanded argument.
-        let body = pat.trim_end_matches('/');
+        // Both "/" and "/." constrain the file type. Restore them verbatim
+        // since Path::strip_prefix can turn "dir/." into "dir".
+        let mut body = pat.trim_end_matches('/');
+        while let Some(prefix) = body.strip_suffix("/.") {
+            body = prefix.trim_end_matches('/');
+        }
         let suffix = &pat[body.len()..];
-        let (root, glob) = find_glob_root(body);
-        debug!("glob pattern: root:{} {:?} ", root, glob);
-
-        let effective_root = if Path::new(&root).is_absolute() {
-            PathBuf::from(&root)
-        } else {
-            current_dir.join(&root)
-        };
-
-        match globmatch::Builder::new(&glob).build(&effective_root) {
-            Ok(builder) => {
-                let paths = builder.into_iter().flatten().collect();
-                let mut paths = filter_and_sort_glob_hits(&glob, &effective_root, paths);
+        match glob_paths(body, current_dir) {
+            Ok(mut paths) => {
                 if !suffix.is_empty() {
                     paths.retain(|path| path.is_dir());
                 }
                 if paths.is_empty() {
-                    debug!("dsh: no matches for wildcard '{}'", &glob);
+                    debug!("dsh: no matches for wildcard '{}'", body);
                     out.push(pat);
                 } else {
                     for path in paths {
                         debug!("glob match {}", path.display());
                         // Relative patterns stay relative so the argv the user
                         // sees matches what they typed.
-                        let display_path = if Path::new(&root).is_relative() {
+                        let display_path = if Path::new(body).is_relative() {
                             path.strip_prefix(current_dir)
                                 .unwrap_or(&path)
                                 .to_path_buf()
@@ -174,7 +128,7 @@ pub(crate) fn expand_glob_pattern(
                             .into_os_string()
                             .into_string()
                             .map_err(|_| NonUtf8GlobMatch)?;
-                        // globmatch normalizes `./` away; put back the prefix
+                        // Relative paths can lose `./`. Put back the prefix
                         // the user typed so `./*.txt` expands like bash does.
                         if pat.starts_with("./") && !display_string.starts_with("./") {
                             display_string.insert_str(0, "./");
@@ -196,137 +150,95 @@ pub(crate) fn expand_glob_pattern(
     Ok(out)
 }
 
-/// Whether a single glob path component explicitly matches a leading dot,
-/// so hidden filenames at that level stay eligible (POSIX: a leading `.`
-/// must be matched by a literal `.`, not by `*` / `?` / `[...]`).
-fn glob_component_allows_hidden(component: &str) -> bool {
-    component.starts_with('.')
-}
-
-/// Split a glob tail into path components for hidden-file checks.
-///
-/// Empty segments (from a trailing `/`) and `.` segments (from a `./`
-/// prefix) carry no name to match, so they are dropped: without this,
-/// `./*.txt` would check the hit against `"."` at depth 0 and wrongly
-/// allow hidden files.
-fn glob_check_components(glob: &str) -> Vec<&str> {
-    glob.split('/')
-        .filter(|c| !c.is_empty() && *c != ".")
-        .collect()
-}
-
-/// Split a path relative to the glob root into comparable names.
-///
-/// `CurDir` (`.`), root and prefix components carry no name; `..` is kept
-/// so a `..` hit never silently aligns with the wrong pattern level.
-fn rel_check_parts(rel: &Path) -> Vec<&OsStr> {
-    rel.components()
-        .filter_map(|c| match c {
-            std::path::Component::Normal(s) => Some(s),
-            std::path::Component::ParentDir => Some(OsStr::new("..")),
-            _ => None,
-        })
-        .collect()
+/// Walk one pathname component at a time. A filename such as "dir[1]" can
+/// exist alongside "dir1", so existence cannot tell us where a glob begins.
+fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = vec![if body.starts_with('/') {
+        PathBuf::from("/")
+    } else {
+        cwd.to_owned()
+    }];
+    // Compile the entire pattern before walking. A malformed tail such as
+    // `**/[` should fall back to literal text without scanning the tree.
+    let mut parts = Vec::new();
+    for part in body.split('/').filter(|s| !s.is_empty()) {
+        let matcher = if part != "**" && part.contains(['*', '?', '[', '\\']) {
+            Some(globmatch::Builder::new(part).build_glob()?)
+        } else {
+            None
+        };
+        parts.push((part, matcher));
+    }
+    for (index, (part, matcher)) in parts.iter().enumerate() {
+        let last = index + 1 == parts.len();
+        if *part == "**" {
+            paths = globstar(paths, last);
+        } else if let Some(matcher) = matcher {
+            let allow_hidden = part.starts_with('.') || part.starts_with(r"\.");
+            let mut hits = Vec::new();
+            for dir in paths {
+                let Ok(entries) = dir.read_dir() else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if (allow_hidden || !is_hidden(&name)) && matcher.is_match(&name) {
+                        hits.push(entry.path());
+                    }
+                }
+            }
+            paths = hits;
+        } else {
+            // Fixed names need no directory listing (including "." and "..").
+            for path in &mut paths {
+                path.push(part);
+            }
+            if last {
+                paths.retain(|p| p.symlink_metadata().is_ok());
+            }
+        }
+        if paths.is_empty() {
+            break;
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
 }
 
 fn is_hidden(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".")
 }
 
-/// Align explicit dot components with the names they match. A globstar can
-/// consume any number of visible names, including zero. Keep all reachable
-/// prefix lengths so multiple globstars need no recursive backtracking.
-fn globstar_allows_hidden(pattern: &[globmatch::Glob<'_>], names: &[&OsStr]) -> bool {
-    let mut reachable = vec![false; names.len() + 1];
-    reachable[0] = true;
-    for component in pattern {
-        if component.glob() == "**" {
-            for (i, name) in names.iter().enumerate() {
-                reachable[i + 1] |= reachable[i] && !is_hidden(name);
-            }
-        } else {
-            for (i, name) in names.iter().enumerate().rev() {
-                reachable[i + 1] = reachable[i]
-                    && (!is_hidden(name) || glob_component_allows_hidden(component.glob()))
-                    && component.is_match(name);
-            }
-            reachable[0] = false;
-        }
-    }
-    reachable[names.len()]
-}
-
-/// Filter raw globmatch hits to POSIX pathname-expansion semantics and
-/// sort them deterministically.
-///
-/// Drops the root itself (globset `*` matches the empty relative path),
-/// drops hits whose depth differs from the pattern's component count when
-/// the pattern has no `**`, drops hidden entries unless the corresponding pattern component
-/// explicitly starts with a dot, and sorts so output does not depend on
-/// filesystem iteration order.
-fn filter_and_sort_glob_hits(
-    glob: &str,
-    effective_root: &Path,
-    paths: Vec<PathBuf>,
-) -> Vec<PathBuf> {
-    let components = glob_check_components(glob);
-    let has_doublestar = components.contains(&"**");
-    let recursive_pattern = std::cell::LazyCell::new(|| {
-        components
-            .iter()
-            .map(|c| globmatch::Builder::new(c).build_glob())
-            .collect::<Result<Vec<_>, _>>()
-    });
-    let mut kept = Vec::with_capacity(paths.len());
-    for path in paths {
-        if path == effective_root {
+/// A non-final globstar includes its starting directories (zero levels).
+/// Only real directories are recursively visited. An ordinary component
+/// can still name a link explicitly, with the remaining depth bounded.
+fn globstar(mut pending: Vec<PathBuf>, last: bool) -> Vec<PathBuf> {
+    let mut hits = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    while let Some(dir) = pending.pop() {
+        if !visited.insert(dir.clone()) {
             continue;
         }
-        match path.strip_prefix(effective_root) {
-            Ok(rel) if !rel.as_os_str().is_empty() => {
-                let rel_parts = rel_check_parts(rel);
-                if rel_parts.is_empty() {
-                    continue;
-                }
-                // Without `**` every pattern component names exactly one
-                // path level, so a shallower hit (`d` for `d/*`) is not a
-                // match even though globmatch reports it.
-                if !has_doublestar && rel_parts.len() != components.len() {
-                    continue;
-                }
-                if rel_parts.iter().any(|name| is_hidden(name)) {
-                    let allowed = if has_doublestar {
-                        recursive_pattern
-                            .as_ref()
-                            .is_ok_and(|parts| globstar_allows_hidden(parts, &rel_parts))
-                    } else {
-                        components.iter().zip(&rel_parts).all(|(part, name)| {
-                            !is_hidden(name) || glob_component_allows_hidden(part)
-                        })
-                    };
-                    if !allowed {
-                        continue;
-                    }
-                }
+        let Ok(entries) = dir.read_dir() else {
+            continue;
+        };
+        if !last {
+            hits.push(dir);
+        }
+        for entry in entries.flatten() {
+            if is_hidden(&entry.file_name()) {
+                continue;
             }
-            // Outside the root (`..` patterns resolve above it): keep the
-            // pre-existing expansion, but still hide dot basenames the
-            // pattern does not explicitly request.
-            _ => {
-                let hidden_basename = path.file_name().is_some_and(is_hidden);
-                if hidden_basename
-                    && !components
-                        .last()
-                        .is_some_and(|c| glob_component_allows_hidden(c))
-                {
-                    continue;
-                }
+            if entry.file_type().is_ok_and(|ty| ty.is_dir()) {
+                pending.push(entry.path());
+            }
+            if last {
+                hits.push(entry.path());
             }
         }
-        kept.push(path);
     }
-    kept.sort();
-    kept
+    hits
 }
 
 /// Escape the characters that would otherwise start matching files.

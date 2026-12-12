@@ -566,3 +566,14 @@ content_exact = "▶ Running: cat; echo warn >&2\ninput\n"
 [[case.expect.files]]
 path = "err"
 content_exact = "warn\n"
+
+[[case]]
+id = "redirection.literal-star-directory-does-not-hide-other-targets"
+class = "bash"
+mode = "command"
+script = "mkdir '*' data; echo keep > '*/x'; echo two > data/x; echo changed > */x; echo STATUS:$?; cat '*/x' data/x"
+
+[case.expect]
+status = 0
+stdout_exact = "STATUS:1\nkeep\ntwo\n"
+stderr_contains = ["ambiguous redirect"]

@@ -340,6 +340,26 @@ mod tests {
     }
 
     #[test]
+    fn removal_rejects_targets_and_conflicting_options_in_either_order() {
+        for remove in ["-r", "-rf", "-fr"] {
+            for other in ["other", "-p", "--pr", "-P", "-n", "-b", "-e", "-ben"] {
+                for args in [[remove, other], [other, remove]] {
+                    assert!(parse_options(&args).is_err(), "accepted {args:?}");
+                }
+            }
+        }
+        for args in [&["-f"][..], &["--force", "other"], &["-p", "-f"]] {
+            assert!(parse_options(args).is_err(), "accepted {args:?}");
+        }
+        for args in [&["-fr"][..], &["--force", "-r"], &["-r", "--force"]] {
+            assert!(matches!(
+                parse_options(args).unwrap().action,
+                Action::Remove { force: true }
+            ));
+        }
+    }
+
+    #[test]
     fn test_parse_options_prune() {
         let opts = parse_options(&["-p"]).unwrap();
         assert!(matches!(opts.action, Action::Prune));

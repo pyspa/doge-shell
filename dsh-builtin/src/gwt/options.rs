@@ -93,6 +93,16 @@ pub(super) fn parse_options(args: &[&str]) -> Result<CommandOptions, String> {
         i += 1;
     }
 
+    // Removal chooses a worktree interactively. Never discard a requested
+    // target or silently give removal precedence over a different action.
+    if force && !remove {
+        return Err("--force requires -r".to_string());
+    }
+    if remove && (branch.is_some() || prune || from_pr || create_new || open_editor || !change_dir)
+    {
+        return Err("-r accepts only -f or --force, without a branch name".to_string());
+    }
+
     // Determine final action
     if remove {
         Ok(CommandOptions {

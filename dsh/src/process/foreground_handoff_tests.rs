@@ -178,15 +178,21 @@ pub(super) fn admission_ready_checkpoint() {
         return;
     }
     let mode = std::env::var("DSH_HANDOFF_CASE").unwrap();
-    if mode == "normal" || mode == "handoff-abort" {
+    if matches!(
+        mode.as_str(),
+        "normal" | "handoff-abort" | "output-only-pipeline"
+    ) {
+        let stdin = unsafe { BorrowedFd::borrow_raw(0) };
         assert!(
             !std::path::Path::new("exec-started").exists(),
             "ready child crossed unreleased gate"
         );
-        assert_eq!(
-            nix::unistd::tcgetpgrp(unsafe { BorrowedFd::borrow_raw(0) }).unwrap(),
-            getpgrp()
-        );
+        assert_eq!(nix::unistd::tcgetpgrp(stdin).unwrap(), getpgrp());
+        if mode == "output-only-pipeline" {
+            // The reader must work even if no typeahead survives terminal handoff.
+            use nix::sys::termios::{FlushArg, tcflush};
+            tcflush(stdin, FlushArg::TCIFLUSH).unwrap();
+        }
         ADMISSION_CHECKED.set(true);
         eprintln!(
             "all stage readiness acknowledged; terminal still shell-owned; exec marker absent"
@@ -684,9 +690,9 @@ fn scratch_session() {
             assert_eq!(first, ProcessState::Completed(status as u8, None));
             assert_eq!(job.final_exit_status(), Some(status));
         }
-        if mode == "normal" || mode == "handoff-abort" {
+        if matches!(mode.as_str(), "normal" | "handoff-abort" | "output-only-pipeline") {
             assert!(ADMISSION_CHECKED.get(), "new admission fence must be exercised");
-            assert_eq!(std::path::Path::new("exec-started").exists(), mode == "normal");
+            assert_eq!(std::path::Path::new("exec-started").exists(), mode != "handoff-abort");
         }
         assert!(job.is_process_tree_completed());
         let mut stage = job.process.as_deref();

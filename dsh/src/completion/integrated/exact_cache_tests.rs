@@ -22,11 +22,38 @@ fn candidate(text: &str) -> EnhancedCandidate {
     }
 }
 #[tokio::test]
+async fn cached_completions_honor_both_smaller_and_larger_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = "cachelimits --";
+    for limits in [[1, 3, 0, 1], [3, 1, 0, 3]] {
+        let engine = engine();
+        engine.command_completion.lock().add_command(
+            serde_json::from_str(r#"{"command":"cachelimits","global_options":[{"long":"--alpha"},{"long":"--beta"},{"long":"--gamma"}]}"#).unwrap()
+        );
+        for limit in limits {
+            let result = engine
+                .complete(input, input.len(), dir.path(), limit, None)
+                .await;
+            let names: Vec<_> = result
+                .candidates
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .collect();
+            assert_eq!(
+                names,
+                &["--alpha", "--beta", "--gamma"][..limit],
+                "limits={limits:?}, requested {limit}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn exact_snapshot_preserves_framework_order_range_and_deadline() {
     let engine = engine();
     let dir = tempfile::tempdir().unwrap();
     let input = "cacheprobe --";
-    let scope = engine.current_cache_scope(dir.path());
+    let scope = engine.current_cache_scope(dir.path(), 50);
     let framework =
         if super::super::default_completion_framework() == CompletionFrameworkKind::Inline {
             CompletionFrameworkKind::Skim
@@ -71,7 +98,7 @@ async fn exact_snapshot_preserves_framework_order_range_and_deadline() {
 async fn prefix_only_snapshot_is_discarded_and_normal_collection_runs() {
     let engine = engine();
     let dir = tempfile::tempdir().unwrap();
-    let scope = engine.current_cache_scope(dir.path());
+    let scope = engine.current_cache_scope(dir.path(), 50);
     engine.store_in_cache(
         scope,
         "cacheprobe ",
@@ -90,7 +117,7 @@ async fn expired_and_other_scope_snapshots_recollect_instead_of_reusing() {
     let mut engine = engine();
     let dir = tempfile::tempdir().unwrap();
     let input = "cacheprobe --";
-    let scope = engine.current_cache_scope(dir.path());
+    let scope = engine.current_cache_scope(dir.path(), 50);
     engine.store_in_cache(
         scope.wrapping_add(1),
         input,
@@ -116,7 +143,7 @@ async fn expired_and_other_scope_snapshots_recollect_instead_of_reusing() {
 async fn exact_empty_snapshot_is_a_hit_but_special_tokens_still_bypass_it() {
     let engine = engine();
     let dir = tempfile::tempdir().unwrap();
-    let scope = engine.current_cache_scope(dir.path());
+    let scope = engine.current_cache_scope(dir.path(), 50);
     let input = "cacheprobe --";
     engine.cache.set_scoped(scope, input.into(), Vec::new());
     assert!(
@@ -131,7 +158,7 @@ async fn exact_empty_snapshot_is_a_hit_but_special_tokens_still_bypass_it() {
         .write()
         .set_shell_var("CACHE_PROBE_VAR".into(), "value".into());
     let input = "cacheprobe $CACHE_PROBE_";
-    let scope = engine.current_cache_scope(dir.path());
+    let scope = engine.current_cache_scope(dir.path(), 50);
     engine
         .cache
         .set_scoped(scope, input.into(), vec![candidate("--stale")]);

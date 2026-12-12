@@ -523,7 +523,7 @@ impl IntegratedCompletionEngine {
         timing.mark("parse");
         // File and command candidates depend on the request's directory and
         // logical shell environment, even when the input text is unchanged.
-        let cache_scope = self.current_cache_scope(request.current_dir);
+        let cache_scope = self.current_cache_scope(request.current_dir, request.max_results);
 
         if cache_allowed
             && !request.input.is_empty()

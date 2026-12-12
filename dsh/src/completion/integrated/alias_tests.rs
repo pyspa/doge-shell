@@ -157,7 +157,7 @@ async fn alias_changes_invalidate_parse_result_and_ghost_immediately() {
     let dir = tempfile::tempdir().unwrap();
     let input = "a al";
     alias(&engine, "a", "pick");
-    let old_scope = engine.current_cache_scope(dir.path());
+    let old_scope = engine.current_cache_scope(dir.path(), 30);
     let old = engine
         .complete(input, input.len(), dir.path(), 30, None)
         .await;
@@ -176,7 +176,7 @@ async fn alias_changes_invalidate_parse_result_and_ghost_immediately() {
     alias(&engine, "a", "other");
     let parsed = engine.convert_to_parsed_command_line(input, input.len());
     assert_eq!(parsed.command, "other");
-    assert_ne!(engine.current_cache_scope(dir.path()), old_scope);
+    assert_ne!(engine.current_cache_scope(dir.path(), 30), old_scope);
     let new = engine
         .complete(input, input.len(), dir.path(), 30, None)
         .await;

@@ -11,7 +11,7 @@ fn top_level_cache_lookup(
     input: &str,
     cwd: &Path,
 ) -> Option<crate::completion::cache::CacheLookup<EnhancedCandidate>> {
-    let scope = engine.current_cache_scope(cwd);
+    let scope = engine.current_cache_scope(cwd, 50);
     engine.cache.lookup_scoped(scope, input)
 }
 
@@ -1092,7 +1092,7 @@ async fn system_command_top_level_cache_is_path_generation_scoped() {
 
     let engine = engine_with_path(&path_a);
     let input = "sudo command zz-";
-    let scope_a = engine.current_cache_scope(dir.path());
+    let scope_a = engine.current_cache_scope(dir.path(), 50);
     let first = engine
         .complete(input, input.len(), dir.path(), 50, None)
         .await;
@@ -1118,7 +1118,7 @@ async fn system_command_top_level_cache_is_path_generation_scoped() {
         .environment
         .write()
         .set_and_export_shell_var("PATH".to_string(), path_b.display().to_string());
-    let scope_b = engine.current_cache_scope(dir.path());
+    let scope_b = engine.current_cache_scope(dir.path(), 50);
     assert!(
         engine.cache.lookup_scoped(scope_b, input).is_none(),
         "PATH switch must not reuse the previous generation's top-level entry"
@@ -1156,7 +1156,7 @@ async fn system_command_top_level_cache_is_path_generation_scoped() {
         .environment
         .write()
         .set_and_export_shell_var("PATH".to_string(), path_a.display().to_string());
-    let scope_a2 = engine.current_cache_scope(dir.path());
+    let scope_a2 = engine.current_cache_scope(dir.path(), 50);
     assert!(
         engine.cache.lookup_scoped(scope_a2, input).is_none(),
         "A -> B -> A must still allocate a fresh top-level cache scope"

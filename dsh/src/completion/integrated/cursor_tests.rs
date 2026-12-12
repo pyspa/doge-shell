@@ -196,7 +196,7 @@ async fn separator_matrix_keeps_providers_ranges_and_neighbors_together() {
 fn top_cache_empty(engine: &IntegratedCompletionEngine, input: &str, cwd: &Path) -> bool {
     engine
         .cache
-        .lookup_scoped(engine.current_cache_scope(cwd), input)
+        .lookup_scoped(engine.current_cache_scope(cwd, 30), input)
         .is_none()
 }
 

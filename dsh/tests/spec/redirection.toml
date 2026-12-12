@@ -599,3 +599,36 @@ script = "echo keep > 日1; echo two > 日9; echo changed > 日[--9]; echo STATU
 status = 0
 stdout_exact = "STATUS:1\nkeep\ntwo\n"
 stderr_contains = ["ambiguous redirect"]
+
+[[case]]
+id = "redirection.unmatched-pattern-drops-source-escape"
+class = "bash"
+mode = "command"
+script = '''echo keep > 'a\ b*'; echo new > a\ b*; cat 'a\ b*' 'a b*''''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n"
+stderr_exact = ""
+
+[[case]]
+id = "redirection.posix-class-before-literal-brace"
+class = "dogesh"
+mode = "command"
+script = '''echo keep > \\; echo new > [[:digit:]{]; cat \\; touch 1 '{'; printf '[%s]\n' [[:digit:]{]'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\n[1]\n[{]\n"
+stderr_exact = ""
+
+[[case]]
+id = "redirection.unknown-posix-class-before-literal-brace"
+class = "dogesh"
+mode = "command"
+script = '''echo keep > \\; echo new > [[:word:]{]; cat \\'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\n"
+stderr_exact = ""

@@ -69,7 +69,9 @@ pub(super) fn apply_tilde(
     pattern: &str,
     shell: &impl ExpansionHost,
 ) -> (String, String) {
-    if !text.starts_with('~') {
+    // Tilde eligibility depends on the original, unquoted prefix. In
+    // particular, the cooked text of `~\/file` also starts with `~/`.
+    if !text.starts_with('~') || pattern.split('/').next().is_some_and(|p| p.contains('\\')) {
         return (text.to_string(), pattern.to_string());
     }
     // A bare `~` reads the shell's current HOME so same-line assignments

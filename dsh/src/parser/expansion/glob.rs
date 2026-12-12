@@ -4,18 +4,28 @@ use std::path::{Path, PathBuf};
 use tracing::debug;
 
 pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
+    // Backslashes quote one another in pairs. Only an unmatched final
+    // backslash protects a brace or a comma.
+    fn escaped(chars: &[char], index: usize) -> bool {
+        chars[..index]
+            .iter()
+            .rev()
+            .take_while(|&&c| c == '\\')
+            .count()
+            % 2
+            == 1
+    }
+
     let mut result = Vec::new();
     let mut stack = Vec::new();
-    let mut starts = Vec::new();
     let mut i = 0;
     let chars: Vec<char> = pattern.chars().collect();
 
     while i < chars.len() {
-        if chars[i] == '{' && (i == 0 || chars[i - 1] != '\\') {
+        if chars[i] == '{' && !escaped(&chars, i) {
             stack.push(i);
-            starts.push(i);
         } else if chars[i] == '}'
-            && (i == 0 || chars[i - 1] != '\\')
+            && !escaped(&chars, i)
             && let Some(start) = stack.pop()
             && stack.is_empty()
         {
@@ -30,13 +40,13 @@ pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
             let mut j = 0;
             while j < content_slice.len() {
                 let c = content_slice[j];
-                if c == '{' && (j == 0 || content_slice[j - 1] != '\\') {
+                if c == '{' && !escaped(content_slice, j) {
                     depth += 1;
                     current_part.push(c);
-                } else if c == '}' && (j == 0 || content_slice[j - 1] != '\\') {
+                } else if c == '}' && !escaped(content_slice, j) {
                     depth -= 1;
                     current_part.push(c);
-                } else if c == ',' && depth == 0 && (j == 0 || content_slice[j - 1] != '\\') {
+                } else if c == ',' && depth == 0 && !escaped(content_slice, j) {
                     parts.push(current_part.clone());
                     current_part.clear();
                 } else {
@@ -81,6 +91,72 @@ impl std::fmt::Display for NonUtf8GlobMatch {
 
 impl std::error::Error for NonUtf8GlobMatch {}
 
+/// After a nested `[`, consume the same class syntax as globset. It consumes
+/// the inner `:]` even for unknown names of up to eight lowercase letters.
+/// Name lookup must not affect where the outer bracket expression ends.
+fn take_posix_class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+    let mut end = chars.clone();
+    end.next_if_eq(&':')?;
+    let mut name = String::new();
+    while name.len() < 8
+        && let Some(ch) = end.next_if(char::is_ascii_lowercase)
+    {
+        name.push(ch);
+    }
+    end.next_if_eq(&':')?;
+    end.next_if_eq(&']')?;
+    *chars = end;
+    Some(name)
+}
+
+/// Shell brace expansion is complete. Protect any remaining literal braces
+/// from globmatch's alternate syntax. Drop escapes for separators and commas:
+/// the former delimit components and the latter would add a backslash member
+/// to a bracket expression.
+fn normalize_glob_escapes(pattern: String) -> String {
+    if !pattern.contains(['{', '}']) && !pattern.contains(r"\/") && !pattern.contains(r"\,") {
+        return pattern;
+    }
+    let mut out = String::with_capacity(pattern.len());
+    let mut in_class = false;
+    let mut chars = pattern.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    if !matches!(next, '/' | ',') {
+                        out.push(ch);
+                    }
+                    out.push(next);
+                    continue;
+                }
+            }
+            '[' if !in_class => {
+                in_class = true;
+                out.push(ch);
+                if let Some(negation) = chars.next_if(|c| matches!(c, '!' | '^')) {
+                    out.push(negation);
+                }
+                if chars.next_if_eq(&']').is_some() {
+                    out.push(']');
+                }
+                continue;
+            }
+            '[' => {
+                if let Some(name) = take_posix_class(&mut chars) {
+                    out.push_str(&format!("[:{name}:]"));
+                    continue;
+                }
+            }
+            ']' | '/' => in_class = false,
+            '{' | '}' if !in_class => out.push('\\'),
+            _ => {}
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Expand a pattern that may contain brace and glob metacharacters.
 ///
 /// Returns raw, unquoted results; the caller decides how to escape them. A
@@ -97,6 +173,7 @@ pub(crate) fn expand_glob_pattern(
             continue;
         }
 
+        let pat = normalize_glob_escapes(pat);
         // Both "/" and "/." constrain the file type. Restore them verbatim
         // since Path::strip_prefix can turn "dir/." into "dir".
         let mut body = pat.trim_end_matches('/');
@@ -252,18 +329,31 @@ fn character_pattern(part: &str) -> Option<regex::Regex> {
                         continue;
                     }
                     first = false;
-                    if member == '[' && !range_end && chars.peek() == Some(&':') {
-                        let mut end = chars.clone();
-                        end.next();
-                        let mut name = String::new();
-                        while let Some(ch) = end.next_if(char::is_ascii_alphabetic) {
-                            name.push(ch);
-                        }
-                        if !name.is_empty() && end.next() == Some(':') && end.next() == Some(']') {
+                    if member == '['
+                        && !range_end
+                        && let Some(name) = take_posix_class(&mut chars)
+                    {
+                        // Unknown classes contribute a literal '[' in globset.
+                        if matches!(
+                            name.as_str(),
+                            "alnum"
+                                | "alpha"
+                                | "blank"
+                                | "cntrl"
+                                | "digit"
+                                | "graph"
+                                | "lower"
+                                | "print"
+                                | "punct"
+                                | "space"
+                                | "upper"
+                                | "xdigit"
+                        ) {
                             pattern.push_str(&format!("[:{name}:]"));
-                            chars = end;
-                            continue;
+                        } else {
+                            pattern.push_str(r"\[");
                         }
+                        continue;
                     }
                     pattern.push_str(&regex::escape(&member.to_string()));
                     range_end = false;
@@ -321,7 +411,7 @@ fn globstar(mut pending: Vec<PathBuf>, last: bool) -> Vec<PathBuf> {
 pub(crate) fn escape_glob_metacharacters(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
-        if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\\') {
+        if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | ',' | '\\') {
             out.push('\\');
         }
         out.push(c);
@@ -333,13 +423,13 @@ pub(crate) fn escape_glob_metacharacters(value: &str) -> String {
 ///
 /// Applied to unquoted dynamic values (parameter expansion, command
 /// substitution) after field splitting: `* ? [` stay live for pathname
-/// expansion, but `{ }` and `\` are escaped so a value like `{a,b}` never
+/// expansion, but `{ , }` and `\` are escaped so a value like `{a,b}` never
 /// retroactively activates brace expansion. Quoted values use
 /// [`escape_glob_metacharacters`] instead and stay fully literal.
 pub(crate) fn escape_brace_metacharacters(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
-        if matches!(c, '\\' | '{' | '}') {
+        if matches!(c, '\\' | '{' | '}' | ',') {
             out.push('\\');
         }
         out.push(c);
@@ -358,12 +448,9 @@ pub(crate) fn unescape_glob_metacharacters(value: &str) -> String {
         if c == '\\'
             && let Some(next) = chars.next()
         {
-            // `,` too: an escaped comma (`{a\,b}`) only stops brace
-            // splitting and must not survive into the word. The escapers
-            // always double a real backslash, so `\,` is never one.
-            if !matches!(next, '*' | '?' | '[' | ']' | '{' | '}' | '\\' | ',') {
-                out.push('\\');
-            }
+            // Any backslash in unquoted source quotes the next character,
+            // including a space in an unmatched glob. Protected inputs and
+            // actual matches have already doubled their literal backslashes.
             out.push(next);
             continue;
         }

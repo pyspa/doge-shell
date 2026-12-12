@@ -1,6 +1,55 @@
 use super::*;
 
 #[test]
+fn display_space_reuses_the_cursor_report_after_scrolling() {
+    let mut display = CompletionDisplay::new(
+        vec![Candidate::Basic("item".into())],
+        String::new(),
+        String::new(),
+    );
+    let layout = display.force_layout(80);
+    let mut output = Vec::new();
+    display
+        .ensure_display_space(&layout, 30, &mut output, || Ok((13, 29)))
+        .unwrap();
+    assert_eq!(display.display_start_col, Some(13));
+    assert_eq!(display.display_start_row, Some(28));
+    assert!(output.ends_with(b"\n\x1b[29;14H"));
+
+    output.clear();
+    display
+        .ensure_display_space(&layout, 30, &mut output, || panic!("already positioned"))
+        .unwrap();
+    assert!(output.is_empty());
+    display
+        .ensure_display_space(&layout, 29, &mut output, || {
+            panic!("reuse the adjusted row")
+        })
+        .unwrap();
+    assert_eq!(display.display_start_row, Some(27));
+    assert!(output.ends_with(b"\n\x1b[28;14H"));
+}
+
+#[test]
+fn missing_cursor_report_leaves_the_fallback_position_unset() {
+    let mut display = CompletionDisplay::new(
+        vec![Candidate::Basic("item".into())],
+        String::new(),
+        String::new(),
+    );
+    let layout = display.force_layout(80);
+    let mut output = Vec::new();
+    display
+        .ensure_display_space(&layout, 30, &mut output, || {
+            Err(std::io::ErrorKind::TimedOut.into())
+        })
+        .unwrap();
+    assert!(output.is_empty());
+    assert_eq!(display.display_start_row, None);
+    assert_eq!(display.display_start_col, None);
+}
+
+#[test]
 fn real_grid_jump_and_page_navigation_keeps_selection_on_candidates() {
     let mut display = CompletionDisplay::new_with_config(
         (0..12)

@@ -10,7 +10,7 @@ impl CompletionDisplay {
         self.display_with_mode(DisplayMode::SelectionOnly)
     }
     fn display_with_mode(&mut self, mode: DisplayMode) -> Result<()> {
-        let (current_terminal_width, _) = crossterm::terminal::size()?;
+        let (current_terminal_width, terminal_height) = crossterm::terminal::size()?;
         let current_terminal_width = current_terminal_width as usize;
         self.ensure_layout(current_terminal_width);
         let layout = self.layout().clone();
@@ -25,17 +25,12 @@ impl CompletionDisplay {
 
         match mode {
             DisplayMode::Full => {
-                if self.display_start_row.is_none() {
-                    if let Ok((col, row)) = cursor::position() {
-                        debug!("Recording display start position: col={}, row={}", col, row);
-                        self.display_start_row = Some(row);
-                        self.display_start_col = Some(col);
-                    } else {
-                        debug!("Failed to get cursor position");
-                    }
-                }
-
-                self.ensure_display_space(&layout, &mut renderer)?;
+                self.ensure_display_space(
+                    &layout,
+                    terminal_height,
+                    &mut renderer,
+                    cursor::position,
+                )?;
 
                 queue!(
                     renderer,

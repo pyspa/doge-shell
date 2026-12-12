@@ -45,6 +45,7 @@
   {"id":"redirect-path","paths":["dsh/src/process/redirect.rs"],"expected_primary_route":"process-pty"},
   {"id":"json-loader-path","paths":["dsh/src/completion/json_loader.rs"],"expected_primary_route":"completion-spec"},
   {"id":"cron-path","paths":["dsh/src/cron/tick.rs"],"expected_primary_route":"cron"},
+  {"id":"cron-batch-store","paths":["dsh/src/cron/store/api.rs"],"expected_primary_route":"cron","required_references":["docs/ai/skills/doge-shell-repo/references/invariants/cron.md"]},
   {"id":"keybind-path","paths":["dsh/src/repl/keybind/mod.rs"],"expected_primary_route":"repl-completion"},
   {"id":"shell-parse-path","paths":["dsh/src/shell/parse/mod.rs"],"expected_primary_route":"parser-shell"},
   {"id":"authorize-path","paths":["dsh/src/shell/authorize.rs"],"expected_primary_route":"safety-policy"},

@@ -155,8 +155,7 @@ pub(super) fn remove(ctx: &Context, store: &SqliteCronStore, args: &[String]) ->
     if args.is_empty() {
         bail!("expected at least one job name");
     }
-    for selector in args {
-        let name = store.delete(selector)?;
+    for name in store.delete_jobs(args)? {
         ctx.write_stdout(&format!("cron: removed {name}"))?;
     }
     Ok(())
@@ -174,11 +173,28 @@ pub(super) fn set_paused(
         ctx.write_stdout(&format!("cron: {count} job(s) {verb}"))?;
         return Ok(());
     }
-    for selector in args {
-        let name = store.set_paused(selector, paused, now())?;
+    for name in store.set_jobs_paused(args, paused, now())? {
         ctx.write_stdout(&format!("cron: {name} {verb}"))?;
     }
     Ok(())
+}
+
+/// One job and at most one switch, in either order. After `--` even
+/// a switch spelling denotes a literal job name.
+fn job_with_flag<'a>(args: &'a [String], flag: &str) -> Result<(&'a str, bool)> {
+    let mut present = false;
+    let mut name = None;
+    let mut options = true;
+    for arg in args {
+        match arg.as_str() {
+            "--" if options => options = false,
+            option if options && option == flag && !present => present = true,
+            option if options && option.starts_with('-') => bail!("unexpected option: {option}"),
+            job if name.is_none() => name = Some(job),
+            extra => bail!("unexpected argument: {extra}"),
+        }
+    }
+    Ok((name.context("expected a job name")?, present))
 }
 
 pub(super) fn run(
@@ -187,19 +203,7 @@ pub(super) fn run(
     store: &SqliteCronStore,
     args: &[String],
 ) -> Result<()> {
-    let mut foreground = false;
-    let mut name = None;
-    let mut options = true;
-    for arg in args {
-        match arg.as_str() {
-            "--" if options => options = false,
-            "--now" if options && !foreground => foreground = true,
-            flag if options && flag.starts_with('-') => bail!("unexpected option: {flag}"),
-            job if name.is_none() => name = Some(job),
-            extra => bail!("unexpected argument: {extra}"),
-        }
-    }
-    let name = name.context("expected a job name")?;
+    let (name, foreground) = job_with_flag(args, "--now")?;
 
     if !foreground {
         let name = store.trigger(name, now())?;
@@ -319,11 +323,10 @@ pub(super) fn history(ctx: &Context, store: &SqliteCronStore, args: &[String]) -
 }
 
 pub(super) fn ack_incident(ctx: &Context, store: &SqliteCronStore, args: &[String]) -> Result<()> {
-    let id: i64 = args
-        .first()
-        .context("expected an incident id (see `cron incidents`)")?
-        .parse()
-        .context("incident id must be a number")?;
+    let [id] = args else {
+        bail!("expected exactly one incident id (see `cron incidents`)");
+    };
+    let id: i64 = id.parse().context("incident id must be a number")?;
     let incident = store.ack_incident(id, now())?;
     ctx.write_stdout(&format!(
         "cron: incident {} acknowledged ({})",
@@ -353,9 +356,7 @@ pub(super) fn incidents(ctx: &Context, store: &SqliteCronStore, args: &[String])
 }
 
 pub(super) fn notepad(ctx: &Context, store: &SqliteCronStore, args: &[String]) -> Result<()> {
-    let clear = has_flag(args, "--clear");
-    let rest = without_flags(args, &["--clear"]);
-    let name = rest.first().context("expected a job name")?;
+    let (name, clear) = job_with_flag(args, "--clear")?;
     if clear {
         store.set_notepad(name, "")?;
         ctx.write_stdout(&format!("cron: {name}'s notepad cleared"))?;

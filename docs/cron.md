@@ -37,6 +37,12 @@ DST（夏時間）境界をまたぐ場合: 存在しない時刻（春の繰り
 
 `0 0 30 2 *` のように永久に一致しない式は、10年先まで探索して見つからなければ `None` を返し無限ループになりません。
 
+## 複数ジョブの削除・停止・再開
+
+`cron rm`、`cron pause`、`cron resume` に複数のジョブを指定すると、変更前に全件の名前と ID を照合します。数字だけの名前は同じ数字の ID より優先されます。同じジョブを複数回指定しても処理は1回です。例えば、名前が `1` のジョブと ID が `1` の別のジョブがあるとき、`cron rm 1 1` は名前が `1` のジョブだけを削除します。指定したジョブが1件でも見つからない場合は、どのジョブも変更しません。
+
+停止中のジョブを再開すると、その時点から次回予定を計算します。すでに有効なジョブへの `cron resume <名前>` や、`cron edit <名前> --schedule` で同じ文字列を再指定した場合は、現在の予定や `cron run` による予約を維持します。
+
 ## ジョブの永続化とストア
 
 - 置き場所: `$XDG_STATE_HOME/dogesh/cron/`（`dsh-builtin/src/config_paths.rs` の `cron_state_dir()`）。
@@ -66,6 +72,7 @@ cron incidents ack <ID>              # incident を閉じる。他に blocking �
 ```sh
 cron notepad digest            # 表示
 cron notepad digest --clear    # 消去
+cron notepad --clear -- -daily # 名前がハイフンで始まる場合は -- の後に指定
 ```
 
 ### チャットからのジョブ管理

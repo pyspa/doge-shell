@@ -129,7 +129,7 @@ fn execute_dmv(
     let (glob_pattern, capture_regex) = parse_pattern(pattern)?;
 
     // Find all matching files
-    let matches = find_matching_files(&glob_pattern)?;
+    let matches = find_matching_files(&capture_regex, glob_pattern.starts_with("**/"))?;
 
     if matches.is_empty() {
         if verbose {
@@ -318,122 +318,33 @@ fn glob_to_regex(glob: &str) -> Result<String, String> {
     Ok(regex)
 }
 
-fn find_matching_files(pattern: &str) -> Result<Vec<PathBuf>, String> {
-    // Simple glob implementation
+fn find_matching_files(matcher: &Regex, recursive: bool) -> Result<Vec<PathBuf>, String> {
     let current_dir =
         std::env::current_dir().map_err(|e| format!("Failed to get current directory: {e}"))?;
-
     let mut matches = Vec::new();
-    find_matches_recursive(&current_dir, pattern, &mut matches)?;
-
+    find_matches_in_dir(&current_dir, matcher, recursive, &mut matches)?;
     Ok(matches)
-}
-
-fn find_matches_recursive(
-    dir: &Path,
-    pattern: &str,
-    matches: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    if let Some(sub_pattern) = pattern.strip_prefix("**/") {
-        // Recursive pattern
-        find_matches_in_dir(dir, sub_pattern, matches)?;
-
-        // Recursively search subdirectories
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                if let Ok(file_type) = entry.file_type()
-                    && file_type.is_dir()
-                {
-                    find_matches_recursive(&entry.path(), pattern, matches)?;
-                }
-            }
-        }
-    } else {
-        find_matches_in_dir(dir, pattern, matches)?;
-    }
-
-    Ok(())
 }
 
 fn find_matches_in_dir(
     dir: &Path,
-    pattern: &str,
+    matcher: &Regex,
+    recursive: bool,
     matches: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     let entries = fs::read_dir(dir)
         .map_err(|e| format!("Failed to read directory {}: {}", dir.display(), e))?;
 
     for entry in entries.flatten() {
-        let file_name = entry.file_name();
-        let file_name_str = file_name.to_string_lossy();
-
-        if matches_pattern(&file_name_str, pattern) {
+        // Use the same compiled pattern for selection and capture extraction.
+        if matcher.is_match(&entry.file_name().to_string_lossy()) {
             matches.push(entry.path());
         }
-    }
-
-    Ok(())
-}
-
-fn matches_pattern(filename: &str, pattern: &str) -> bool {
-    // Simple pattern matching implementation
-    pattern_match(filename, pattern)
-}
-
-fn pattern_match(text: &str, pattern: &str) -> bool {
-    pattern_match_impl(text, pattern)
-}
-
-fn pattern_match_impl(text: &str, pattern: &str) -> bool {
-    let mut text_chars = text.chars();
-    let mut pattern_chars = pattern.chars().peekable();
-    let mut text_pos = 0;
-
-    while let Some(&p) = pattern_chars.peek() {
-        match p {
-            '*' => {
-                pattern_chars.next();
-                if pattern_chars.peek().is_none() {
-                    return true; // * at end matches everything
-                }
-
-                // Try matching at each remaining position in text
-                let remaining_text = &text[text_pos..];
-                let remaining_pattern: String = pattern_chars.collect();
-
-                for i in 0..=remaining_text.len() {
-                    if !remaining_text.is_char_boundary(i) {
-                        continue;
-                    }
-                    if pattern_match_impl(&remaining_text[i..], &remaining_pattern) {
-                        return true;
-                    }
-                }
-                return false;
-            }
-            '?' => {
-                pattern_chars.next();
-                if let Some(ch) = text_chars.next() {
-                    text_pos += ch.len_utf8();
-                } else {
-                    return false;
-                }
-            }
-            c => {
-                pattern_chars.next();
-                if let Some(text_ch) = text_chars.next() {
-                    if text_ch != c {
-                        return false;
-                    }
-                    text_pos += text_ch.len_utf8();
-                } else {
-                    return false;
-                }
-            }
+        if recursive && entry.file_type().is_ok_and(|ty| ty.is_dir()) {
+            find_matches_in_dir(&entry.path(), matcher, true, matches)?;
         }
     }
-
-    text_chars.next().is_none()
+    Ok(())
 }
 
 fn generate_replacement(
@@ -588,6 +499,10 @@ mod tests {
         assert_eq!(&captures[1], "hello");
     }
 
+    fn pattern_match(text: &str, pattern: &str) -> bool {
+        parse_pattern(pattern).unwrap().1.is_match(text)
+    }
+
     #[test]
     fn test_pattern_match() {
         assert!(pattern_match("test.txt", "*.txt"));
@@ -646,7 +561,8 @@ mod tests {
 
     #[test]
     fn test_pattern_match_advanced() {
-        // Test simple patterns (character classes are not fully implemented)
+        assert!(pattern_match("test1.txt", "test[0-9].txt"));
+        assert!(!pattern_match("testa.txt", "test[0-9].txt"));
         assert!(pattern_match("test1.txt", "test?.txt"));
         assert!(!pattern_match("test.txt", "test?.txt"));
 

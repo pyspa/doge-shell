@@ -573,14 +573,14 @@ impl IntegratedCompletionEngine {
         let (dynamic_batch, cold_pending) = DynamicCompletionProvider::observe_pending(|| {
             self.collect_dynamic_candidates_with_files(&request, &target, component.is_none())
         });
-        // Empty while loading is not a settled "no matches" result. Preserve
-        // that distinction through Tab selection, including a refresh that
-        // settles during collection (its notification will trigger a reread).
+        // A ready file may look like a unique match while refs are loading
+        // (git checkout). Let Tab re-read the whole batch on refresh, even
+        // if the refresh finished during collection.
         // Only declared dynamic arguments wait: optional dynamic subcommands
         // (e.g. git aliases) must not hide the JSON subcommands that follow.
-        if dynamic_batch.candidates.is_empty()
-            && cold_pending
-            && matches!(argument_type, Some(ArgumentType::Dynamic { .. }))
+        if cold_pending
+            && let Some(ArgumentType::Dynamic { provider, .. }) = &argument_type
+            && (dynamic_batch.candidates.is_empty() || provider == "git.checkout_target")
         {
             return CompletionResult {
                 disposition: CompletionDisposition::Pending,

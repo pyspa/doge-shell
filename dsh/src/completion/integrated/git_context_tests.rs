@@ -354,8 +354,7 @@ async fn git_directory_options_scope_dynamic_paths_and_cached_ghosts() {
         );
     }
     let input = "git -C 'repo b' checkout file_";
-    let result = engine.complete(input, input.len(), &root, 100, None).await;
-    assert!(result.candidates.iter().any(|c| c.text == "file_only_b"));
+    settle(&engine, &mut rx, input, &root, "file_only_b").await;
     let input = "git -C 'repo b' -C nes";
     let result = engine.complete(input, input.len(), &root, 100, None).await;
     assert!(

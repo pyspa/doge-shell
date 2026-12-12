@@ -17,6 +17,7 @@ mod dry;
 mod redirect;
 mod segments;
 
+pub(crate) use dry::try_dry_expand_argument_word;
 pub use dry::{dry_expand_argument_word, dry_expand_scalar_word};
 pub(crate) use redirect::AmbiguousRedirectError;
 pub use redirect::expand_redirect_target;
@@ -172,7 +173,7 @@ pub async fn expand_argument_word(
     debug_assert!(context.do_field_split());
     let split = split_segments(&segments, &ifs);
     let cwd = cwd_for_expansion();
-    Ok(finish_split_fields(&split, &cwd))
+    finish_split_fields(&split, &cwd)
 }
 
 /// Expand an assignment value into exactly one string: no splitting, no glob.

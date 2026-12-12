@@ -1108,7 +1108,7 @@ fn glob_patterns_expand_against_the_current_directory() -> Result<()> {
         for _pair in ShellParser::parse(Rule::glob_word, case.pattern)
             .unwrap_or_else(|e| panic!("{}: {}", case.what, e))
         {
-            let expanded = expand_glob_pattern(case.pattern, dir.path());
+            let expanded = expand_glob_pattern(case.pattern, dir.path())?;
             assert_eq!(
                 expanded.len(),
                 case.expected_len,
@@ -1155,7 +1155,7 @@ fn test_glob_no_match() -> Result<()> {
 
     use super::expansion::expand_glob_pattern;
     // Pattern matches nothing: it comes back as itself for runtime argv.
-    let expanded = expand_glob_pattern("*.rs", dir.path());
+    let expanded = expand_glob_pattern("*.rs", dir.path())?;
     assert_eq!(expanded.len(), 1);
     assert_eq!(expanded[0], "*.rs");
     Ok(())

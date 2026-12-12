@@ -487,6 +487,38 @@ fn glob_uses_changed_cwd_inside_substitution() {
 }
 
 #[test]
+fn glob_never_substitutes_a_lossy_path_for_an_argument_or_redirect() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join(OsStr::from_bytes(b"odd\xff.txt"));
+    if let Err(err) = std::fs::write(&original, "original") {
+        // Some filesystems (notably APFS) reject non-UTF-8 directory entries.
+        assert!(
+            matches!(err.raw_os_error(), Some(libc::EILSEQ | libc::EINVAL)),
+            "{err}"
+        );
+        return;
+    }
+    std::fs::write(dir.path().join("ok.txt"), "untouched").unwrap();
+    let out = run_command(&format!(
+        "cd '{}'; echo changed > odd*.txt || echo blocked; echo *.txt > args || echo skipped",
+        dir.path().display()
+    ));
+    assert_eq!(out.stdout, b"blocked\nskipped\n", "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr)
+            .matches("non-UTF-8")
+            .count(),
+        2
+    );
+    assert_eq!(std::fs::read(&original).unwrap(), b"original");
+    assert!(!dir.path().join("odd�.txt").exists());
+    assert!(!dir.path().join("args").exists());
+}
+
+#[test]
 fn ambiguous_redirect_is_an_error() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("a.txt"), "a").unwrap();

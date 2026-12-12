@@ -13,17 +13,27 @@ use crate::shell::plan::{
 use crate::shell::word_expand_invocation::{invocation_scalar, invocation_segments};
 use crate::shell::{word_expand_arithmetic, word_expand_param};
 
-/// Read-only expansion for safety preflight: no spawn, no env mutation.
-///
-/// Mirrors [`super::expand_argument_word`] with the same IFS semantics for current
-/// variable values; substitution bodies stay diagnostic placeholders.
+/// Read-only preview. Keep the source spelling for a pattern that cannot
+/// be represented as UTF-8. Job preflight uses the fallible version below.
 pub fn dry_expand_argument_word(
     word: &PlannedWord,
     shell: &impl ExpansionHost,
     cwd: &std::path::Path,
 ) -> Vec<String> {
+    try_dry_expand_argument_word(word, shell, cwd).unwrap_or_else(|_| vec![word.source.clone()])
+}
+
+/// Read-only expansion for safety preflight: no spawn, no env mutation.
+///
+/// Mirrors [`super::expand_argument_word`] with the same IFS semantics for current
+/// variable values; substitution bodies stay diagnostic placeholders.
+pub(crate) fn try_dry_expand_argument_word(
+    word: &PlannedWord,
+    shell: &impl ExpansionHost,
+    cwd: &std::path::Path,
+) -> anyhow::Result<Vec<String>> {
     if word.parts.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let ifs = resolve_ifs(shell);
     let context = ExpansionContext::DryArgument;

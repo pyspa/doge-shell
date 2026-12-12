@@ -106,12 +106,27 @@ pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
     vec![pattern.to_string()]
 }
 
+/// Shell arguments are UTF-8 strings. A lossy conversion can name a different file.
+#[derive(Debug)]
+pub(crate) struct NonUtf8GlobMatch;
+
+impl std::fmt::Display for NonUtf8GlobMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("glob matched a non-UTF-8 path")
+    }
+}
+
+impl std::error::Error for NonUtf8GlobMatch {}
+
 /// Expand a pattern that may contain brace and glob metacharacters.
 ///
 /// Returns raw, unquoted results; the caller decides how to escape them. A
 /// pattern that matches nothing comes back as itself, which is what the shell
 /// has always done here.
-pub(crate) fn expand_glob_pattern(pattern: &str, current_dir: &Path) -> Vec<String> {
+pub(crate) fn expand_glob_pattern(
+    pattern: &str,
+    current_dir: &Path,
+) -> Result<Vec<String>, NonUtf8GlobMatch> {
     let mut out = Vec::new();
     for pat in expand_braces(pattern) {
         if !(pat.contains('*') || pat.contains('?') || pat.contains('[')) {
@@ -147,7 +162,10 @@ pub(crate) fn expand_glob_pattern(pattern: &str, current_dir: &Path) -> Vec<Stri
                         } else {
                             path
                         };
-                        let mut display_string = display_path.display().to_string();
+                        let mut display_string = display_path
+                            .into_os_string()
+                            .into_string()
+                            .map_err(|_| NonUtf8GlobMatch)?;
                         // globmatch normalizes `./` away; put back the prefix
                         // the user typed so `./*.txt` expands like bash does.
                         if pat.starts_with("./") && !display_string.starts_with("./") {
@@ -166,7 +184,7 @@ pub(crate) fn expand_glob_pattern(pattern: &str, current_dir: &Path) -> Vec<Stri
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Whether a single glob path component explicitly matches a leading dot,

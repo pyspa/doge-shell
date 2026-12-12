@@ -1,9 +1,12 @@
+//! Plan and validate a batch of glob-based renames before changing any files.
+
 use super::ShellProxy;
 use dsh_types::{Context, ExitStatus};
 use getopts::Options;
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Built-in dmv command description
@@ -85,7 +88,7 @@ Usage: dmv [options] pattern replacement
 Options:
   -n, --dry-run    Show what would be renamed without actually doing it
   -v, --verbose    Show detailed output
-  -f, --force      Overwrite existing files
+  -f, --force      Overwrite existing files except other sources in this batch
   -h, --help       Show this help message
 
 Pattern Syntax:
@@ -104,6 +107,9 @@ Examples:
   dmv '(*).txt' '$1.backup'     # Add .backup extension to .txt files
   dmv 'IMG_(*).jpg' 'photo_$1.jpg'  # Rename IMG_*.jpg to photo_*.jpg
   dmv -n '*.log' 'old_*.log'    # Dry run: show what would be renamed
+
+For safety, targets cannot be parents of other targets. Even with -f, a
+hard link to another source is treated as that source and cannot be replaced.
 
 Note: A replacement without a $N reference is a literal name, so every match
 would rename to the same file. Use capture groups to keep names distinct.
@@ -141,11 +147,11 @@ fn execute_dmv(
     }
 
     // Check for conflicts
-    check_rename_conflicts(&rename_ops, force)?;
+    let sources = check_rename_conflicts(&rename_ops, force)?;
 
     // Execute or preview renames
     let mut count = 0;
-    for (old_path, new_path) in rename_ops {
+    for (old_path, new_path) in &rename_ops {
         if verbose {
             if dry_run {
                 ctx.write_stdout(&format!(
@@ -174,8 +180,9 @@ fn execute_dmv(
                 })?;
             }
 
-            // Perform the rename
-            fs::rename(&old_path, &new_path).map_err(|e| {
+            // An earlier move can change the resolution of a symlinked parent.
+            check_target(&sources, old_path, new_path, force)?;
+            fs::rename(old_path, new_path).map_err(|e| {
                 format!(
                     "Failed to rename {} to {}: {}",
                     old_path.display(),
@@ -467,17 +474,27 @@ fn generate_replacement(
     Ok(Some(new_path))
 }
 
-fn check_rename_conflicts(rename_ops: &[(PathBuf, PathBuf)], force: bool) -> Result<(), String> {
+type Sources<'a> = HashMap<(u64, u64), Option<&'a Path>>;
+
+fn check_rename_conflicts(
+    rename_ops: &[(PathBuf, PathBuf)],
+    force: bool,
+) -> Result<Sources<'_>, String> {
     let mut target_files: HashMap<PathBuf, PathBuf> = HashMap::new();
+    // Compare directory entries without following the final symlink. The same
+    // source may be reached through a different spelling of its parent.
+    let mut sources = Sources::new();
+    for (source, _) in rename_ops {
+        let meta = fs::symlink_metadata(source)
+            .map_err(|err| format!("Cannot inspect source {}: {err}", source.display()))?;
+        sources
+            .entry((meta.dev(), meta.ino()))
+            .and_modify(|owner| *owner = None)
+            .or_insert(Some(source));
+    }
 
     for (source, target) in rename_ops {
-        // Check if target already exists
-        if target.exists() && !force {
-            return Err(format!(
-                "Target file already exists: {} (use -f to force)",
-                target.display()
-            ));
-        }
+        check_target(&sources, source, target, force)?;
 
         // Check for duplicate targets
         if let Some(existing_source) = target_files.get(target) {
@@ -490,6 +507,62 @@ fn check_rename_conflicts(rename_ops: &[(PathBuf, PathBuf)], force: bool) -> Res
         }
 
         target_files.insert(target.clone(), source.clone());
+    }
+
+    for target in target_files.keys() {
+        if let Some(parent) = target
+            .ancestors()
+            .skip(1)
+            .find(|p| target_files.contains_key(*p))
+        {
+            return Err(format!(
+                "Target is also a parent of another target: {}",
+                parent.display()
+            ));
+        }
+    }
+    Ok(sources)
+}
+
+fn check_target(
+    sources: &Sources<'_>,
+    source: &Path,
+    target: &Path,
+    force: bool,
+) -> Result<(), String> {
+    match fs::symlink_metadata(target) {
+        Ok(meta)
+            if sources
+                .get(&(meta.dev(), meta.ino()))
+                .is_some_and(|owner| *owner != Some(source)) =>
+        {
+            return Err(format!(
+                "Target is another source in this batch: {}",
+                target.display()
+            ));
+        }
+        Ok(_) if !force => {
+            return Err(format!(
+                "Target file already exists: {} (use -f to force)",
+                target.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // Creating a missing parent can make a later ".." resolve to a source.
+            if target.ancestors().any(|p| {
+                matches!(
+                    p.components().next_back(),
+                    Some(std::path::Component::ParentDir)
+                ) && !p.is_dir()
+            }) {
+                return Err(format!(
+                    "Cannot resolve target before renaming: {}",
+                    target.display()
+                ));
+            }
+        }
+        Err(err) => return Err(format!("Cannot inspect target {}: {err}", target.display())),
     }
 
     Ok(())
@@ -588,24 +661,87 @@ mod tests {
 
     #[test]
     fn test_check_rename_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
         let operations = vec![
-            (PathBuf::from("file1.txt"), PathBuf::from("file1.bak")),
-            (PathBuf::from("file2.txt"), PathBuf::from("file2.bak")),
+            (dir.path().join("file1.txt"), dir.path().join("file1.bak")),
+            (dir.path().join("file2.txt"), dir.path().join("file2.bak")),
         ];
+        for (file, _) in &operations {
+            fs::write(file, "").unwrap();
+        }
 
         // Should pass without conflicts
         assert!(check_rename_conflicts(&operations, false).is_ok());
     }
 
     #[test]
-    fn test_check_rename_conflicts_duplicate_targets() {
-        let operations = vec![
-            (PathBuf::from("file1.txt"), PathBuf::from("same.bak")),
-            (PathBuf::from("file2.txt"), PathBuf::from("same.bak")),
+    fn rejects_targets_that_would_become_parents_in_the_same_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::os::unix::fs::symlink(".", at(".-a")).unwrap();
+        fs::write(at("a-b-x"), "left").unwrap();
+        fs::write(at("b-x"), "right").unwrap();
+        let plan = [
+            (at(".-a"), at("./a")),
+            (at("a-b-x"), at("a/b-x")),
+            (at("b-x"), at("b/x")),
         ];
+        assert!(check_rename_conflicts(&plan, true).is_err());
+    }
+
+    #[test]
+    fn force_never_overwrites_another_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a-b.txt");
+        let b = dir.path().join("b-a.txt");
+        let other = dir.path().join("other.txt");
+        fs::write(&a, "left").unwrap();
+        fs::write(&b, "right").unwrap();
+        fs::write(&other, "replaceable").unwrap();
+        for next in [&a, &other] {
+            let plan = [(a.clone(), b.clone()), (b.clone(), next.clone())];
+            for force in [false, true] {
+                let error = check_rename_conflicts(&plan, force).unwrap_err();
+                assert!(error.contains("another source"), "{error}");
+            }
+        }
+        let alias = dir.path().join("alias");
+        let via_missing = dir.path().join("missing/../b-a.txt");
+        let plan = [(a.clone(), via_missing), (b.clone(), other.clone())];
+        assert!(check_rename_conflicts(&plan, true).is_err());
+        fs::create_dir(dir.path().join("exists")).unwrap();
+        let fresh = dir.path().join("exists/../new/target");
+        assert!(check_rename_conflicts(&[(a.clone(), fresh)], false).is_ok());
+        std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+        let plan = [(a.clone(), alias.join("b-a.txt")), (b, other.clone())];
+        assert!(check_rename_conflicts(&plan, true).is_err());
+        let overwrite = [(a, other)];
+        assert!(check_rename_conflicts(&overwrite, false).is_err());
+        assert!(check_rename_conflicts(&overwrite, true).is_ok());
+        let (a, other) = &overwrite[0];
+        let link = dir.path().join("hardlink");
+        fs::hard_link(a, &link).unwrap();
+        let plan = [(a.clone(), other.clone()), (link, a.clone())];
+        assert!(check_rename_conflicts(&plan, true).is_err());
+    }
+
+    #[test]
+    fn test_check_rename_conflicts_duplicate_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let operations = vec![
+            (dir.path().join("file1.txt"), dir.path().join("same.bak")),
+            (dir.path().join("file2.txt"), dir.path().join("same.bak")),
+        ];
+        for (file, _) in &operations {
+            fs::write(file, "").unwrap();
+        }
 
         // Should fail due to duplicate targets
-        assert!(check_rename_conflicts(&operations, false).is_err());
+        assert!(
+            check_rename_conflicts(&operations, false)
+                .unwrap_err()
+                .contains("Multiple files")
+        );
     }
 
     #[test]

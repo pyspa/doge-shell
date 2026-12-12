@@ -1,3 +1,4 @@
+use crate::history::History;
 use crate::shell::Shell;
 use anyhow::Result;
 use dsh_types::Context;
@@ -9,16 +10,15 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
         .unwrap_or(20);
     let failed = argv.get(2).is_some_and(|value| value == "true");
     let json = argv.get(3).is_some_and(|value| value == "true");
-    let Some(history) = shell.cmd_history.as_ref() else {
-        ctx.write_stdout(if json {
-            "[]"
-        } else {
-            "No persistent command blocks available."
-        })?;
-        return Ok(());
+    let events = if let Some(history) = &shell.cmd_history {
+        history
+            .lock()
+            .command_events_filtered(Some("all"), limit, failed)?
+    } else if shell.allow_saved_history_query {
+        History::open_saved()?.command_events_filtered(Some("all"), limit, failed)?
+    } else {
+        Vec::new()
     };
-    let history = history.lock();
-    let events = history.command_events_filtered(Some("all"), limit, failed)?;
     if json {
         ctx.write_stdout(&serde_json::to_string(&events)?)?;
     } else if events.is_empty() {

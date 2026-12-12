@@ -256,6 +256,32 @@ fn assert_failed_history_read(output: &Output) {
 }
 
 #[test]
+fn persistent_blocks_read_saved_events_without_recording_the_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = history_path(&dir);
+    let list = "blocks list --scope persistent --json";
+    assert_eq!(report(&command(&dir, list)), serde_json::json!([]));
+    assert!(!path.exists());
+
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = doge_shell::db::Db::new(path).unwrap();
+    let connection = db.get_connection();
+    connection
+        .execute_batch(
+            "INSERT INTO command_events (command, started_at, author, is_command, exit_code) VALUES
+             ('failed', 1, 'human', 1, 7), ('newer', 2, 'fixture', 1, 0);",
+        )
+        .unwrap();
+    let events = report(&command(&dir, list));
+    assert_eq!(events.as_array().unwrap().len(), 2);
+    assert_eq!(events[0]["command"], "newer");
+    let failed = report(&command(&dir, &format!("{list} --failed --limit 1")));
+    assert_eq!(failed.as_array().unwrap().len(), 1);
+    assert_eq!(failed[0]["command"], "failed");
+    assert_eq!(report(&command(&dir, list)), events);
+}
+
+#[test]
 fn saved_history_reads_committed_wal_entries_and_ledger() {
     let dir = tempfile::tempdir().unwrap();
     let path = history_path(&dir);

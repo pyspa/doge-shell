@@ -397,6 +397,36 @@ stdout_contains = ["moved"]
 stdout_not_contains = ["unexpected"]
 
 [[case]]
+id = "simple-command.dmv-recursive-basename"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir -p deep/sub.txt
+touch root.txt deep/file.txt deep/sub.txt/child.txt deep/other
+dmv '**/(*).txt' '$1.bak' && echo * deep/* deep/sub.txt/*
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "deep root.bak deep/file.bak deep/other deep/sub.txt deep/sub.txt/child.bak\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.dmv-recursive-captured-prefix"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir -p photos/trip
+touch photos/trip/morning.jpg
+dmv '(**/)(*).jpg' '$1copy-$2.jpg' && echo photos/trip/*
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "photos/trip/copy-morning.jpg\n"
+stderr_exact = ""
+
+[[case]]
 id = "simple-command.adjacent-prefix-redirects"
 class = "posix"
 mode = "command"

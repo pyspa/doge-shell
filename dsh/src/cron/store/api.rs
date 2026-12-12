@@ -11,6 +11,7 @@
 //! elapsed meanwhile.
 
 use super::*;
+use std::collections::HashSet;
 
 /// Escapes `%`, `_` and the escape character itself, so a caller-supplied
 /// run-id prefix is matched literally by `LIKE ?1 || '%' ESCAPE '\'` instead
@@ -20,6 +21,86 @@ fn escape_like_pattern(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// Resolve the entire command against one snapshot, before the first write.
+/// Deleting a numeric name can otherwise make the same spelling select a
+/// different job by ID. Keep the first occurrence of each job in argv order.
+fn resolve_batch(
+    tx: &rusqlite::Transaction<'_>,
+    selectors: &[impl AsRef<str>],
+) -> Result<Vec<(i64, String)>> {
+    let mut seen = HashSet::new();
+    let mut jobs = Vec::new();
+    for selector in selectors {
+        let id = resolve(tx, selector.as_ref())?;
+        if seen.insert(id) {
+            jobs.push((id, job_name(tx, id)?));
+        }
+    }
+    Ok(jobs)
+}
+
+impl SqliteCronStore {
+    pub(in crate::cron) fn delete_jobs(
+        &self,
+        selectors: &[impl AsRef<str>],
+    ) -> Result<Vec<String>> {
+        let jobs = {
+            let mut connection = self.connection.lock();
+            let tx =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let jobs = resolve_batch(&tx, selectors)?;
+            for (id, _) in &jobs {
+                tx.execute("DELETE FROM jobs WHERE id = ?1", [id])?;
+            }
+            tx.commit()?;
+            jobs
+        };
+        // File removal cannot be rolled back with the database.
+        for (id, name) in &jobs {
+            std::fs::remove_file(self.notepad_path(*id)).ok();
+            std::fs::remove_file(self.lease_path(name)).ok();
+        }
+        Ok(jobs.into_iter().map(|(_, name)| name).collect())
+    }
+
+    pub(in crate::cron) fn set_jobs_paused(
+        &self,
+        selectors: &[impl AsRef<str>],
+        paused: bool,
+        now: i64,
+    ) -> Result<Vec<String>> {
+        let mut connection = self.connection.lock();
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let jobs = resolve_batch(&tx, selectors)?;
+        for (id, _) in &jobs {
+            let next = if paused {
+                // Even a globally paused job needs its individual pause recorded.
+                None
+            } else {
+                // As with global resume, only rebase jobs coming back from a
+                // pause. An enabled job may already have a manual run queued.
+                let spec: Option<String> = tx
+                    .query_row(
+                        "SELECT schedule_spec FROM jobs WHERE id = ?1 AND enabled = 0",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(spec) = spec else { continue };
+                let schedule = parse_schedule(&spec).map_err(anyhow::Error::msg)?;
+                crate::cron::clock::next_run_at(schedule, now)
+            };
+            tx.execute(
+                "UPDATE jobs SET enabled = ?2, individually_paused = ?3, next_run_at = ?4, \
+                 updated_at = ?5 WHERE id = ?1",
+                params![id, !paused, paused, next, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(jobs.into_iter().map(|(_, name)| name).collect())
+    }
 }
 
 impl CronStore for SqliteCronStore {
@@ -57,22 +138,15 @@ impl CronStore for SqliteCronStore {
             )?;
         }
         if let Some((schedule, spec)) = &patch.schedule {
-            // The next slot has to move with the schedule, or the job keeps
-            // one more appointment under the old rule - but only for a job
-            // that is actually enabled: a paused job's `next_run_at` must
-            // stay `NULL` (the same invariant `insert_job`/`set_paused` keep)
-            // or every JSON/tool surface that reads the column raw would show
-            // a concrete timestamp for a job that will not fire until it is
-            // resumed.
-            let enabled: bool =
-                tx.query_row("SELECT enabled FROM jobs WHERE id = ?1", [id], |row| {
-                    row.get::<_, i64>(0)
-                })? != 0;
-            let next = enabled
-                .then(|| crate::cron::clock::next_run_at(*schedule, now))
-                .flatten();
+            // Preserve an existing countdown or manual reservation on a
+            // repeated schedule. An explicit edit can still repair a missing
+            // periodic slot left by an earlier version.
+            let next = crate::cron::clock::next_run_at(*schedule, now);
             tx.execute(
-                "UPDATE jobs SET schedule_spec = ?2, schedule_kind = ?3, next_run_at = ?4, \
+                "UPDATE jobs SET schedule_spec = ?2, schedule_kind = ?3, \
+                 next_run_at = CASE WHEN enabled = 0 THEN NULL \
+                                    WHEN schedule_spec = ?2 THEN COALESCE(next_run_at, ?4) \
+                                    ELSE ?4 END, \
                  updated_at = ?5 WHERE id = ?1",
                 params![id, spec, schedule.kind_str(), next, now],
             )?;
@@ -177,25 +251,9 @@ impl CronStore for SqliteCronStore {
     }
 
     fn delete(&self, selector: &str) -> Result<String> {
-        let (id, name) = {
-            // Resolving the selector to an id and deleting it have to be one
-            // transaction: two bare statements on the same connection each
-            // commit on their own, so another process (this store is shared
-            // across a session and an external tick, never just one thread)
-            // could delete or rename the row between them.
-            let mut connection = self.connection.lock();
-            let tx =
-                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let id = resolve(&tx, selector)?;
-            let name = job_name(&tx, id)?;
-            tx.execute("DELETE FROM jobs WHERE id = ?1", [id])?;
-            tx.commit()?;
-            (id, name)
-        };
-        // The notepad is the job's memory; it goes with the job.
-        std::fs::remove_file(self.notepad_path(id)).ok();
-        std::fs::remove_file(self.lease_path(&name)).ok();
-        Ok(name)
+        self.delete_jobs(&[selector])?
+            .pop()
+            .context("expected a job name")
     }
 
     fn get(&self, selector: &str) -> Result<CronJobView> {
@@ -228,34 +286,9 @@ impl CronStore for SqliteCronStore {
     }
 
     fn set_paused(&self, selector: &str, paused: bool, now: i64) -> Result<String> {
-        // One transaction for the same reason as `delete`: resolving the
-        // selector and writing the new state are two statements, and only a
-        // transaction stops another process from deleting or renaming the
-        // row in between.
-        let mut connection = self.connection.lock();
-        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let id = resolve(&tx, selector)?;
-        let spec: String = tx.query_row(
-            "SELECT schedule_spec FROM jobs WHERE id = ?1",
-            [id],
-            |row| row.get(0),
-        )?;
-        let schedule = parse_schedule(&spec).map_err(anyhow::Error::msg)?;
-        // Resuming re-bases rather than restoring the old slot: the point of
-        // pausing is to not owe the runs that elapsed meanwhile.
-        let next = if paused {
-            None
-        } else {
-            crate::cron::clock::next_run_at(schedule, now)
-        };
-        tx.execute(
-            "UPDATE jobs SET enabled = ?2, individually_paused = ?3, next_run_at = ?4, \
-             updated_at = ?5 WHERE id = ?1",
-            params![id, i64::from(!paused), i64::from(paused), next, now],
-        )?;
-        let name = job_name(&tx, id)?;
-        tx.commit()?;
-        Ok(name)
+        self.set_jobs_paused(&[selector], paused, now)?
+            .pop()
+            .context("expected a job name")
     }
 
     fn set_all_paused(&self, paused: bool, now: i64) -> Result<usize> {

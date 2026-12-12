@@ -6,7 +6,8 @@
 - セッション内 runner と外部 tick は通常の実行予定を `tick::run_once` で取得する。`@reboot` は runner 開始時の対象 ID を固定し、各バッチの取得時にも有効状態・スケジュール・手動予約・実行中かどうかを再確認する。起動イベントを共有の `next_run_at` に書き込まない。どちらも `claim_slots` で実行権を取得し、`tick::start_claims` で子プロセスを起動する。
 - 二重実行の防止は SQLite の `BEGIN IMMEDIATE` トランザクション + 条件付き `UPDATE`（`claimed_by`/`claimed_until`）で行う。in-process の `RwLock`/`AtomicBool` には依存しない — 複数セッション・外部 tick が同時に動く前提だから。
 - claim は `next_run_at` を同じトランザクション内で前進させる。skip したときも必ず動かす。さもないと永久に due のままスピンする。
-- pause から resume するときは `next_run_at` を貼り直す（`store.set_paused`/`set_all_paused`）。しないと溜まった分が一斉に発火する。
+- `cron rm`・`pause`・`resume` の複数指定は同じ即時トランザクション内で全件を先に解決し、ID ごとに一度だけ変更する。数字の名前が消えると同じ指定が別の ID を指すため。メモ削除と成功の表示はコミット後に行う。
+- 停止状態から再開するときだけ `next_run_at` を再計算する。すでに有効なジョブの再開や同一の `schedule_spec` の再指定では、既存の予定と手動予約を維持する。
 - `cron tick` はジョブの失敗を tick 自体の失敗にしない。既定では無出力・exit 0 を返す。ストアが開けない・スキーマが新しすぎるなど tick 自体が壊れたときだけ非 0。system cron がメール地獄にならないための設計。
 - `(cron-add ...)` は name で upsert する。CLI の `cron add` は同名でエラー（`--force` で上書き）。`config.lisp` は毎起動評価されるため、upsert でないと 2 回目の起動で `already exists` エラーになり、そのエラーで `config.lisp` の残り（alias・abbr・PATH 設定）が丸ごと止まる。
 - status_line が読む `Environment.cron_health`（`CronHealth` のキャッシュ）は cron runner がスキャンのたびに更新する。`status_line::compose()` 自体は I/O をしない。

@@ -9,6 +9,9 @@
 
 mod common;
 
+use doge_shell::cron::store::SqliteCronStore;
+use dsh_builtin::shell_capabilities::CronStore;
+use dsh_types::cron::job::{IncidentKind, RunOutcome, RunQuery, RunTrigger};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 use wait_timeout::ChildExt;
@@ -24,9 +27,11 @@ impl Sandbox {
         }
     }
 
-    /// Runs one `dsh -c "<command>"` against this sandbox's store, returning
-    /// stdout with the leading `-c`-mode `\r\n` stripped.
-    fn run(&self, command: &str) -> String {
+    fn store(&self) -> SqliteCronStore {
+        SqliteCronStore::open(&self.dir.path().join("dogesh/cron")).unwrap()
+    }
+
+    fn output(&self, command: &str) -> Output {
         let child = Command::new(env!("CARGO_BIN_EXE_dogesh"))
             .args(["-c", command])
             .env("XDG_STATE_HOME", self.dir.path())
@@ -37,7 +42,22 @@ impl Sandbox {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn dsh");
-        let output = wait(child);
+        wait(child)
+    }
+
+    fn assert_rejected(&self, command: &str) {
+        let output = self.output(command);
+        assert_eq!(output.status.code(), Some(1), "{command}: {output:?}");
+        assert!(
+            output.stdout.trim_ascii().is_empty(),
+            "{command}: {output:?}"
+        );
+    }
+
+    /// Runs one `dsh -c "<command>"` against this sandbox's store, returning
+    /// stdout with the leading `-c`-mode `\r\n` stripped.
+    fn run(&self, command: &str) -> String {
+        let output = self.output(command);
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         stdout
             .strip_prefix("\r\n")
@@ -118,15 +138,11 @@ fn cron_show_json_works_with_the_flag_before_the_job_name() {
 
 #[test]
 fn tick_dry_run_previews_the_real_claim_without_changing_the_store() {
-    use doge_shell::cron::store::SqliteCronStore;
-    use dsh_builtin::shell_capabilities::CronStore;
-    use dsh_types::cron::job::{RunOutcome, RunQuery, RunTrigger};
-
     let sandbox = Sandbox::new();
     for name in ["later", "duplicate", "leased", "first", "expired"] {
         sandbox.run(&format!("cron add --name {name} 1h 'echo hello'"));
     }
-    let store = SqliteCronStore::open(&sandbox.dir.path().join("dogesh/cron")).unwrap();
+    let store = sandbox.store();
     let now = chrono::Utc::now().timestamp();
     store
         .claim_one("leased", now, "live", RunTrigger::Tick)
@@ -217,4 +233,113 @@ fn invalid_run_arguments_do_not_queue_or_launch_a_job() {
         serde_json::from_str(&sandbox.run("cron tick --dry-run --json")).unwrap();
     assert_eq!(tick["would_run"], serde_json::json!([]));
     assert_eq!(sandbox.run("cron history --json").trim(), "[]");
+}
+
+#[test]
+fn removal_resolves_numeric_names_before_deleting_and_deduplicates_by_job() {
+    let sandbox = Sandbox::new();
+    sandbox.run("cron add --name keep @manual true");
+    let store = sandbox.store();
+    let name = store.get("keep").unwrap().id.to_string();
+    sandbox.run(&format!("cron add --name {name} @manual true"));
+    sandbox.run("cron add --name other @manual true");
+    let other_id = store.get("other").unwrap().id;
+    store.set_notepad("keep", "keep this").unwrap();
+    store.set_notepad("other", "remove this").unwrap();
+
+    let out = sandbox.run(&format!("cron rm {name} {name} other {other_id}"));
+    assert_eq!(out, format!("cron: removed {name}\ncron: removed other\n"));
+    assert_eq!(store.list().unwrap().len(), 1);
+    assert_eq!(store.notepad("keep").unwrap(), "keep this");
+    assert!(!store.notepad_path(other_id).exists());
+}
+
+#[test]
+fn unknown_batch_target_preserves_jobs_reservations_history_and_notes() {
+    let sandbox = Sandbox::new();
+    sandbox.run("cron add --name active @manual true");
+    sandbox.run("cron add --paused --name idle 1h true");
+    sandbox.run("cron run idle --now");
+    sandbox.run("cron run active");
+    let store = sandbox.store();
+    store.set_notepad("active", "keep this").unwrap();
+    let jobs = store.list().unwrap();
+    let runs = store.runs(&RunQuery::default()).unwrap();
+    assert_eq!(runs.len(), 1);
+    for command in [
+        "cron pause active missing",
+        "cron resume idle missing",
+        "cron rm active idle missing",
+    ] {
+        sandbox.assert_rejected(command);
+        assert_eq!(store.list().unwrap(), jobs, "{command}");
+        assert_eq!(store.runs(&RunQuery::default()).unwrap(), runs);
+        assert_eq!(store.notepad("active").unwrap(), "keep this");
+    }
+}
+
+#[test]
+fn named_resume_only_reschedules_paused_jobs() {
+    let sandbox = Sandbox::new();
+    sandbox.run("cron add --name ready @manual true");
+    sandbox.run("cron add --paused --name idle 1h true");
+    sandbox.run("cron run ready");
+    let store = sandbox.store();
+    let queued = store.get("ready").unwrap().next_run_at.unwrap();
+    assert_eq!(
+        sandbox.run("cron resume idle ready idle"),
+        "cron: idle resumed\ncron: ready resumed\n"
+    );
+    assert_eq!(store.get("ready").unwrap().next_run_at, Some(queued));
+    assert!(store.get("idle").unwrap().next_run_at.is_some());
+    assert_eq!(
+        sandbox.run("cron pause idle ready idle"),
+        "cron: idle paused\ncron: ready paused\n"
+    );
+    sandbox.run("cron resume");
+    assert!(
+        store
+            .list()
+            .unwrap()
+            .iter()
+            .all(|j| j.paused && j.next_run_at.is_none())
+    );
+}
+
+#[test]
+fn notepad_clear_requires_one_job_and_no_extra_flags() {
+    let sandbox = Sandbox::new();
+    sandbox.run("cron add --name probe @manual true");
+    let store = sandbox.store();
+    store.set_notepad("probe", "keep this").unwrap();
+    for args in [
+        "probe --clear --typo",
+        "--clear probe extra",
+        "probe --clear --clear",
+    ] {
+        sandbox.assert_rejected(&format!("cron notepad {args}"));
+        assert_eq!(store.notepad("probe").unwrap(), "keep this");
+    }
+    sandbox.run("cron notepad --clear probe");
+    assert_eq!(store.notepad("probe").unwrap(), "");
+    sandbox.run("cron add --name --clear @manual true");
+    store.set_notepad("--clear", "literal").unwrap();
+    assert_eq!(sandbox.run("cron notepad -- --clear"), "literal\n");
+    sandbox.run("cron notepad --clear -- --clear");
+    assert_eq!(store.notepad("--clear").unwrap(), "");
+}
+
+#[test]
+fn extra_arguments_cannot_acknowledge_an_incident() {
+    let sandbox = Sandbox::new();
+    sandbox.run("cron add --name probe @manual true");
+    let store = sandbox.store();
+    let job = store.get("probe").unwrap();
+    let id = store
+        .open_incident(Some(job.id), IncidentKind::Config, "test", None, 1)
+        .unwrap();
+    sandbox.assert_rejected(&format!("cron incidents ack {id} extra"));
+    assert!(store.get("probe").unwrap().blocked);
+    sandbox.run(&format!("cron incidents ack {id}"));
+    assert!(!store.get("probe").unwrap().blocked);
 }

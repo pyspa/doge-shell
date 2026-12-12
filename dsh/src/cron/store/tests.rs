@@ -116,6 +116,29 @@ fn a_job_round_trips_through_the_store() {
 }
 
 #[test]
+fn failed_second_delete_rolls_back_the_first_job_and_preserves_its_note() {
+    let (dir, store) = store();
+    let selectors = ["first", "second"];
+    for name in selectors {
+        store.create(&spec(name, "1h"), &env(), NOW, false).unwrap();
+    }
+    store.set_notepad("first", "keep this").unwrap();
+    raw(&dir)
+        .execute_batch(
+            "CREATE TRIGGER stop_delete BEFORE DELETE ON jobs WHEN OLD.name = 'second'
+             BEGIN SELECT RAISE(ABORT, 'second delete failed'); END;",
+        )
+        .unwrap();
+    let error = store.delete_jobs(&selectors).unwrap_err();
+    assert!(
+        error.to_string().contains("second delete failed"),
+        "{error}"
+    );
+    assert_eq!(store.list().unwrap().len(), 2);
+    assert_eq!(store.notepad("first").unwrap(), "keep this");
+}
+
+#[test]
 fn an_agent_job_keeps_its_grant() {
     let (_dir, store) = store();
     let mut job = spec("digest", "@daily");
@@ -522,6 +545,38 @@ fn trigger_refuses_a_blocked_job() {
         .execute("UPDATE jobs SET blocked = 1 WHERE name = 'probe'", [])
         .unwrap();
     assert!(store.trigger("probe", NOW).is_err());
+}
+
+#[test]
+fn failed_named_resume_rolls_back_earlier_jobs_in_the_batch() {
+    let (dir, store) = store();
+    let selectors = ["first", "second"];
+    for name in selectors {
+        store.create(&spec(name, "1h"), &env(), NOW, false).unwrap();
+    }
+    store.set_jobs_paused(&selectors, true, NOW).unwrap();
+    raw(&dir)
+        .execute(
+            "UPDATE jobs SET schedule_spec = 'invalid' WHERE name = 'second'",
+            [],
+        )
+        .unwrap();
+    assert!(store.set_jobs_paused(&selectors, false, NOW + 20).is_err());
+    assert!(store.get("first").unwrap().paused);
+    assert_eq!(store.set_all_paused(false, NOW + 30).unwrap(), 0);
+}
+
+#[test]
+fn resuming_an_enabled_job_keeps_its_existing_slot() {
+    let (_dir, store) = store();
+    store
+        .create(&spec("probe", "1h"), &env(), NOW, false)
+        .unwrap();
+    store.set_paused("probe", false, NOW + 30).unwrap();
+    assert_eq!(store.get("probe").unwrap().next_run_at, Some(NOW + 3600));
+    make_due(&store, "probe", NOW + 40);
+    store.set_paused("probe", false, NOW + 50).unwrap();
+    assert_eq!(store.get("probe").unwrap().next_run_at, Some(NOW + 40));
 }
 
 /// Resuming re-bases rather than restoring the old slot: the point of pausing
@@ -1179,6 +1234,47 @@ fn editing_one_field_leaves_the_rest_alone() {
     assert_eq!(job.command, "echo goodbye");
     assert_eq!(job.schedule_spec, "5m");
     assert_eq!(job.timeout_secs, 60);
+}
+
+#[test]
+fn repeating_the_schedule_can_repair_a_missing_periodic_slot() {
+    let (dir, store) = store();
+    store
+        .create(&spec("probe", "1h"), &env(), NOW, false)
+        .unwrap();
+    raw(&dir)
+        .execute("UPDATE jobs SET next_run_at = NULL", [])
+        .unwrap();
+    let patch = CronJobPatch {
+        schedule: Some((parse_schedule("1h").unwrap(), "1h".into())),
+        ..Default::default()
+    };
+    store.patch("probe", &patch, NOW + 10).unwrap();
+    assert_eq!(store.get("probe").unwrap().next_run_at, Some(NOW + 3610));
+}
+
+#[test]
+fn repeating_the_schedule_in_an_edit_preserves_pending_runs() {
+    let (_dir, store) = store();
+    for schedule in ["@manual", "@reboot", "1h"] {
+        store
+            .create(&spec("probe", schedule), &env(), NOW, true)
+            .unwrap();
+        let patch = CronJobPatch {
+            schedule: Some((parse_schedule(schedule).unwrap(), schedule.into())),
+            command: Some("echo updated".into()),
+            ..Default::default()
+        };
+        let original = store.get("probe").unwrap().next_run_at;
+        store.patch("probe", &patch, NOW + 10).unwrap();
+        let job = store.get("probe").unwrap();
+        assert_eq!(job.command, "echo updated");
+        assert_eq!(job.next_run_at, original);
+
+        make_due(&store, "probe", NOW + 20);
+        store.patch("probe", &patch, NOW + 30).unwrap();
+        assert_eq!(store.get("probe").unwrap().next_run_at, Some(NOW + 20));
+    }
 }
 
 /// The next slot has to move with the schedule, or the job keeps one more

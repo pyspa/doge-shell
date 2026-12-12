@@ -145,7 +145,7 @@ pub(super) fn remove_worktree_interactive(
 pub(super) fn get_linked_worktrees(proxy: &mut dyn ShellProxy) -> Result<Vec<String>, String> {
     let output = crate::runtime_spawn::runtime_command(proxy, "git")
         .map_err(|e| format!("failed to execute git: {e}"))?
-        .args(["worktree", "list", "--porcelain"])
+        .args(["worktree", "list", "--porcelain", "-z"])
         .output()
         .map_err(|e| format!("failed to execute git: {}", e))?;
 
@@ -154,41 +154,19 @@ pub(super) fn get_linked_worktrees(proxy: &mut dyn ShellProxy) -> Result<Vec<Str
         return Err(stderr.trim().to_string());
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut worktrees = Vec::new();
-    let mut current_worktree: Option<String> = None;
-    let mut is_main = false;
-
-    for line in stdout.lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
-            // Save previous worktree if it wasn't main
-            if let Some(wt) = current_worktree.take()
-                && !is_main
-            {
-                worktrees.push(wt);
-            }
-            current_worktree = Some(path.to_string());
-            is_main = false;
-        } else if line == "bare" {
-            is_main = true;
-        } else if line.starts_with("branch ") {
-            // This is a linked worktree with a branch
-        }
-    }
-
-    // Don't forget the last worktree
-    if let Some(wt) = current_worktree
-        && !is_main
-    {
-        worktrees.push(wt);
-    }
-
-    // Skip the first one (main worktree)
-    if !worktrees.is_empty() {
-        worktrees.remove(0);
-    }
-
-    Ok(worktrees)
+    // Git lists the main repository first even when it is bare. Skip
+    // that record exactly once and keep each linked path unquoted.
+    output
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter_map(|field| field.strip_prefix(b"worktree "))
+        .skip(1)
+        .map(|path| {
+            std::str::from_utf8(path)
+                .map(str::to_owned)
+                .map_err(|_| "linked worktree path is not valid UTF-8".to_string())
+        })
+        .collect()
 }
 
 /// Remove a single worktree
@@ -332,6 +310,50 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn only_the_first_worktree_is_skipped_for_normal_and_bare_repositories() {
+        let root = tempfile::tempdir().unwrap();
+        let git = root.path().join("git");
+        let mut proxy = TestShellProxy {
+            command_search_paths: vec![root.path().to_owned()],
+            current_dir: root.path().to_owned(),
+            ..Default::default()
+        };
+        for main in ["HEAD abc\nbranch refs/heads/main", "bare"] {
+            let mut listing = format!("worktree /main\n{main}\n\n");
+            let mut expected = Vec::new();
+            for next in [None, Some("/one tree"), Some("/two")] {
+                if let Some(path) = next {
+                    listing.push_str(&format!("worktree {path}\nHEAD abc\ndetached\n\n"));
+                    expected.push(path);
+                }
+                let script = format!(
+                    "#!/bin/sh\n[ \"$4\" = -z ] || exit 1\nprintf '{}'\n",
+                    listing
+                        .replace('\n', "\\000")
+                        .replace("detached", "branch refs/heads/topic-\\377")
+                );
+                std::fs::write(&git, script).unwrap();
+                std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+                assert_eq!(
+                    get_linked_worktrees(&mut proxy).unwrap(),
+                    expected,
+                    "{main}"
+                );
+            }
+        }
+        std::fs::write(
+            &git,
+            "#!/bin/sh\nprintf 'worktree /main\\000\\000worktree /bad-\\377\\000\\000'\n",
+        )
+        .unwrap();
+        assert!(
+            get_linked_worktrees(&mut proxy)
+                .unwrap_err()
+                .contains("UTF-8")
+        );
+    }
+
+    #[test]
     fn single_worktree_requires_explicit_confirmation_even_with_force() {
         let root = tempfile::tempdir().unwrap();
         let git = root.path().join("git");
@@ -339,7 +361,7 @@ mod tests {
             &git,
             r#"#!/bin/sh
 case "$1 $2" in
-    "worktree list") printf 'worktree /main\n\nworktree /one tree\n\n' ;;
+    "worktree list") printf 'worktree /main\000\000worktree /one tree\000\000' ;;
     "worktree remove") printf '%s\n' "$@" > requests ;;
     *) exit 1 ;;
 esac

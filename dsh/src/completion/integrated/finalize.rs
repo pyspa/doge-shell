@@ -1,31 +1,9 @@
-//! Turning collected candidates into the answer: the scalar-option-value
-//! narrowing, conversion to `EnhancedCandidate` and back to display
+//! Turning collected candidates into the answer: conversion to
+//! `EnhancedCandidate` and back to display
 //! `Candidate`s, the result cache, and the dedup/sort/truncate pass.
 use super::*;
 
 impl IntegratedCompletionEngine {
-    pub(super) fn scalar_option_value_context(
-        &self,
-        parsed_command_line: &ParsedCommandLine,
-    ) -> bool {
-        if !matches!(
-            parsed_command_line.completion_context,
-            parser::CompletionContext::OptionValue { .. }
-        ) {
-            return false;
-        }
-
-        matches!(
-            self.argument_type_for_completion_context(parsed_command_line),
-            Some(
-                ArgumentType::String
-                    | ArgumentType::Number
-                    | ArgumentType::Url
-                    | ArgumentType::Regex
-            )
-        )
-    }
-
     /// Convert CompletionCandidate to EnhancedCandidate
     pub(super) fn convert_to_enhanced_candidate(
         &self,

@@ -167,6 +167,47 @@ pub(crate) fn scan_scoped_options<'a>(
 }
 
 impl ContextCorrector<'_> {
+    /// Some options change the role of a positional argument. Use the same
+    /// argv scan as option completion so values, clusters and redirections
+    /// cannot masquerade as flags. Only the prefix can change the cursor role.
+    pub(super) fn positional_type_override(
+        parsed: &ParsedCommandLine,
+        index: usize,
+        definition: &CommandCompletion,
+        options: &[&CommandOption],
+    ) -> Option<ArgumentType> {
+        let source = parsed.source.as_ref()?;
+        match parsed.command.as_str() {
+            "pacman" => Self::pacman_target_type(parsed, options, definition),
+            "rg" | "grep" if index == 0 && parsed.subcommand_path.is_empty() => {
+                let supplied =
+                    scan_scoped_options(definition, source)
+                        .used
+                        .iter()
+                        .any(|&(i, _, name)| {
+                            i < source.cursor_word
+                                && matches!(name, "-e" | "--regexp" | "-f" | "--file" | "--files")
+                        });
+                if supplied && definition.arguments.first()?.arg_type == Some(ArgumentType::Regex) {
+                    return definition.arguments.get(1)?.arg_type.clone();
+                }
+                None
+            }
+            "git"
+                if matches!(
+                    parsed.subcommand_path.first().map(String::as_str),
+                    Some("checkout" | "diff" | "log" | "show" | "reset")
+                ) =>
+            {
+                scan_scoped_options(definition, source)
+                    .terminator
+                    .filter(|&i| i < source.cursor_word)
+                    .map(|_| ArgumentType::File { extensions: None })
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn positional_arguments_after_raw_index(
         parsed: &ParsedCommandLine,
         start_index: usize,
@@ -362,20 +403,29 @@ impl ContextCorrector<'_> {
                     return Some(corrected);
                 }
                 index = Self::next_argv_index(&parsed.raw_args, index + 1);
-            } else if index == current
-                && word.option.value_attached_only
-                && matches!(&parsed.completion_context, CompletionContext::OptionValue { option_name, .. } if option_name == word.name)
-                && Self::current_raw_token(parsed) == Some(parsed.current_token.as_str())
-            {
-                let mut corrected = parsed.clone();
-                let (_, arg_index) =
-                    Self::positional_arguments_after_raw_index(parsed, 0, &options);
-                corrected.completion_context = CompletionContext::Argument {
-                    arg_index,
-                    arg_type: None,
-                };
-                return Some(corrected);
             }
+        }
+
+        // A declared option consuming this word would have returned above.
+        // The parser's guess may refer to a switch (grep -n), another option's
+        // value (rg -g -f), or a redirection target. Leave inline values alone.
+        if let CompletionContext::OptionValue {
+            option_name,
+            value_type: None,
+        } = &parsed.completion_context
+            && options
+                .iter()
+                .any(|option| option.matches_name(option_name))
+            && Self::current_raw_token(parsed) == Some(parsed.current_token.as_str())
+        {
+            let mut corrected = parsed.clone();
+            let (_, arg_index) =
+                Self::positional_arguments_after_raw_index(parsed, start, &options);
+            corrected.completion_context = CompletionContext::Argument {
+                arg_index,
+                arg_type: None,
+            };
+            return Some(corrected);
         }
 
         if let Some(raw) = Self::current_raw_token(parsed)

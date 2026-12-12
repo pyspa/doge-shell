@@ -4,6 +4,60 @@
   "description": "A fast, user-friendly alternative to grep.",
   "global_options": [
     {
+      "short": "-H",
+      "long": "--with-filename",
+      "description": "Print the file name for each match"
+    },
+    {
+      "long": "--ignore-file",
+      "description": "Read additional ignore rules from FILE",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "File", "data": {} }
+    },
+    {
+      "short": "-e",
+      "long": "--regexp",
+      "description": "Search for PATTERN",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "Regex" }
+    },
+    {
+      "short": "-f",
+      "long": "--file",
+      "description": "Read patterns from FILE",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "File", "data": {} }
+    },
+    {
+      "long": "--files",
+      "description": "List files that would be searched"
+    },
+    {
+      "short": "-.",
+      "long": "--hidden",
+      "description": "Search hidden files and directories"
+    },
+    {
+      "short": "-n",
+      "long": "--line-number",
+      "description": "Show line numbers"
+    },
+    {
+      "short": "-o",
+      "long": "--only-matching",
+      "description": "Print only matching parts of each line"
+    },
+    {
+      "short": "-m",
+      "long": "--max-count",
+      "description": "Stop after NUM matching lines in each file",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
+    {
       "short": "-i",
       "long": "--ignore-case",
       "description": "Ignore case distinctions in PATTERN.",
@@ -219,8 +273,7 @@
   "arguments": [
     {
       "name": "PATTERN",
-      "description": "The search pattern (regular expression).",
-      "required": true,
+      "description": "Search pattern unless supplied by -e or -f or listing files",
       "type": {
         "type": "Regex"
       }
@@ -229,9 +282,7 @@
       "name": "PATH",
       "description": "Path(s) to search (directories or files).",
       "multiple": true,
-      "type": {
-        "type": "Directory"
-      }
+      "type": { "type": "File", "data": {} }
     }
   ]
 }

@@ -101,19 +101,16 @@ impl<'a> ContextCorrector<'a> {
                 .map_or(0, |source| source.argument_start);
             let (_, index) =
                 Self::positional_arguments_after_raw_index(&corrected, start, &options);
-            let pacman_target = if corrected.command == "pacman" {
-                Self::pacman_target_type(&corrected, &options, definition)
-            } else {
-                None
-            };
+            let override_type =
+                Self::positional_type_override(&corrected, index, definition, &options);
             if let CompletionContext::Argument {
                 arg_index,
                 arg_type,
             } = &mut corrected.completion_context
             {
                 *arg_index = index;
-                if pacman_target.is_some() {
-                    *arg_type = pacman_target;
+                if override_type.is_some() {
+                    *arg_type = override_type;
                 }
             }
         }

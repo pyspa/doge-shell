@@ -66,6 +66,8 @@ fn prefix_commands_keep_absolute_source_replacement_and_wrapper_context() {
         ">out ",
         "2>&1 ",
         "X=value >out Y=two ",
+        "X=value>out ",
+        ">out>other ",
     ] {
         for leader in ["", "echo 界 && "] {
             for wrapper in ["", "sudo -n ", "env KEY=value "] {
@@ -212,12 +214,7 @@ async fn literal_option_names_preserve_value_query_and_insertion_source() {
 #[test]
 fn malformed_prefix_redirects_do_not_dispatch_a_later_command() {
     let engine = engine();
-    for marked in [
-        "> >out git che§ckout",
-        "X=value>out git che§ckout",
-        ">out>other git che§ckout",
-        "2>&'1' git che§ckout",
-    ] {
+    for marked in ["> >out git che§ckout", "2>&'1' git che§ckout"] {
         let input = marked.replace('§', "");
         let complete = crate::parser::ShellParser::parse(crate::parser::Rule::commands, &input)
             .ok()
@@ -314,6 +311,8 @@ fn prefix_recognition_matches_execution_syntax_without_running_values() {
         ">out ",
         "2>&1 ",
         "X=value >out Y=two ",
+        "X=value>out ",
+        ">out>other ",
     ] {
         let input = format!("{prefix}git remote rename");
         let pairs =

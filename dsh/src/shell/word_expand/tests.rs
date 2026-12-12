@@ -241,9 +241,13 @@ fn dry_invocation_expansion_uses_real_values_and_field_count() {
         argv0: "worker".into(),
         positional: vec!["important-file".into(), "".into(), "*.rs".into()],
     };
+    env.write().unset_shell_var("DOGESH_EMPTY_PROBE");
     let shell = Shell::new(env.clone());
-    let plan =
-        super::super::parse::parse_execution_plan("rm \"$1\" \"$@\" \"pre$@post\"", env).unwrap();
+    let plan = super::super::parse::parse_execution_plan(
+        "echo \"$1\" \"$@\" \"pre$@post\" \"${DOGESH_EMPTY_PROBE:-$@}\"",
+        env,
+    )
+    .unwrap();
     let argv = &plan.lists[0].jobs[0].stages[0].argv;
     assert_eq!(
         dry_expand_argument_word(&argv[1], &shell, &std::env::current_dir().unwrap()),
@@ -256,5 +260,9 @@ fn dry_invocation_expansion_uses_real_values_and_field_count() {
     assert_eq!(
         dry_expand_argument_word(&argv[3], &shell, &std::env::current_dir().unwrap()),
         ["preimportant-file", "", "*.rspost"]
+    );
+    assert_eq!(
+        dry_expand_argument_word(&argv[4], &shell, &std::env::current_dir().unwrap()),
+        ["important-file", "", "*.rs"]
     );
 }

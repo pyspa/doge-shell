@@ -13,6 +13,7 @@
 //! depends on the `dirs` crate for `home_dir()`.
 
 use super::ShellProxy;
+use crate::shell_capabilities::{ShellEnvironment, ShellNavigation};
 use dsh_types::{Context, ExitStatus};
 use std::path::Path;
 
@@ -141,7 +142,7 @@ pub fn pushd_command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProx
     pushd(ctx, argv, proxy)
 }
 
-fn pushd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
+fn pushd<P: ShellNavigation + ShellEnvironment + ?Sized>(
     ctx: &Context,
     argv: Vec<String>,
     proxy: &mut P,
@@ -234,7 +235,7 @@ pub fn popd_command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy
     popd(ctx, argv, proxy)
 }
 
-fn popd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
+fn popd<P: ShellNavigation + ShellEnvironment + ?Sized>(
     ctx: &Context,
     argv: Vec<String>,
     proxy: &mut P,
@@ -300,7 +301,7 @@ pub fn dirs_command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy
     dirs(ctx, argv, proxy)
 }
 
-fn dirs<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
+fn dirs<P: ShellNavigation + ShellEnvironment + ?Sized>(
     ctx: &Context,
     argv: Vec<String>,
     proxy: &mut P,
@@ -335,7 +336,7 @@ fn dirs<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     print_stack(ctx, proxy, format)
 }
 
-fn print_stack<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
+fn print_stack<P: ShellNavigation + ShellEnvironment + ?Sized>(
     ctx: &Context,
     proxy: &mut P,
     format: DirsFormat,
@@ -344,7 +345,7 @@ fn print_stack<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     let home = if format.long {
         None
     } else {
-        dirs::home_dir().map(|path| path.to_string_lossy().into_owned())
+        proxy.get_var("HOME")
     };
 
     let entries: Vec<String> = stack

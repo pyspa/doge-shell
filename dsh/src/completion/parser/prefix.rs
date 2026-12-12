@@ -6,11 +6,16 @@ use super::*;
 pub(super) fn command_word(source: &str, spans: &[ShellTokenSpan]) -> (usize, bool) {
     let mut index = 0;
     while let Some(word) = spans.get(index) {
-        // simple_command requires whitespace between prefix elements and argv0.
-        if index > 0 && word.byte_start == spans[index - 1].byte_end && !word.raw.is_empty() {
+        // Only a redirect can immediately follow a prefix without whitespace.
+        let redirect = CommandLineParser::is_redirect_operator(&word.raw);
+        if !redirect
+            && index > 0
+            && word.byte_start == spans[index - 1].byte_end
+            && !word.raw.is_empty()
+        {
             return (index, true);
         }
-        if CommandLineParser::is_redirect_operator(&word.raw) {
+        if redirect {
             if let Some(target) = spans.get(index + 1)
                 && (CommandLineParser::is_redirect_operator(&target.raw)
                     || (CommandLineParser::is_descriptor_redirect(&word.raw)

@@ -218,3 +218,20 @@ fn option_looking_command_names_are_not_shell_options() {
         );
     }
 }
+
+#[test]
+fn double_quoted_default_operand_keeps_at_boundaries() {
+    let source = r#"printf "<%s>\n" before "${DSH_MISSING:-$@}" after"#;
+    assert_eq!(
+        invoke(source, &["demo", "one", "a b", "", "*"]),
+        "<before>\n<one>\n<a b>\n<>\n<*>\n<after>\n"
+    );
+    assert_eq!(invoke(source, &["demo"]), "<before>\n<>\n<after>\n");
+    assert_eq!(
+        invoke(
+            r#"printf "<%s>\n" "pre${DSH_MISSING:-$@}post""#,
+            &["demo", "a", "b"]
+        ),
+        "<prea>\n<bpost>\n"
+    );
+}

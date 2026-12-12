@@ -176,7 +176,7 @@ assignment          =  { assign_name ~ "=" ~ span? }
 // word after them. This covers `> file`, `FOO=bar > file`, and command-prefix
 // redirects such as `> file /bin/echo hello`, while plain `cmd args` still
 // takes the second branch.
-simple_command      =  { sp* ~ ((assignment | redirect) ~ (sp+ ~ (assignment | redirect))* ~ (sp+ ~ argv0 ~ args*)? | argv0 ~ args*) }
+simple_command      =  { sp* ~ ((assignment | redirect) ~ (sp* ~ redirect | sp+ ~ assignment)* ~ (sp+ ~ argv0 ~ args*)? | argv0 ~ args*) }
 pipe_command        =  { pipeline_op ~ sp* ~ linebreak? ~ simple_command ~ sp* }
 struct_pipe_command =  { struct_pipe_op ~ sp* ~ linebreak? ~ (lisp_expr | struct_pipe_dsl) ~ sp* }
 lisp_expr           =  { "(" ~ lisp_inner* ~ ")" }

@@ -121,3 +121,83 @@ script = "printf 'echo Y:$Y\\n' > showy.sh; X=old; X=new Y=$X {{SH}} showy.sh; e
 [case.expect]
 status = 0
 stdout_exact = "Y:new\nX:old\n"
+
+[[case]]
+id = "assignment.prefix-restores-path-after-nested-assignment"
+class = "dogesh"
+mode = "command"
+script = '''
+printf 'echo "child:$VALUE"\n' > show.sh
+before=$PATH
+PATH= PATH= VALUE=${PATH:=missing-dir} {{SH}} show.sh
+[ "$before" = "$PATH" ] && echo same:yes
+printf 'lookup-ok\n' | cat
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "child:missing-dir\nsame:yes\nlookup-ok\n"
+
+[[case]]
+id = "assignment.export-keeps-scalar-values"
+class = "posix"
+mode = "command"
+script = '''
+touch DSH_GLOB=one DSH_GLOB=two
+X="one DSH_EXTRA=extra"
+export Y=$X DSH_GLOB=* EMPTY= Z=$(echo two words)
+printf 'echo "$Y|${DSH_EXTRA-unset}|$DSH_GLOB|${EMPTY-unset}|$Z"\n' > show.sh
+{{SH}} show.sh
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "one DSH_EXTRA=extra|unset|*||two words\n"
+
+[[case]]
+id = "assignment.later-operands-can-update-earlier-assignments"
+class = "dogesh"
+mode = "command"
+script = '''
+A=1 B=$((A+=2)) C=$A
+echo "$A:$B:$C"
+A= B=${A:=x} C=$A
+echo "$A:$B:$C"
+A=1 B=$((A+=2)) A=last
+echo "$A:$B"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "3:3:3\nx:x:x\nlast:3\n"
+
+[[case]]
+id = "assignment.dirs-uses-logical-home"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir sub
+HOME="$(pwd)/sub"
+cd
+dirs
+dirs -l
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["~\n", "/sub\n"]
+stdout_not_contains = ["~/"]
+
+[[case]]
+id = "assignment.nopty-export-keeps-scalar-values"
+class = "dogesh"
+mode = "command"
+script = '''
+X="one DSH_EXTRA=extra"
+nopty export Y=$X
+echo "$Y|${DSH_EXTRA-unset}"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "one DSH_EXTRA=extra|unset\n"

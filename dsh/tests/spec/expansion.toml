@@ -628,3 +628,13 @@ script = "printf '<%s>\\n' arg\\ \nprintf 'done\\n'"
 status = 0
 stdout_exact = "<arg >\ndone\n"
 stderr_exact = ""
+
+[[case]]
+id = "expansion.invocation-zero-at-quoted-default"
+class = "bash"
+mode = "command"
+script = 'printf "<%s>\n" before "${DSH_MISSING:-$@}" after'
+
+[case.expect]
+status = 0
+stdout_exact = "<before>\n<>\n<after>\n"

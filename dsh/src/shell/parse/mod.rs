@@ -147,13 +147,30 @@ fn parse_assignment(pair: Pair<Rule>, ctx: &ParseContext) -> Result<(String, Pla
 
 /// Parse a complete assignment word without evaluating its value.
 pub(crate) fn plan_assignment_word(input: &str) -> Option<PlannedWord> {
+    plan_assignment(input).map(|(_, value)| value)
+}
+
+fn plan_assignment(input: &str) -> Option<(String, PlannedWord)> {
     let assignment = ShellParser::parse(Rule::assignment, input).ok()?.next()?;
     if assignment.as_span().end() != input.len() {
         return None;
     }
-    parse_assignment(assignment, &ParseContext::new())
-        .ok()
-        .map(|(_, value)| value)
+    parse_assignment(assignment, &ParseContext::new()).ok()
+}
+
+/// Recognize assignment syntax before expanding an export operand. A
+/// variable that merely expands to `NAME=value` remains an ordinary argument.
+pub(super) fn export_assignment(
+    argv: &[String],
+    word: &PlannedWord,
+) -> Option<(String, PlannedWord)> {
+    // assemble_job removes one leading nopty before builtin dispatch.
+    let command_index = usize::from(argv.first().is_some_and(|cmd| cmd == "nopty"));
+    if argv.get(command_index).is_some_and(|cmd| cmd == "export") && word.source.contains('=') {
+        plan_assignment(&word.source)
+    } else {
+        None
+    }
 }
 
 /// Plan a single complete shell word without evaluating expansions.

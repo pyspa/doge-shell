@@ -445,7 +445,6 @@ fn prompt_footprint_compaction_shrinks_tool_results() {
 #[test]
 fn prompt_footprint_live_request_records_provider_usage() {
     let _state = crate::chatgpt::session::tests::isolated_state_home();
-    let _snapshot = snapshot_test_guard();
     let cwd = tempfile::tempdir().unwrap();
     let mut proxy = hermetic_proxy(cwd.path().to_path_buf());
     let mut response = final_answer("done");
@@ -487,7 +486,6 @@ fn prompt_footprint_live_request_records_provider_usage() {
 /// explicit zero is reported as available.
 #[test]
 fn prompt_footprint_cache_availability_distinguishes_omitted_field() {
-    let _snapshot = snapshot_test_guard();
     let manager = manager_with(vec![]);
     let dynamic = json!({ "role": "user", "content": "env" });
     let messages = manager.build_messages_for_chat(dynamic.clone());
@@ -541,7 +539,6 @@ fn prompt_footprint_cache_availability_distinguishes_omitted_field() {
 /// a response still leaves its local sizes behind.
 #[test]
 fn prompt_footprint_record_without_usage_keeps_local_sizes() {
-    let _snapshot = snapshot_test_guard();
     let manager = manager_with(vec![json!({ "role": "user", "content": "hi" })]);
     let dynamic = json!({ "role": "user", "content": "env" });
     let messages = manager.build_messages_for_chat(dynamic.clone());

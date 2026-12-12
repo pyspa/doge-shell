@@ -45,6 +45,30 @@ status = 0
 stdout_exact = "WORK\nDASH\nDASH\nHOME\n"
 stderr_exact = ""
 
+[[case]]
+id = "directory-navigation.z-checks-arity-before-changing-aliases"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir "work tree" sub
+z add here > /dev/null && z add x "work tree" > /dev/null && echo ADDED
+z aliases > before
+z add x sub extra && echo UNEXPECTED
+echo ADD:$?
+z aliases > after-add
+z rm x --typo && echo UNEXPECTED
+echo RM:$?
+z remove here extra && echo UNEXPECTED
+echo REMOVE:$?
+z aliases > after-remove
+cmp before after-add && cmp before after-remove && echo PRESERVED
+z rm x > /dev/null && z remove here > /dev/null && echo REMOVED
+"""
+[case.expect]
+status = 0
+stdout_exact = "ADDED\nADD:1\nRM:1\nREMOVE:1\nPRESERVED\nREMOVED\n"
+stderr_contains = ["usage: z add", "usage: z remove"]
+
 # Failed chdir must preserve the previous successful navigation target.
 [[case]]
 id = "directory-navigation.failed-absolute-cd-preserves-oldpwd"

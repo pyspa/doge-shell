@@ -509,11 +509,29 @@ impl HistoryPicker {
     }
 
     pub fn rows(&self) -> Vec<PickerRow> {
+        self.rows_for(&self.filtered)
+    }
+
+    fn visible_rows(&self, height: usize) -> (Vec<PickerRow>, Option<usize>) {
+        if height == 0 || self.filtered.is_empty() {
+            return (Vec::new(), None);
+        }
+        // Each flattened command occupies one line. Match a fresh ListState:
+        // scroll only as far as necessary to reveal the selection.
+        let start = (self.selected + 1).saturating_sub(height);
+        let end = start.saturating_add(height).min(self.filtered.len());
+        (
+            self.rows_for(&self.filtered[start..end]),
+            Some(self.selected - start),
+        )
+    }
+
+    fn rows_for(&self, indices: &[usize]) -> Vec<PickerRow> {
         let columns = columns_for_width(self.width);
         // Leave the rest of the line for the command itself.
         let cwd_budget = (self.width as usize / 4).clamp(8, 30);
 
-        self.filtered
+        indices
             .iter()
             .map(|index| {
                 let entry = &self.entries[*index];
@@ -666,9 +684,10 @@ fn draw(frame: &mut ratatui::Frame, picker: &HistoryPicker) {
         chunks[0],
     );
 
-    let rows = picker.rows();
+    let block = Block::default().borders(Borders::TOP);
+    let (rows, selected) = picker.visible_rows(usize::from(block.inner(chunks[1]).height));
     let items: Vec<ListItem> = rows
-        .iter()
+        .into_iter()
         .map(|row| {
             let mut spans = Vec::new();
             if !row.status.is_empty() {
@@ -706,18 +725,15 @@ fn draw(frame: &mut ratatui::Frame, picker: &HistoryPicker) {
                     Style::default().fg(Color::Cyan),
                 ));
             }
-            spans.push(Span::raw(row.command.clone()));
+            spans.push(Span::raw(row.command));
             ListItem::new(Line::from(spans))
         })
         .collect();
 
     let list = List::new(items)
-        .block(Block::default().borders(Borders::TOP))
+        .block(block)
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-    let mut state = ListState::default();
-    if picker.matched() > 0 {
-        state.select(Some(picker.selected()));
-    }
+    let mut state = ListState::default().with_selected(selected);
     frame.render_stateful_widget(list, chunks[1], &mut state);
 
     frame.render_widget(

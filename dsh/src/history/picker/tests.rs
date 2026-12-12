@@ -174,6 +174,37 @@ fn selection_clamps_when_filter_shrinks_results() {
 }
 
 #[test]
+fn viewport_formats_only_visible_matches_and_rebases_selection() {
+    let mut p = picker(
+        (0..5000)
+            .map(|i| entry(&format!("item {i}"), None, None))
+            .collect(),
+    );
+    assert_eq!(p.visible_rows(0), (vec![], None));
+    let (rows, selected) = p.visible_rows(26);
+    assert_eq!(rows.len(), 26);
+    assert_eq!(selected, Some(0));
+    assert_eq!(rows[25].command, "item 25");
+
+    p.on_key(key(KeyCode::End));
+    let (rows, selected) = p.visible_rows(26);
+    assert_eq!(rows.len(), 26);
+    assert_eq!(selected, Some(25));
+    assert_eq!(rows[0].command, "item 4974");
+    assert_eq!(rows[25].command, "item 4999");
+    assert_eq!(p.selected(), 4999);
+    assert_eq!(p.visible_rows(1).0[0].command, "item 4999");
+    assert_eq!(p.visible_rows(0), (vec![], None));
+
+    for ch in "item 499".chars() {
+        p.on_key(key(KeyCode::Char(ch)));
+    }
+    assert_eq!(p.visible_rows(26), (p.rows(), Some(p.selected())));
+    p.on_key(key(KeyCode::Char('x')));
+    assert_eq!(p.visible_rows(26), (vec![], None));
+}
+
+#[test]
 fn selection_moves_and_stops_at_the_ends() {
     let mut p = sample();
     assert_eq!(p.selected(), 0);

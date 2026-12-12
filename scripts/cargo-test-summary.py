@@ -31,7 +31,7 @@ RESULT = re.compile(
     r"(?P<ignored>\d+) ignored; (?P<measured>\d+) measured; (?P<filtered>\d+) filtered out"
 )
 TARGET = re.compile(r"^\s+(?:Running (?P<run>.+?)(?: \(.*\))?|Doc-tests (?P<doc>\S+))\s*$")
-RUNNING = re.compile(r"^running \d+ tests?$")
+RUNNING = re.compile(r"^running (\d+) tests?$")
 FAILURE_HEADER = re.compile(r"^---- (?P<name>.+?) std(?:out|err) ----$")
 # Lines that explain an abnormal end once tests have started running.
 CARGO_ERROR = re.compile(
@@ -48,33 +48,68 @@ def summarize(text: str, max_failures: int = 5, failure_lines: int = 20) -> dict
     ran: list[str] = []
     incomplete: list[str] = []
     current = None
-    started = False  # `running N tests` seen for `current`, `test result:` not yet
+    expected = None
+    matching_child = False
+    captured_output = False
+    last_result = None
     results = 0
+
+    def finish_target() -> None:
+        nonlocal results
+        # Tests may spawn other test binaries whose output interleaves with
+        # the parent. Only the final summary belongs to the Cargo target.
+        if last_result is None:
+            if expected is not None:
+                incomplete.append(current or "?")
+            return
+        results += 1
+        for key in totals:
+            totals[key] += int(last_result.group(key))
+        executed = int(last_result.group("passed")) + int(last_result.group("failed"))
+        if executed:
+            ran.append(f"{current or '?'} ({executed})")
+
     lines = text.splitlines()
     for line in lines:
+        # libtest replays captured output between the per-test header
+        # and the final list of successes/failures. It can itself contain
+        # harness output from children, even ones that aborted.
+        if line in ("successes:", "failures:"):
+            captured_output = False
+        elif FAILURE_HEADER.match(line):
+            captured_output = True
+        if captured_output:
+            continue
         target = TARGET.match(line)
         if target:
-            if started:
-                incomplete.append(current or "?")
+            finish_target()
             current = target.group("run") or f"doc-tests {target.group('doc')}"
-            started = False
-            continue
-        if RUNNING.match(line):
-            started = True
-            continue
-        result = RESULT.match(line)
-        if result:
-            results += 1
-            started = False
-            for key in totals:
-                totals[key] += int(result.group(key))
-            executed = int(result.group("passed")) + int(result.group("failed"))
-            if executed:
-                ran.append(f"{current or '?'} ({executed})")
-    if started:
-        # Aborted binaries (stack overflow, SIGSEGV, SIGABRT) never print a
-        # `test result:` line, and cargo stops there.
-        incomplete.append(current or "?")
+            expected = None
+            matching_child = False
+            last_result = None
+        elif start := RUNNING.match(line):
+            # --quiet omits Cargo's target headers. A new harness after a
+            # completed suite then starts another top-level binary.
+            if current is None and last_result is not None:
+                finish_target()
+                expected = None
+                last_result = None
+            if expected is None:
+                expected = int(start[1])
+            elif expected == int(start[1]):
+                # With --nocapture a supervisor and its worker may both
+                # start, but only the supervisor may actually finish.
+                matching_child = True
+        elif result := RESULT.match(line):
+            count = sum(int(result[key]) for key in ("passed", "failed", "ignored", "measured"))
+            if count == expected and matching_child:
+                matching_child = False
+            elif expected is None or count == expected:
+                last_result = result
+        elif line.lstrip().startswith("process didn't exit successfully:"):
+            # A crashed parent may have printed only its child's summary.
+            last_result = None
+    finish_target()
 
     # Only `---- name stdout ----` blocks inside a `failures:` section are
     # failures; `--show-output` prints the same header for passing tests
@@ -106,13 +141,13 @@ def summarize(text: str, max_failures: int = 5, failure_lines: int = 20) -> dict
     close()
 
     cargo_errors: list[str] = []
-    if results:
+    if results or incomplete:
         for line in lines:
             if CARGO_ERROR.match(line) and line.strip() not in cargo_errors and len(cargo_errors) < 8:
                 cargo_errors.append(line.strip())
 
     compile_errors: list[str] = []
-    if not results:
+    if not results and not incomplete:
         for position, line in enumerate(lines):
             if line.startswith("error") and len(compile_errors) < 8:
                 block = [line]

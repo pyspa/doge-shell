@@ -21,7 +21,11 @@ pub fn dry_materialize_job(planned: &PlannedJob, shell: &Shell) -> Result<Option
     for stage in &planned.stages {
         let mut argv = Vec::new();
         for word in &stage.argv {
-            argv.extend(dry_expand_argument_word(word, shell, &cwd));
+            if let Some((name, value)) = super::parse::export_assignment(&argv, word) {
+                argv.push(format!("{name}={}", dry_expand_scalar_word(&value, shell)));
+            } else {
+                argv.extend(dry_expand_argument_word(word, shell, &cwd));
+            }
         }
         let mut env_overrides = Vec::with_capacity(stage.env_overrides.len());
         for assignment in &stage.env_overrides {

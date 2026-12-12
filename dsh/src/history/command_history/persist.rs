@@ -421,7 +421,11 @@ impl History {
     ) -> Result<()> {
         self.drain_persistence_acks();
         let persistence_id = self.next_persistence_id();
-        let context = get_current_context();
+        // A command such as `cd` can cross a repository boundary. Keep the
+        // project and cwd filters anchored to the same directory.
+        let context = metadata.cwd.as_deref().and_then(|cwd| {
+            crate::history::context::get_current_context_from(std::path::Path::new(cwd))
+        });
         if let Some(entry) = self
             .histories
             .iter_mut()

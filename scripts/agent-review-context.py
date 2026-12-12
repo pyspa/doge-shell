@@ -49,7 +49,7 @@ def main():
         "diff": review_diff(),
         "router_result": routed,
         "routes": [r["id"] for r in routes],
-        "skills": sorted({s["path"] for r in routes for s in r["skills"]} | ({"docs/ai/skills/doge-shell-review/SKILL.md"} if routed["risk"] == "high" else set())),
+        "skills": sorted({s["path"] for r in routes for s in r["skills"]} | {"docs/ai/skills/doge-shell-review/SKILL.md"}),
         "references": sorted({ref for r in routes for ref in r["references"]}),
         "recommended_checks": ["doctor validate", "git diff --check"],
         "validation_result": json.loads(args.validation_result.read_text(encoding="utf-8")) if args.validation_result else None,

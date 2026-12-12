@@ -365,3 +365,33 @@ abbr -a run tool --command value > /dev/null && abbr run
 status = 0
 stdout_contains = ["BOTH", "MISSING:1", "ERASED", "global-expansion", "PRESERVED", "tool --command value"]
 stderr_exact = ""
+
+[[case]]
+id = "simple-command.implicit-cd-requires-one-word"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir sub
+sub extra && echo unexpected
+pwd > current
+sub && cat ../current && echo moved
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["moved"]
+stdout_not_contains = ["unexpected"]
+
+[[case]]
+id = "simple-command.adjacent-prefix-redirects"
+class = "posix"
+mode = "command"
+script = '''
+X=abc>out
+>one>two
+cat out one two && echo "$X"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "abc\n"

@@ -188,9 +188,7 @@ async fn execute_shell_command(
         .session_output_state
         .output_history
         .latest_id();
-    let cwd = std::env::current_dir()
-        .ok()
-        .map(|path| path.to_string_lossy().into_owned());
+    let cwd = crate::history::current_cwd();
     let shell_tmode = match get_tmode_safe(&repl.terminal_ui.tmode) {
         Ok(tmode) => tmode,
         Err(e) => {
@@ -265,8 +263,13 @@ async fn execute_shell_command(
             .map(combined_observed_output)
             .unwrap_or_else(|| combined_output(&output_entries));
 
-        repl.shell
-            .record_history_outcome(&input_str, exit_code, elapsed, Some(&watched_output));
+        repl.shell.record_history_outcome_at(
+            &input_str,
+            exit_code,
+            elapsed,
+            Some(&watched_output),
+            cwd.clone(),
+        );
 
         let watch_summary = if let Some(request) = ai_watch_request.as_ref() {
             summarize_ai_watch(
@@ -489,6 +492,7 @@ pub(crate) async fn handle_execute_background(repl: &mut Repl<'_>) -> Result<()>
             &input,
         ));
 
+        let cwd = crate::history::current_cwd();
         let exit_code = match repl.shell.eval_str(&mut ctx, input.clone(), true).await {
             Ok(code) => {
                 repl.state.last_status = code;
@@ -509,7 +513,7 @@ pub(crate) async fn handle_execute_background(repl: &mut Repl<'_>) -> Result<()>
         repl.ai_ui.suggestion_manager.clear();
         let elapsed = start_time.elapsed();
         repl.shell
-            .record_history_outcome(&input, exit_code, elapsed, None);
+            .record_history_outcome_at(&input, exit_code, elapsed, None, cwd);
         repl.state.last_duration = Some(elapsed);
     }
 

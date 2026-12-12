@@ -152,6 +152,17 @@ fn editing_one_field_leaves_other_fields_alone() {
 }
 
 #[test]
+fn relative_cwd_is_anchored_when_adding_or_editing() {
+    let parsed = parse_add(&args(&["--cwd", "data", "@manual", "pwd"])).unwrap();
+    let base = std::env::current_dir().unwrap();
+    let expected = base.join("data");
+    let spec = build_spec(parsed, base.to_string_lossy().into_owned()).unwrap();
+    assert_eq!(std::path::Path::new(&spec.cwd), expected);
+    let (_, patch) = parse_edit(&args(&["probe", "--cwd", "data"])).unwrap();
+    assert_eq!(patch.cwd.as_deref(), expected.to_str());
+}
+
+#[test]
 fn quiet_is_recognised_in_edit_without_consuming_the_next_token() {
     let (name, patch) = parse_edit(&args(&["probe", "--quiet", "--cwd", "/x"])).unwrap();
     assert_eq!(name, "probe");

@@ -226,10 +226,7 @@ pub(crate) fn eval_expr(
                 let current = resolve_variable(expression, target, shell)?;
                 apply_assignment_op(expression, *op, current, rhs_value)?
             };
-            shell
-                .expansion_environment()
-                .write()
-                .set_shell_var(target.clone(), result.to_string());
+            shell.set_expansion_var(target.clone(), result.to_string());
             Ok(result)
         }
     }

@@ -269,3 +269,38 @@ async fn nested_strict_denial_after_updates_leaves_parent_unchanged() {
     assert!(super::super::authorize::is_authorization_cancelled(&error));
     assert!(ChildShellSnapshot::capture(&shell.environment.read()) == before);
 }
+
+#[tokio::test]
+async fn staged_path_never_invalidates_the_parent_command_cache() {
+    let mut shell = shell();
+    let generation = {
+        let env = shell.environment.read();
+        env.completion_state
+            .command_cache
+            .write()
+            .insert("probe".into(), "/cached/probe".into());
+        env.completion_state.path_generation
+    };
+    for command in [
+        "PATH=first KEY=1 probe",
+        "PATH= KEY=${PATH:=alternate} probe",
+        "PATH=1 KEY=$((PATH+=2)) probe",
+        "PATH= KEY=${PATH:=changed} OTHER=$((1/0)) probe",
+    ] {
+        let result = materialize(&mut shell, command).await;
+        assert_eq!(result.is_err(), command.contains("1/0"), "{command}");
+        let env = shell.environment.read();
+        assert_eq!(
+            env.completion_state.path_generation, generation,
+            "{command}"
+        );
+        assert_eq!(
+            env.completion_state
+                .command_cache
+                .read()
+                .get("probe")
+                .map(String::as_str),
+            Some("/cached/probe")
+        );
+    }
+}

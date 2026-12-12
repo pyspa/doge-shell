@@ -351,10 +351,11 @@ pub async fn execute_command(shell: &mut Shell, _ctx: &mut Context, command: &st
     // Set appropriate context flags for non-interactive execution
     ctx.interactive = false;
 
+    let cwd = crate::history::current_cwd();
     let evaluated = shell.eval_str(&mut ctx, command.to_string(), false).await;
     let status = match evaluated {
         Ok(code) => {
-            shell.record_history_outcome(command, code, std::time::Duration::from_millis(0), None);
+            shell.record_history_outcome_at(command, code, std::time::Duration::ZERO, None, cwd);
             debug!("run command mode {:?} : {:?}", command, &code);
             ExitCode::from(code.clamp(0, 255) as u8)
         }

@@ -275,8 +275,8 @@ impl SqliteCronStore {
     /// `consecutive_skips`, `last_digest`, `claimed_by`, `claimed_until`,
     /// `created_at` - is left exactly as it was.
     ///
-    /// `preserve_run_state` keeps `enabled`/`next_run_at`/`individually_paused`
-    /// **and now also `cwd`/`env`** out of that update too, when set.
+    /// `preserve_run_state` keeps the pause state and `cwd`/`env`. Preserve
+    /// the next slot (including a manual request) until the schedule changes.
     /// `config.lisp`'s `(cron-add ...)` (`upsert`, which always passes `true`
     /// here) has no way to say "and leave whatever pause state this job is
     /// already in alone" - its spec's `paused` field is always `false`, simply
@@ -315,7 +315,12 @@ impl SqliteCronStore {
         };
         let on_conflict = if replace {
             let (run_state_columns, runtime_context_columns) = if preserve_run_state {
-                ("", "")
+                (
+                    ", next_run_at=CASE WHEN jobs.enabled=0 THEN NULL \
+                     WHEN jobs.schedule_spec<>excluded.schedule_spec THEN excluded.next_run_at \
+                     ELSE jobs.next_run_at END",
+                    "",
+                )
             } else {
                 (
                     ", enabled=excluded.enabled, next_run_at=excluded.next_run_at, \

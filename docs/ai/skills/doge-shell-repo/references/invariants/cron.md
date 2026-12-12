@@ -3,7 +3,7 @@
 [../invariants.md](../invariants.md) の索引から。開発側の不変条件だけを置く。利用者向けの挙動（スケジュール構文・`cron tick` の設定・トラブルシュート）は `docs/cron.md` が正典。
 
 - `Shell` は `!Send`（`Rc<RefCell<LispEngine>>`）。spawn したタスクから `eval_str` は呼べない。各 run は `dogesh -c "cron run-job <uuid>"` という別プロセスで実行する（`dsh/src/cron/run_job.rs`）。子プロセスに渡すのは UUID だけで、コマンド・cwd・env は SQLite から読む。cron が走らせるのは shell ジョブだけ（AI ジョブは削除済み）。
-- セッション内 runner（`dsh/src/cron/runner.rs`）はセッション内の due スキャンだけを担当し、実際の claim・実行は `dsh/src/cron/tick.rs` の `run_once` に一本化されている。外部 tick（`dogesh -c "cron tick"`）も同じ関数を呼ぶ。
+- セッション内 runner と外部 tick は通常の実行予定を `tick::run_once` で取得する。`@reboot` は runner 開始時の対象 ID を固定し、各バッチの取得時にも有効状態・スケジュール・手動予約・実行中かどうかを再確認する。起動イベントを共有の `next_run_at` に書き込まない。どちらも `claim_slots` で実行権を取得し、`tick::start_claims` で子プロセスを起動する。
 - 二重実行の防止は SQLite の `BEGIN IMMEDIATE` トランザクション + 条件付き `UPDATE`（`claimed_by`/`claimed_until`）で行う。in-process の `RwLock`/`AtomicBool` には依存しない — 複数セッション・外部 tick が同時に動く前提だから。
 - claim は `next_run_at` を同じトランザクション内で前進させる。skip したときも必ず動かす。さもないと永久に due のままスピンする。
 - pause から resume するときは `next_run_at` を貼り直す（`store.set_paused`/`set_all_paused`）。しないと溜まった分が一斉に発火する。

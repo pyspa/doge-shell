@@ -17,6 +17,7 @@ mod context;
 mod entry;
 mod frecency_history;
 pub mod picker;
+mod shell;
 
 #[cfg(test)]
 mod tests;
@@ -99,11 +100,15 @@ pub(crate) fn is_legacy_command_history_input(input: &str) -> bool {
 /// the Ctrl-R picker share this to stay consistent.
 pub fn query_context(session_id: String) -> HistoryQuery {
     HistoryQuery {
-        current_cwd: std::env::current_dir()
-            .ok()
-            .map(|path| path.to_string_lossy().into_owned()),
+        current_cwd: current_cwd(),
         current_project: get_current_context(),
         current_session_id: Some(session_id),
         ..Default::default()
     }
+}
+
+pub(crate) fn current_cwd() -> Option<String> {
+    std::env::current_dir()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
 }

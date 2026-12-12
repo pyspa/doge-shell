@@ -10,7 +10,7 @@ use crate::cron::exec::spawn_run_child;
 use crate::cron::store::SqliteCronStore;
 use anyhow::Result;
 use dsh_builtin::shell_capabilities::CronStore;
-use dsh_types::cron::job::{RunOutcome, RunReason, RunState, RunTrigger};
+use dsh_types::cron::job::{ClaimedRun, RunOutcome, RunReason, RunState, RunTrigger};
 
 /// Ceiling on jobs started by one tick, so a burst of simultaneously-due work
 /// cannot fork the machine to a standstill. Each is its own process, so this
@@ -51,7 +51,14 @@ pub fn run_once(
 ) -> Result<TickReport> {
     store.reap_expired_leases(now)?;
     let claims = store.claim_due(now, owner, limit, trigger)?;
+    Ok(start_claims(store, claims, now))
+}
 
+pub(super) fn start_claims(
+    store: &SqliteCronStore,
+    claims: Vec<ClaimedRun>,
+    now: i64,
+) -> TickReport {
     let mut started = Vec::new();
     let mut spawn_failed = Vec::new();
     for claim in claims {
@@ -82,10 +89,10 @@ pub fn run_once(
             }
         }
     }
-    Ok(TickReport {
+    TickReport {
         started,
         spawn_failed,
-    })
+    }
 }
 
 #[cfg(test)]

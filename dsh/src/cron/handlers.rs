@@ -187,9 +187,19 @@ pub(super) fn run(
     store: &SqliteCronStore,
     args: &[String],
 ) -> Result<()> {
-    let foreground = has_flag(args, "--now");
-    let rest = without_flags(args, &["--now"]);
-    let name = rest.first().context("expected a job name")?;
+    let mut foreground = false;
+    let mut name = None;
+    let mut options = true;
+    for arg in args {
+        match arg.as_str() {
+            "--" if options => options = false,
+            "--now" if options && !foreground => foreground = true,
+            flag if options && flag.starts_with('-') => bail!("unexpected option: {flag}"),
+            job if name.is_none() => name = Some(job),
+            extra => bail!("unexpected argument: {extra}"),
+        }
+    }
+    let name = name.context("expected a job name")?;
 
     if !foreground {
         let name = store.trigger(name, now())?;

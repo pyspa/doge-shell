@@ -124,7 +124,7 @@ pub fn parse_add(args: &[String]) -> Result<AddArgs, String> {
                 }
                 out.name = Some(value.clone());
             }
-            "--cwd" => out.cwd = Some(value.clone()),
+            "--cwd" => out.cwd = Some(absolute_cwd(value)?),
             "--on" => out.notify = NotifyPolicy::parse(value)?,
             "--timeout" => out.timeout_secs = Some(parse_named_duration(value)?),
             "--catchup" => out.catchup_secs = parse_named_duration(value)?,
@@ -230,7 +230,7 @@ pub fn parse_edit(args: &[String]) -> Result<(String, CronJobPatch), String> {
                 patch.schedule = Some((schedule, value.clone()));
             }
             "--command" => patch.command = Some(value.clone()),
-            "--cwd" => patch.cwd = Some(value.clone()),
+            "--cwd" => patch.cwd = Some(absolute_cwd(value)?),
             "--on" => patch.notify = Some(NotifyPolicy::parse(value)?),
             "--timeout" => patch.timeout_secs = Some(parse_named_duration(value)?),
             "--catchup" => patch.catchup_secs = Some(parse_named_duration(value)?),
@@ -242,6 +242,16 @@ pub fn parse_edit(args: &[String]) -> Result<(String, CronJobPatch), String> {
         return Err("nothing to change; name at least one field to edit".to_string());
     }
     Ok((name, patch))
+}
+
+// Resolve relative paths at registration. A future tick can run from
+// anywhere, and the target directory need not exist yet.
+fn absolute_cwd(value: &str) -> Result<String, String> {
+    std::path::absolute(value)
+        .map_err(|error| format!("--cwd: {error}"))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "--cwd: directory is not valid UTF-8".to_string())
 }
 
 /// Current directory, as a string, for defaulting `--cwd`.

@@ -28,6 +28,31 @@ use dsh_types::Context;
 use std::future::Future;
 use std::pin::Pin;
 
+/// Outer double quotes suppress splitting and globbing, but the explicit
+/// argument boundaries of `$@` survive. An empty default still yields "".
+fn quote_operand(segments: Vec<ExpandedSegment>) -> Vec<ExpandedSegment> {
+    let mut fields = Vec::new();
+    let mut text = String::new();
+    for segment in segments {
+        text.push_str(&segment.text);
+        if segment.field_boundary_after {
+            fields.push(std::mem::take(&mut text));
+        }
+    }
+    fields.push(text);
+    let count = fields.len();
+    fields
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let pattern = escape_glob_metacharacters(&text);
+            let mut field = ExpandedSegment::protected(text, pattern, PatternKind::Inactive, true);
+            field.field_boundary_after = i + 1 < count;
+            field
+        })
+        .collect()
+}
+
 /// Named parameter state for structured `${VAR-op}`: bare name only, never
 /// the full `${VAR:-word}` spelling.
 fn named_parameter_state(
@@ -98,19 +123,7 @@ pub(crate) fn expand_parameter_to_segments<'a>(
                 )
                 .await?;
                 if outer_quoted {
-                    // Outer double quotes override splitting/globbing: join
-                    // the selected operand into one protected field. Nested
-                    // substitutions already executed above.
-                    let mut text = String::new();
-                    for seg in &operand_segments {
-                        text.push_str(&seg.text);
-                    }
-                    Ok(vec![ExpandedSegment::protected(
-                        text.clone(),
-                        escape_glob_metacharacters(&text),
-                        PatternKind::Inactive,
-                        true,
-                    )])
+                    Ok(quote_operand(operand_segments))
                 } else {
                     Ok(operand_segments)
                 }
@@ -125,10 +138,7 @@ pub(crate) fn expand_parameter_to_segments<'a>(
                 };
                 // Through the logical environment so `PATH` refreshes derived
                 // state and existing export attributes are preserved.
-                shell
-                    .expansion_environment()
-                    .write()
-                    .set_shell_var(expansion.name.clone(), scalar.clone());
+                shell.set_expansion_var(expansion.name.clone(), scalar.clone());
                 if outer_quoted {
                     Ok(vec![ExpandedSegment::protected(
                         scalar.clone(),
@@ -301,10 +311,7 @@ pub(crate) fn expand_parameter_to_scalar<'a>(
                     }
                     None => String::new(),
                 };
-                shell
-                    .expansion_environment()
-                    .write()
-                    .set_shell_var(expansion.name.clone(), scalar.clone());
+                shell.set_expansion_var(expansion.name.clone(), scalar.clone());
                 Ok(scalar)
             }
             ParameterDecision::Error => {
@@ -365,16 +372,7 @@ pub(crate) fn dry_parameter_to_segments(
             };
             let operand_segments = dry_operand_segments(operand, shell);
             if outer_quoted {
-                let mut text = String::new();
-                for seg in &operand_segments {
-                    text.push_str(&seg.text);
-                }
-                vec![ExpandedSegment::protected(
-                    text.clone(),
-                    escape_glob_metacharacters(&text),
-                    PatternKind::Inactive,
-                    true,
-                )]
+                quote_operand(operand_segments)
             } else {
                 operand_segments
             }

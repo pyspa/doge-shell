@@ -189,6 +189,7 @@ fn upserting_an_existing_job_preserves_its_id_and_run_history() {
         "the new definition must take effect"
     );
     assert_eq!(job.run_count, 1, "run history must survive the upsert");
+    assert_eq!(job.next_run_at, Some(NOW + 100 + 600));
     assert_eq!(store.runs(&RunQuery::default()).unwrap().len(), 1);
 }
 
@@ -237,6 +238,27 @@ fn upserting_an_existing_job_keeps_its_original_cwd_and_env() {
         stored_env.contains("interactive-shell"),
         "env must stay the one from first registration, got {stored_env}"
     );
+}
+
+#[test]
+fn upsert_rebases_only_changed_schedules_and_respects_pause() {
+    let (_dir, store) = store();
+    let reload = |schedule: &str, elapsed| {
+        store
+            .upsert(&spec("probe", schedule), &env(), NOW + elapsed)
+            .unwrap();
+        store.get("probe").unwrap().next_run_at
+    };
+    assert_eq!(reload("5m", 0), Some(NOW + 300));
+    assert_eq!(reload("5m", 20), Some(NOW + 300));
+    assert_eq!(reload("@manual", 30), None);
+    store.trigger("probe", NOW + 40).unwrap();
+    assert_eq!(reload("@manual", 50), Some(NOW + 40));
+    assert_eq!(reload("5m", 60), Some(NOW + 360));
+    store.set_paused("probe", true, NOW + 70).unwrap();
+    assert_eq!(reload("10m", 80), None);
+    store.set_paused("probe", false, NOW + 90).unwrap();
+    assert_eq!(reload("10m", 100), Some(NOW + 690));
 }
 
 #[test]
@@ -2013,4 +2035,76 @@ fn valid_worker_start_has_time_to_finish_before_reclaim() {
             claim_deadline + 1,
         )
         .unwrap();
+}
+
+#[test]
+fn startup_claims_are_private_to_the_session_and_leave_manual_requests_alone() {
+    let (dir, store) = store();
+    for name in ["first", "second", "paused", "blocked", "requested"] {
+        store
+            .create(&spec(name, "@reboot"), &env(), NOW, false)
+            .unwrap();
+    }
+    store.set_paused("paused", true, NOW).unwrap();
+    raw(&dir)
+        .execute("UPDATE jobs SET blocked=1 WHERE name='blocked'", [])
+        .unwrap();
+    store.trigger("requested", NOW).unwrap();
+    let ids = store.startup_job_ids(NOW).unwrap();
+    assert_eq!(ids.len(), 2);
+    for (i, batch) in ids.chunks(1).enumerate() {
+        let now = NOW + i as i64;
+        let claims = store.claim_startup_batch(batch, now, "session").unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].job_name, ["first", "second"][i]);
+        assert_eq!(claims[0].trigger, RunTrigger::Startup);
+        store
+            .complete(&claims[0].run_id, &outcome(RunState::Succeeded), now)
+            .unwrap();
+        if i == 0 {
+            store
+                .create(&spec("late", "@reboot"), &env(), now, false)
+                .unwrap();
+            store.set_paused("paused", false, now).unwrap();
+        }
+    }
+    assert_eq!(store.get("late").unwrap().run_count, 0);
+    assert_eq!(store.get("paused").unwrap().run_count, 0);
+    assert_eq!(store.preview_due_jobs(NOW + 2, 10).unwrap(), ["requested"]);
+    let tick = store
+        .claim_due(NOW + 2, "outside", 10, RunTrigger::Tick)
+        .unwrap();
+    assert_eq!(tick.len(), 1);
+    assert_eq!(tick[0].job_name, "requested");
+    let next_ids = store.startup_job_ids(NOW + 3).unwrap();
+    assert_eq!(next_ids.len(), 4);
+    store.set_paused("first", true, NOW + 3).unwrap();
+    store.trigger("second", NOW + 3).unwrap();
+    store
+        .upsert(&spec("late", "@manual"), &env(), NOW + 3)
+        .unwrap();
+    let claims = store
+        .claim_startup_batch(&next_ids, NOW + 4, "new-session")
+        .unwrap();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].job_name, "paused");
+    assert_eq!(store.preview_due_jobs(NOW + 4, 10).unwrap(), ["second"]);
+}
+
+#[test]
+fn running_a_paused_job_now_does_not_schedule_it() {
+    let (_dir, store) = store();
+    store
+        .create(&spec("probe", "5m"), &env(), NOW, false)
+        .unwrap();
+    store.set_paused("probe", true, NOW).unwrap();
+    let run = store
+        .claim_one("probe", NOW, "manual", RunTrigger::Manual)
+        .unwrap();
+    store
+        .complete(&run.run_id, &outcome(RunState::Succeeded), NOW + 1)
+        .unwrap();
+    let job = store.get("probe").unwrap();
+    assert!(job.paused);
+    assert_eq!(job.next_run_at, None);
 }

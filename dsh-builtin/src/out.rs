@@ -56,7 +56,7 @@ struct OutOptions {
 
 fn parse_options(args: &[String]) -> Result<OutOptions, String> {
     let mut mode = None;
-    let mut limit = 10;
+    let mut limit = None;
     let mut index = 0;
 
     while index < args.len() {
@@ -69,11 +69,11 @@ fn parse_options(args: &[String]) -> Result<OutOptions, String> {
                 let Some(value) = args.get(index) else {
                     return Err("--limit requires a number".to_string());
                 };
-                limit = parse_positive_usize(value, "limit")?;
+                limit = Some(parse_positive_usize(value, "limit")?);
             }
             value if value.starts_with("--limit=") => {
                 let value = value.trim_start_matches("--limit=");
-                limit = parse_positive_usize(value, "limit")?;
+                limit = Some(parse_positive_usize(value, "limit")?);
             }
             value if value.starts_with('-') => return Err(format!("unknown option: {value}")),
             value => {
@@ -85,11 +85,14 @@ fn parse_options(args: &[String]) -> Result<OutOptions, String> {
     }
 
     let mode = mode.unwrap_or(OutMode::Show(1));
-    if !matches!(mode, OutMode::List) && limit != 10 {
+    if !matches!(mode, OutMode::List) && limit.is_some() {
         return Err("--limit can only be used with --list".to_string());
     }
 
-    Ok(OutOptions { mode, limit })
+    Ok(OutOptions {
+        mode,
+        limit: limit.unwrap_or(10),
+    })
 }
 
 fn set_mode(mode: &mut Option<OutMode>, next: OutMode) -> Result<(), String> {
@@ -244,8 +247,49 @@ mod tests {
 
     #[test]
     fn parse_options_rejects_limit_without_list() {
-        let args = vec!["2".to_string(), "--limit".to_string(), "3".to_string()];
-        assert!(parse_options(&args).is_err());
+        for input in [
+            "2 --limit 3",
+            "--clear --limit 10",
+            "--limit=10 --clear",
+            "-n 10 -c",
+            "--limit 10",
+            "2 --limit=10",
+            "--help --limit 10",
+            "--clear --limit 10 --limit 10",
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                parse_options(&args).unwrap_err(),
+                "--limit can only be used with --list",
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn list_accepts_default_limit_explicitly_or_implicitly() {
+        for input in [
+            "--list",
+            "--list --limit 10",
+            "--limit=10 --list",
+            "-l -n 10",
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                parse_options(&args).unwrap(),
+                OutOptions {
+                    mode: OutMode::List,
+                    limit: 10
+                },
+                "{input}"
+            );
+        }
     }
 
     #[test]

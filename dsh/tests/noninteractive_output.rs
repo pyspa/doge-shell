@@ -135,6 +135,73 @@ fn piped_input_mode_writes_no_terminal_control_sequences() {
 }
 
 #[test]
+fn piped_unsupported_control_cannot_run_its_body_as_standalone_commands() {
+    for (header, end) in [
+        ("if false; then", "fi"),
+        ("for x in one; do", "done"),
+        ("while false; do", "done"),
+        ("until true; do", "done"),
+        ("select x in one; do", "done"),
+        ("case name in", "esac"),
+        ("function demo {", "}"),
+        ("if false; then )", "fi"),
+        ("echo prefix; if false; then # fi", "fi"),
+        ("if false; then echo 'fi'", "fi"),
+        ("if false; then echo $(fi)", "fi"),
+        ("if false; then if false; then echo inner; fi", "fi"),
+        ("if if true; then false; fi; then", "fi"),
+        ("if false; then X=1 fi", "fi"),
+        ("if false; then >/dev/null fi", "fi"),
+        ("if false; then { if true; then echo inner; fi; }", "fi"),
+        ("> redirect X=value for x in one; do", "done"),
+        ("case x in x) echo esac ;;", "esac"),
+        ("function demo { echo '}'", "}"),
+    ] {
+        let input = format!("echo before\n{header}\necho BODY\n{end}\necho AFTER\n");
+        let output = common::run_dsh_with_input(
+            std::iter::empty::<&str>(),
+            Some(input.as_bytes()),
+            DEFAULT_CASE_TIMEOUT,
+        );
+        assert_eq!(output.status.code(), Some(1), "{header}: {output:?}");
+        assert_eq!(output.stdout, b"before\n", "{header}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("syntax error"));
+    }
+}
+
+#[test]
+fn piped_command_failure_and_control_words_as_data_still_continue() {
+    let output = common::run_dsh_with_input(
+        std::iter::empty::<&str>(),
+        Some(b"false &&\necho skipped\necho if then fi\necho AFTER\n"),
+        DEFAULT_CASE_TIMEOUT,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"if then fi\nAFTER\n");
+}
+
+#[test]
+fn piped_complete_rejected_statements_allow_recovery() {
+    for line in [
+        "case x in x) echo hello ;; esac",
+        "case x in x) echo hello ;; if) echo true ;; esac",
+        "case x in esac",
+        "function demo { echo hi; }",
+        "if if true; then false; fi; then echo hi; fi",
+    ] {
+        let input = format!("{line}\necho AFTER\n");
+        let output = common::run_dsh_with_input(
+            std::iter::empty::<&str>(),
+            Some(input.as_bytes()),
+            DEFAULT_CASE_TIMEOUT,
+        );
+        assert!(output.status.success(), "{line}: {output:?}");
+        assert_eq!(output.stdout, b"AFTER\n", "{line}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("syntax error"));
+    }
+}
+
+#[test]
 fn unreadable_piped_input_fails_and_stops_the_script() {
     for input in [
         b"echo before\n\xff\necho after\n".as_slice(),

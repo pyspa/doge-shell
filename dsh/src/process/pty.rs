@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use nix::fcntl::OFlag;
-use nix::pty::{Winsize, grantpt, posix_openpt, ptsname, unlockpt};
+use nix::pty::{PtyMaster, Winsize, grantpt, posix_openpt, unlockpt};
 use nix::unistd::setsid;
 use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 use std::path::PathBuf;
@@ -24,6 +24,37 @@ pub struct Pty {
     pub name: PathBuf,
 }
 
+// ptsname uses shared storage, so concurrent allocations can open the
+// same slave. Resolve each name into a caller-owned buffer instead.
+#[cfg(not(target_os = "macos"))]
+fn slave_path(master: &PtyMaster) -> Result<PathBuf> {
+    Ok(nix::pty::ptsname_r(master)
+        .context("ptsname_r failed")?
+        .into())
+}
+
+#[cfg(target_os = "macos")]
+fn slave_path(master: &PtyMaster) -> Result<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut name = [0u8; 128];
+    // SAFETY: TIOCPTYGNAME writes a 128-byte name into the supplied buffer.
+    // The borrowed master stays open throughout the synchronous ioctl.
+    let result = unsafe {
+        libc::ioctl(
+            master.as_raw_fd(),
+            libc::TIOCPTYGNAME as libc::c_ulong,
+            name.as_mut_ptr(),
+        )
+    };
+    if result < 0 {
+        return Err(std::io::Error::last_os_error()).context("TIOCPTYGNAME failed");
+    }
+    let path = CStr::from_bytes_until_nul(&name).context("unterminated PTY name")?;
+    Ok(OsStr::from_bytes(path.to_bytes()).into())
+}
+
 impl Pty {
     pub fn new() -> Result<Self> {
         // Open the master side
@@ -36,19 +67,7 @@ impl Pty {
         // Unlock the slave
         unlockpt(&master_fd).context("unlockpt failed")?;
 
-        // Get the name of the slave
-        let slave_name = unsafe { ptsname(&master_fd) }.context("ptsname failed")?;
-        let name = PathBuf::from(slave_name);
-
-        // Open the slave side
-        // We open it directly using std::fs::File logic or nix::fcntl::open
-        // But simply, we can just open it as a file.
-        // However, we need to be careful about controlling tty.
-        // For the slave side in separate process, we usually open it there.
-        // But here we want a handle to it to pass to child or for child to open.
-        // Actually, mostly we just need the master here, and child opens the slave path.
-        // But keeping a slave handle prevents EOF on master if no child is running yet?
-        // Let's open it.
+        let name = slave_path(&master_fd)?;
 
         use std::fs::OpenOptions;
         let slave = OpenOptions::new()
@@ -113,4 +132,40 @@ pub fn make_controlling_terminal(slave_fd: RawFd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pty;
+    use std::collections::HashSet;
+    use std::sync::RwLock;
+
+    #[test]
+    fn concurrent_allocations_keep_distinct_live_slaves() {
+        const PAIRS: usize = 8;
+        let start = RwLock::new(());
+        for _ in 0..4 {
+            let pairs = std::thread::scope(|scope| {
+                let gate = start.write().unwrap();
+                let workers = (0..PAIRS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let _guard = start.read().unwrap();
+                            Pty::new().expect("allocate PTY")
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                drop(gate);
+                workers
+                    .into_iter()
+                    .map(|worker| worker.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            let mut names = HashSet::new();
+            for pty in &pairs {
+                assert_eq!(nix::unistd::ttyname(&pty.slave).unwrap(), pty.name);
+                assert!(names.insert(&pty.name), "shared slave: {:?}", pty.name);
+            }
+        }
+    }
 }

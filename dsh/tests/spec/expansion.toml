@@ -439,6 +439,28 @@ stdout_exact = "visible.txt\n"
 stderr_exact = ""
 
 [[case]]
+id = "expansion.globstar-hidden-ancestors"
+class = "dogesh"
+mode = "command"
+script = "mkdir -p src/deep src/.private .hidden; touch .env src/deep/.env src/.private/.env .hidden/.env; printf '[%s]\\n' **/.env"
+
+[case.expect]
+status = 0
+stdout_exact = "[.env]\n[src/deep/.env]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.globstar-explicit-hidden-directory"
+class = "dogesh"
+mode = "command"
+script = "mkdir -p src/.data/.inner; touch src/.data/a src/.data/.secret src/.data/.inner/x; printf '[%s]\\n' **/.data/* **/.data/**/x **/.data/.*"
+
+[case.expect]
+status = 0
+stdout_exact = "[src/.data/a]\n[**/.data/**/x]\n[src/.data/.inner]\n[src/.data/.secret]\n"
+stderr_exact = ""
+
+[[case]]
 id = "expansion.glob-question-excludes-hidden"
 class = "posix"
 mode = "command"

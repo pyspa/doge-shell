@@ -453,18 +453,21 @@ fn generate_replacement(
         None => return Ok(None), // No match
     };
 
-    let mut result = replacement.to_string();
-
-    // Replace $0 with full match
-    result = result.replace("$0", &captures[0]);
-
-    // Replace $1, $2, etc. with capture groups
-    for i in 1..captures.len() {
-        let placeholder = format!("${i}");
-        if let Some(capture) = captures.get(i) {
-            result = result.replace(&placeholder, capture.as_str());
-        }
+    // Scan the template once. Dollar signs in captured filenames are data.
+    static REFERENCE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"\$[0-9]+").unwrap());
+    let mut result = String::with_capacity(replacement.len());
+    let mut start = 0;
+    for token in REFERENCE.find_iter(replacement) {
+        result.push_str(&replacement[start..token.start()]);
+        let value = token.as_str()[1..]
+            .parse()
+            .ok()
+            .and_then(|i| captures.get(i));
+        result.push_str(value.map_or(token.as_str(), |m| m.as_str()));
+        start = token.end();
     }
+    result.push_str(&replacement[start..]);
 
     // Construct new path
     let new_path = if let Some(parent) = file_path.parent() {
@@ -660,6 +663,22 @@ mod tests {
         assert!(pattern_match("IMG_日本語.jpg", "IMG_*.jpg"));
         assert!(!pattern_match("IMG_日本語.jpg", "IMG_*.png"));
         assert!(pattern_match("日本語.md", "*.md"));
+    }
+
+    #[test]
+    fn replacements_do_not_reinterpret_dollars_in_source_names() {
+        let (_, regex) = parse_pattern("(*)-(*).txt").unwrap();
+        let path = Path::new("a$2-b.txt");
+        let result = generate_replacement(path, &regex, "$1.$2-$0").unwrap();
+        assert_eq!(result, Some(PathBuf::from("a$2.b-a$2-b.txt")));
+    }
+
+    #[test]
+    fn replacement_uses_the_entire_capture_number() {
+        let (_, regex) = parse_pattern("(?)(?)(?)(?)(?)(?)(?)(?)(?)(?)").unwrap();
+        let path = Path::new("abcdefghij");
+        let result = generate_replacement(path, &regex, "$10_$1-$11").unwrap();
+        assert_eq!(result, Some(PathBuf::from("j_a-$11")));
     }
 
     #[test]

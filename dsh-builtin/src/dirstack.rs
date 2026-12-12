@@ -307,23 +307,16 @@ fn dirs<P: ShellNavigation + ShellEnvironment + ?Sized>(
     proxy: &mut P,
 ) -> ExitStatus {
     let mut format = DirsFormat::default();
+    let mut clear = false;
+    let mut help = false;
 
     for arg in argv.iter().skip(1) {
         match arg.as_str() {
             "-v" => format.verbose = true,
             "-p" => format.one_per_line = true,
             "-l" => format.long = true,
-            "-c" => {
-                // Clearing keeps slot 0: the current directory is always on the
-                // stack, it just has nothing under it any more.
-                let stack = stack_or_cwd(proxy);
-                proxy.dir_stack_set(stack.into_iter().take(1).collect());
-                return ExitStatus::ExitedWith(0);
-            }
-            "-h" | "--help" => {
-                ctx.write_stdout(DIRS_USAGE).ok();
-                return ExitStatus::ExitedWith(0);
-            }
+            "-c" => clear = true,
+            "-h" | "--help" => help = true,
             other => {
                 ctx.write_stderr(&format!("dirs: {other}: invalid option"))
                     .ok();
@@ -333,6 +326,16 @@ fn dirs<P: ShellNavigation + ShellEnvironment + ?Sized>(
         }
     }
 
+    if help {
+        ctx.write_stdout(DIRS_USAGE).ok();
+        return ExitStatus::ExitedWith(0);
+    }
+    if clear {
+        // Validate every argument before mutating the stack. Keep the cwd.
+        let stack = stack_or_cwd(proxy);
+        proxy.dir_stack_set(stack.into_iter().take(1).collect());
+        return ExitStatus::ExitedWith(0);
+    }
     print_stack(ctx, proxy, format)
 }
 

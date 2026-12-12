@@ -265,6 +265,27 @@ stdout_exact = "ALIAS\nPRESERVED\nOLD\nPRESERVED\nJUMPED\nRETURNED\n"
 stderr_exact = ""
 
 [[case]]
+id = "directory-navigation.dirs-checks-arguments-before-clearing"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir sub
+pushd sub > /dev/null
+dirs -v > before
+dirs -c --typo; echo BAD:$?
+dirs --typo -c; echo REVERSED:$?
+dirs -c --help > help && dirs --help -c > other && cmp help other && echo HELP
+dirs -v > after
+cmp before after && popd > /dev/null && echo PRESERVED
+pushd sub > /dev/null
+dirs -c && pwd > current && dirs -l > stack && cmp current stack && echo CLEARED
+"""
+[case.expect]
+status = 0
+stdout_exact = "BAD:1\nREVERSED:1\nHELP\nPRESERVED\nCLEARED\n"
+stderr_contains = ["dirs: --typo: invalid option"]
+
+[[case]]
 id = "directory-navigation.bare-pushd-swaps-only-top-two"
 class = "dogesh"
 mode = "command"

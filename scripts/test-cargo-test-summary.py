@@ -15,7 +15,7 @@ OK = """\
     Finished `test` profile [unoptimized] target(s) in 7.44s
      Running unittests src/lib.rs (target/debug/deps/dsh_frecency-94f5)
 
-running 3 tests
+running 4 tests
 test a ... ok
 test b ... ok
 test c ... ok
@@ -189,12 +189,38 @@ def main() -> int:
     check(code == 101 and "stack overflow" in report and "SIGABRT" in report, report)
     check("did not finish" in report, report)
 
+    # A subprocess can invoke the same test binary with a narrower filter.
+    child = ("running 1 test\ntest child ... ok\n"
+             "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out\n")
+    nested = summary.summarize(OK.replace("test b ... ok", child + "test b ... ok"))
+    check(nested["totals"] == ok["totals"] and nested["ran"] == ok["ran"], nested)
+    aborted = summary.summarize(CRASH.replace("test d ... ok", child + "test d ... ok"))
+    check(aborted["incomplete"] == crash["incomplete"], aborted)
+    check(aborted["totals"] == crash["totals"] and summary.parse_failed(aborted), aborted)
+    truncated = summary.summarize(CRASH.split("test d ... ok")[0] + child)
+    check(truncated["incomplete"] == crash["incomplete"] and summary.parse_failed(truncated), truncated)
+    filtered = summary.summarize("running 1 test\n" + child)
+    check(filtered["incomplete"] and not filtered["results"], filtered)
+    quiet = summary.summarize(child + EMPTY[EMPTY.index("running 0 tests"):])
+    check(quiet["results"] == 2 and quiet["totals"]["passed"] == 1, quiet)
+    check(summary.render(quiet, "quiet", 0, "quiet.log", False)[1] == 0, quiet)
+
     # `--show-output` prints passing tests' output under `successes:`.
     shown = summary.summarize(SHOW_OUTPUT)
     check(len(shown["failures"]) == 1 and "---- bad stdout ----" in shown["failures"][0], shown["failures"])
     check("printed by a passing test" not in "\n".join(shown["failures"]), shown["failures"])
     passed = summary.summarize(SHOW_OUTPUT_PASS)
     check(passed["failures"] == [] and not summary.parse_failed(passed), passed)
+    # A supervisor test deliberately aborts a worker. Both start a one-test
+    # harness, but only the supervisor and the parent print a summary.
+    supervisor = "running 1 test\n" + child
+    for log in (
+        SHOW_OUTPUT_PASS.replace("printed by a passing test", supervisor),
+        SHOW_OUTPUT_PASS.replace("test good ... ok", supervisor + "test good ... ok"),
+        SHOW_OUTPUT_PASS.replace("printed by a passing test", "running 1 test"),
+    ):
+        observed = summary.summarize(log)
+        check(observed["totals"] == passed["totals"] and not summary.parse_failed(observed), observed)
 
     # With --no-fail-fast a later crash must still be shown next to failures.
     both = summary.summarize(NO_FAIL_FAST)

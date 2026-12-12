@@ -324,6 +324,7 @@ fn serve_occupied_port_returns_error_and_nonzero_builtin_status() {
 
 #[tokio::test]
 async fn production_serve_router_loopback_smoke() {
+    use axum::serve::ListenerExt;
     use std::time::Duration;
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("index.html"), "loopback root").unwrap();
@@ -331,6 +332,12 @@ async fn production_serve_router_loopback_smoke() {
     fs::write(dir.path().join("nested/a b.txt"), "loopback nested").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    // The listener owns the sole sender. Check its lifetime without racing
+    // another process for the same ephemeral port after cancellation.
+    let (accepted, mut connections) = tokio::sync::mpsc::channel(1);
+    let listener = listener.tap_io(move |_| {
+        let _ = accepted.try_send(());
+    });
     let app = build_router(&ServeConfig {
         directory: dir.path().to_path_buf(),
         ..ServeConfig::default()
@@ -365,8 +372,10 @@ async fn production_serve_router_loopback_smoke() {
     let (root, nested) = results.unwrap();
     assert_eq!(root, "loopback root");
     assert_eq!(nested, "loopback nested");
-    // A fresh bind proves the owned listener was released by cancellation.
-    let _released = tokio::net::TcpListener::bind(address).await.unwrap();
+    connections
+        .try_recv()
+        .expect("our listener accepted a connection");
+    assert!(connections.is_closed(), "listener survived cancellation");
 }
 
 #[tokio::test]

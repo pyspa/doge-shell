@@ -283,7 +283,20 @@ pub(super) fn run_scratch(mode: &str) {
     supervisor.pump.live(mode, "spawned");
     let run_deadline = total_deadline - Duration::from_secs(8);
     let mut pump_failure = None;
-    if mode.starts_with("preexec-") {
+    if mode == "output-only-pipeline" {
+        // The pipeline head creates this marker after exec, just before its
+        // terminal read. Keep draining while it starts, without sending input
+        // to the shell's foreground group or extending the run deadline.
+        let reader = root.path().join("exec-started");
+        let observed = supervisor.pump.until(run_deadline, false, || {
+            reader.exists() || exited(&supervisor.child)
+        });
+        if observed != Outcome::Ready || !reader.exists() {
+            supervisor.partial_log();
+            panic!("pipeline reader did not reach exec: {observed:?}");
+        }
+        supervisor.pump.live(mode, "reader-exec");
+    } else if mode.starts_with("preexec-") {
         let ready = root.path().join("preexec-ready");
         let observed = supervisor
             .pump

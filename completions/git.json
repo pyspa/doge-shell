@@ -339,7 +339,13 @@
         {
           "short": "-d",
           "long": "--detach",
+          "multiple": true,
           "description": "Switch to a commit for inspection"
+        },
+        {
+          "long": "--no-detach",
+          "multiple": true,
+          "description": "Cancel an earlier --detach and switch to a branch"
         },
         {
           "short": "-c",
@@ -448,7 +454,13 @@
         {
           "short": "-d",
           "long": "--detach",
+          "multiple": true,
           "description": "Check out a commit for inspection"
+        },
+        {
+          "long": "--no-detach",
+          "multiple": true,
+          "description": "Cancel an earlier --detach and allow branch or path checkout"
         }
       ],
       "arguments": [

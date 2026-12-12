@@ -527,6 +527,26 @@ fn glob_never_substitutes_a_lossy_path_for_an_argument_or_redirect() {
     assert_eq!(std::fs::read(&original).unwrap(), b"original");
     assert!(!dir.path().join("odd�.txt").exists());
     assert!(!dir.path().join("args").exists());
+
+    // The recursive hidden-name filter must match the original byte width of '?'.
+    let hidden = dir.path().join(OsStr::from_bytes(b".\xff"));
+    let sibling = dir.path().join(".a");
+    std::fs::write(&hidden, "hidden").unwrap();
+    std::fs::write(&sibling, "sibling").unwrap();
+    let out = run_command(&format!(
+        "cd '{}'; echo **/.? > args || echo skipped; echo changed > **/.? || echo blocked",
+        dir.path().display()
+    ));
+    assert_eq!(out.stdout, b"skipped\nblocked\n", "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr)
+            .matches("non-UTF-8")
+            .count(),
+        2
+    );
+    assert!(!dir.path().join("args").exists());
+    assert_eq!(std::fs::read(hidden).unwrap(), b"hidden");
+    assert_eq!(std::fs::read(sibling).unwrap(), b"sibling");
 }
 
 #[test]

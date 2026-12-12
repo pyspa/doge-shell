@@ -1,6 +1,7 @@
 //! Turning a pattern into the filenames it names: brace expansion, splitting a
 //! pattern into its fixed root and its wildcard tail, the glob walk itself, and
 //! the escaping that keeps text from a quote or a variable value literal.
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
@@ -218,26 +219,43 @@ fn glob_check_components(glob: &str) -> Vec<&str> {
 ///
 /// `CurDir` (`.`), root and prefix components carry no name; `..` is kept
 /// so a `..` hit never silently aligns with the wrong pattern level.
-fn rel_check_parts(rel: &Path) -> Vec<String> {
+fn rel_check_parts(rel: &Path) -> Vec<&OsStr> {
     rel.components()
         .filter_map(|c| match c {
-            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            std::path::Component::ParentDir => Some("..".to_string()),
+            std::path::Component::Normal(s) => Some(s),
+            std::path::Component::ParentDir => Some(OsStr::new("..")),
             _ => None,
         })
         .collect()
 }
 
-/// Whether the hit at `depth` may be hidden under the pattern components.
-fn hit_level_allows_hidden(components: &[&str], has_doublestar: bool, depth: usize) -> bool {
-    if has_doublestar {
-        components.iter().any(|c| glob_component_allows_hidden(c))
-    } else if depth < components.len() {
-        glob_component_allows_hidden(components[depth])
-    } else {
-        false
-    }
+fn is_hidden(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
 }
+
+/// Align explicit dot components with the names they match. A globstar can
+/// consume any number of visible names, including zero. Keep all reachable
+/// prefix lengths so multiple globstars need no recursive backtracking.
+fn globstar_allows_hidden(pattern: &[globmatch::Glob<'_>], names: &[&OsStr]) -> bool {
+    let mut reachable = vec![false; names.len() + 1];
+    reachable[0] = true;
+    for component in pattern {
+        if component.glob() == "**" {
+            for (i, name) in names.iter().enumerate() {
+                reachable[i + 1] |= reachable[i] && !is_hidden(name);
+            }
+        } else {
+            for (i, name) in names.iter().enumerate().rev() {
+                reachable[i + 1] = reachable[i]
+                    && (!is_hidden(name) || glob_component_allows_hidden(component.glob()))
+                    && component.is_match(name);
+            }
+            reachable[0] = false;
+        }
+    }
+    reachable[names.len()]
+}
+
 /// Filter raw globmatch hits to POSIX pathname-expansion semantics and
 /// sort them deterministically.
 ///
@@ -252,7 +270,13 @@ fn filter_and_sort_glob_hits(
     paths: Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let components = glob_check_components(glob);
-    let has_doublestar = components.iter().any(|c| c.contains("**"));
+    let has_doublestar = components.contains(&"**");
+    let recursive_pattern = std::cell::LazyCell::new(|| {
+        components
+            .iter()
+            .map(|c| globmatch::Builder::new(c).build_glob())
+            .collect::<Result<Vec<_>, _>>()
+    });
     let mut kept = Vec::with_capacity(paths.len());
     for path in paths {
         if path == effective_root {
@@ -270,27 +294,26 @@ fn filter_and_sort_glob_hits(
                 if !has_doublestar && rel_parts.len() != components.len() {
                     continue;
                 }
-                let mut excluded = false;
-                for (depth, name) in rel_parts.iter().enumerate() {
-                    if !name.starts_with('.') {
+                if rel_parts.iter().any(|name| is_hidden(name)) {
+                    let allowed = if has_doublestar {
+                        recursive_pattern
+                            .as_ref()
+                            .is_ok_and(|parts| globstar_allows_hidden(parts, &rel_parts))
+                    } else {
+                        components.iter().zip(&rel_parts).all(|(part, name)| {
+                            !is_hidden(name) || glob_component_allows_hidden(part)
+                        })
+                    };
+                    if !allowed {
                         continue;
                     }
-                    if !hit_level_allows_hidden(&components, has_doublestar, depth) {
-                        excluded = true;
-                        break;
-                    }
-                }
-                if excluded {
-                    continue;
                 }
             }
             // Outside the root (`..` patterns resolve above it): keep the
             // pre-existing expansion, but still hide dot basenames the
             // pattern does not explicitly request.
             _ => {
-                let hidden_basename = path
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+                let hidden_basename = path.file_name().is_some_and(is_hidden);
                 if hidden_basename
                     && !components
                         .last()

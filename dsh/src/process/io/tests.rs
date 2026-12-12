@@ -5,6 +5,39 @@ use std::os::fd::{FromRawFd, IntoRawFd};
 use std::time::Duration;
 
 #[tokio::test]
+async fn pty_monitor_recovers_after_a_missed_read_notification() {
+    // Concurrent spawns must not inherit the slave and delay EOF.
+    if crate::completion::isolation_tests::run_isolated(
+        module_path!(),
+        "pty_monitor_recovers_after_a_missed_read_notification",
+    ) {
+        return;
+    }
+    let pty = nix::pty::openpty(None, None).expect("scratch PTY");
+    let mut monitor = PtyMonitor::new(pty.master.into_raw_fd(), None).unwrap();
+    let mut writer = Some(std::fs::File::from(pty.slave));
+    writer.as_mut().unwrap().write_all(b"x").unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        // Simulate losing the only read notification. Keep the slave open
+        // until display acknowledges the byte, so EOF cannot wake the reader.
+        monitor.inner.readable().await.unwrap().clear_ready();
+        monitor
+            .process_output_with(|bytes| {
+                if !bytes.is_empty() {
+                    drop(writer.take());
+                }
+                Ok(())
+            })
+            .await
+    })
+    .await
+    .expect("reader must recheck the descriptor even without another event")
+    .unwrap();
+    assert_eq!(monitor.captured_output, b"x");
+}
+
+#[tokio::test]
 async fn pty_monitor_drains_to_eof_after_stdout_failure() {
     let (read_fd, write_fd) = pipe().expect("pipe");
     let mut monitor = PtyMonitor::new(read_fd.into_raw_fd(), None).expect("create monitor");

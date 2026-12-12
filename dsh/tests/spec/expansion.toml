@@ -738,3 +738,36 @@ script = "mkdir -p a/b; touch 'a/b/['; echo **/["
 status = 0
 stdout_exact = "**/[\n"
 stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-question-counts-characters"
+class = "dogesh"
+mode = "command"
+script = "touch a.txt あ.txt abc.txt 🐾.txt; echo ?.txt; echo ???.txt; echo [あ].txt; echo [!a].txt"
+
+[case.expect]
+status = 0
+stdout_exact = "a.txt あ.txt 🐾.txt\nabc.txt\nあ.txt\nあ.txt 🐾.txt\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-unicode-mixed-with-quoted-metacharacters"
+class = "dogesh"
+mode = "command"
+script = "mkdir 日本; touch '日本/*文' '日本/*abc' '日本/xy'; echo ??/'*'?; echo **/[?]?"
+
+[case.expect]
+status = 0
+stdout_exact = "日本/*文\n**/[?]?\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-classes-with-multibyte-filenames"
+class = "dogesh"
+mode = "command"
+script = "touch 日1 日a い1 う2; echo 日[[:digit:]]; echo [あ-お][[:digit:]]; echo ?[^a]"
+
+[case.expect]
+status = 0
+stdout_exact = "日1\nい1 う2\nい1 う2 日1\n"
+stderr_exact = ""

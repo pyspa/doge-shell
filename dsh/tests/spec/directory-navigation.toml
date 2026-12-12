@@ -167,6 +167,28 @@ stdout_contains = ["Usage: cd", "LITERAL", "SHORT"]
 stderr_exact = ""
 
 [[case]]
+id = "directory-navigation.z-list-does-not-jump"
+class = "dogesh"
+mode = "command"
+script = """
+pwd > root; z add here > /dev/null
+mkdir sub; pushd sub > /dev/null
+pwd > before; dirs -v > before-stack; SAVED=$OLDPWD
+z -l here > alias-path && cmp ../root alias-path && echo ALIAS
+pwd > after; dirs -v > after-stack
+cmp before after && cmp before-stack after-stack && test "$OLDPWD" = "$SAVED" && echo PRESERVED
+z --list - > old-path && cmp ../root old-path && echo OLD
+pwd > after; dirs -v > after-stack
+cmp before after && cmp before-stack after-stack && test "$OLDPWD" = "$SAVED" && echo PRESERVED
+z here > /dev/null && pwd > jumped && cmp root jumped && echo JUMPED
+z - > /dev/null && pwd > returned && cmp before returned && echo RETURNED
+"""
+[case.expect]
+status = 0
+stdout_exact = "ALIAS\nPRESERVED\nOLD\nPRESERVED\nJUMPED\nRETURNED\n"
+stderr_exact = ""
+
+[[case]]
 id = "directory-navigation.bare-pushd-swaps-only-top-two"
 class = "dogesh"
 mode = "command"

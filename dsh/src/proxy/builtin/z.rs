@@ -141,6 +141,10 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
     if !query.is_empty()
         && let Some(alias_path) = shell.get_dir_alias(&query)
     {
+        if list {
+            ctx.write_stdout(&alias_path)?;
+            return Ok(());
+        }
         ctx.write_stdout(&format!("z: jumping to {} (alias)", alias_path))?;
         shell.changepwd(&alias_path)?;
         return Ok(());
@@ -149,6 +153,10 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
     // Handle "z -" for previous directory
     if query == "-" {
         if let Some(old_pwd) = shell.get_var("OLDPWD") {
+            if list {
+                ctx.write_stdout(&old_pwd)?;
+                return Ok(());
+            }
             ctx.write_stdout(&format!("z: jumping to {}", old_pwd))?;
             shell.changepwd(&old_pwd)?;
             return Ok(());

@@ -17,7 +17,7 @@ impl IntegratedCompletionEngine {
         let offset = input[..body.start].chars().count();
         let input = &input[body];
         let parsed = self.convert_to_parsed_command_line(input, cursor);
-        let target = self.dynamic_provider_target(&parsed);
+        let (target, prefixes) = self.provider_target_with_env(&parsed);
         if target
             .source
             .as_ref()
@@ -100,7 +100,7 @@ impl IntegratedCompletionEngine {
                 .as_ref()
                 .map(|component| (component.raw_query().to_owned(), component.query()));
             let mut filesystem = self.filesystem_context(current_dir);
-            let Some(steps) = self.git_directory_steps(&target) else {
+            let Some(steps) = self.git_directory_steps(&target, &parsed, &prefixes) else {
                 return CompletionResult::suppressed();
             };
             let target = target.into_owned();

@@ -193,8 +193,8 @@ impl IntegratedCompletionEngine {
     }
 
     /// Peel off one `CommandWithArgs` wrapper (`sudo`, `env`, `nice`, ...) and
-    /// return the wrapped command line, or `None` when there is nothing to
-    /// unwrap.
+    /// return the wrapped command line and its word index in the outer
+    /// source, when available.
     ///
     /// `self.command_completion` is a non-reentrant mutex and
     /// `ensure_command_completion_loaded` takes it, so both loads happen with
@@ -202,27 +202,30 @@ impl IntegratedCompletionEngine {
     pub(super) fn unwrap_command_with_args_once(
         &self,
         parsed: &parser::ParsedCommandLine,
-    ) -> Option<parser::ParsedCommandLine> {
+    ) -> Option<(parser::ParsedCommandLine, Option<usize>)> {
         self.ensure_command_completion_loaded(&parsed.command);
 
-        let mut inner = {
+        let (mut inner, command_word) = {
             let db_lock = self.command_completion.lock();
             let corrector = ContextCorrector::new(&db_lock);
             let (cmd_index, cmd_name) = corrector.find_command_with_args_arg(parsed)?;
-            let follows = if let Some(source) = &parsed.source {
-                corrector
-                    .argument_raw_index(parsed, cmd_index)
-                    .is_some_and(|raw_index| {
-                        let offset = source.words.len().saturating_sub(parsed.raw_args.len());
-                        source.cursor_word > offset + raw_index
-                    })
+            let command_word = if let Some(source) = &parsed.source {
+                let offset = source.words.len().saturating_sub(parsed.raw_args.len());
+                let word = offset + corrector.argument_raw_index(parsed, cmd_index)?;
+                if source.cursor_word <= word {
+                    return None;
+                }
+                Some(word)
             } else {
-                cursor_follows_wrapped_command(parsed, &cmd_name)
+                if !cursor_follows_wrapped_command(parsed, &cmd_name) {
+                    return None;
+                }
+                None
             };
-            if !follows {
-                return None;
-            }
-            corrector.reparse_inner_command(parsed, cmd_index, cmd_name)
+            (
+                corrector.reparse_inner_command(parsed, cmd_index, cmd_name),
+                command_word,
+            )
         };
 
         // Check that the wrapper was consumed before normalization: an alias
@@ -236,6 +239,6 @@ impl IntegratedCompletionEngine {
         }
 
         self.normalize_parsed_command_line(&mut inner);
-        Some(inner)
+        Some((inner, command_word))
     }
 }

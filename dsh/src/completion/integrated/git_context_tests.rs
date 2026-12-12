@@ -4,6 +4,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 fn engine() -> IntegratedCompletionEngine {
     let env = Environment::new_isolated();
+    env.write().unset_shell_var("GIT_DIR");
+    env.write().unset_shell_var("GIT_WORK_TREE");
     env.write()
         .set_shell_var("DOGESH_EXTERNAL_COMPLETER".into(), String::new());
     env.write()
@@ -88,6 +90,8 @@ async fn option_synonyms_do_not_hide_different_subcommand_options() {
 
 fn git(cwd: &Path, args: &[&str]) {
     let output = std::process::Command::new("git")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
         .args([
             "-c",
             "user.name=Completion Test",
@@ -492,6 +496,38 @@ async fn git_explicit_targets_partition_refs_worktrees_and_ghosts() {
     engine.set_notifier(tx);
     for (prefix, expected) in [
         ("git", "zzbranch_local"),
+        ("GIT_DIR='repo b/.git' git", "zzbranch_other"),
+        (r"env GIT_DIR=repo\ b/.git git", "zzbranch_other"),
+        ("env 'GIT_DIR=repo b/.git' git", "zzbranch_other"),
+        (
+            "env -u 2>log GIT_DIR GIT_DIR='repo b/.git' git",
+            "zzbranch_other",
+        ),
+        ("env -iuGIT_DIR GIT_DIR='repo b/.git' git", "zzbranch_other"),
+        (
+            "env GIT_DIR=$(touch marker) git --git-dir=.git",
+            "zzbranch_local",
+        ),
+        ("P='repo b' GIT_DIR=$P/.git git", "zzbranch_other"),
+        ("env -i GIT_DIR='repo b/.git' git", "zzbranch_other"),
+        (
+            "GIT_DIR=.git env GIT_DIR='repo b/.git' git",
+            "zzbranch_other",
+        ),
+        ("GIT_DIR='repo b/.git' env -u GIT_DIR git", "zzbranch_local"),
+        ("GIT_DIR='repo b/.git' git --git-dir=.git", "zzbranch_local"),
+        ("GIT_DIR=../.git git -C 'repo b'", "zzbranch_local"),
+        ("env -C 'repo b' GIT_DIR=.git git", "zzbranch_other"),
+        ("env -C 'repo b' -C . GIT_DIR=.git git", "zzbranch_local"),
+        (
+            "env -C 'repo b' env -C . GIT_DIR=.git git",
+            "zzbranch_other",
+        ),
+        (
+            "env GIT_DIR='repo b/.git' env --unset=GIT_DIR git",
+            "zzbranch_local",
+        ),
+        ("GIT_DIR='repo b/.git' echo ok | git", "zzbranch_local"),
         (
             "git --git-dir='repo b/.git' --work-tree='repo b'",
             "zzbranch_other",
@@ -535,6 +571,20 @@ async fn git_explicit_targets_partition_refs_worktrees_and_ghosts() {
         );
     }
     for (prefix, expected) in [
+        ("GIT_WORK_TREE='repo b' git checkout --", "zzprobe_other"),
+        (
+            "env GIT_WORK_TREE='repo b' git checkout --",
+            "zzprobe_other",
+        ),
+        (
+            "GIT_WORK_TREE='repo b' git --work-tree=. checkout --",
+            "zzprobe_local",
+        ),
+        ("env GIT_WORK_TREE='repo b' git status >", "zzprobe_local"),
+        (
+            "GIT_DIR='repo b/.git' GIT_WORK_TREE='repo b' git add",
+            "zzprobe_other",
+        ),
         (
             "git --git-dir='repo b/.git' --work-tree='repo b' checkout --",
             "zzprobe_other",
@@ -593,14 +643,18 @@ async fn git_explicit_targets_partition_refs_worktrees_and_ghosts() {
     );
 
     // Nested completions only inspect local files. Use the same tree as TAB.
-    let input = "echo $(git --work-tree='repo b' checkout -- zzprobe_)";
-    let result = engine
-        .complete(input, input.len() - 1, &root, 100, None)
-        .await;
-    assert!(
-        result.candidates.iter().any(|c| c.text == "zzprobe_other"),
-        "{result:?}"
-    );
+    for input in [
+        "echo $(git --work-tree='repo b' checkout -- zzprobe_)",
+        "echo $(env GIT_WORK_TREE='repo b' git checkout -- zzprobe_)",
+    ] {
+        let result = engine
+            .complete(input, input.len() - 1, &root, 100, None)
+            .await;
+        assert!(
+            result.candidates.iter().any(|c| c.text == "zzprobe_other"),
+            "{input}: {result:?}"
+        );
+    }
 
     // If Git starts inside the selected tree, paths stay relative to that subdirectory.
     let input = "git -C 'repo b' --git-dir=../.git --work-tree=.. checkout -- zzprobe_";
@@ -618,6 +672,11 @@ async fn git_explicit_targets_partition_refs_worktrees_and_ghosts() {
     for input in [
         "git --git-dir=missing switch zzbranch_",
         "git --work-tree missing checkout -- zzprobe_",
+        "GIT_DIR=missing git switch zzbranch_",
+        "env GIT_WORK_TREE=missing git checkout -- zzprobe_",
+        "env -C '' git switch zzbranch_",
+        "GIT_DIR=$(touch marker) git switch zzbranch_",
+        "env GIT_WORK_TREE=$(touch marker) git checkout -- zzprobe_",
     ] {
         let result = engine.complete(input, input.len(), &root, 100, None).await;
         assert!(
@@ -631,6 +690,37 @@ async fn git_explicit_targets_partition_refs_worktrees_and_ghosts() {
                 .is_none()
         );
     }
+    assert!(!root.join("marker").exists());
+    let input = "git switch zzbranch_";
+    engine
+        .environment
+        .write()
+        .set_shell_var("GIT_DIR".into(), "repo b/.git".into());
+    settle(&engine, &mut rx, input, &root, "zzbranch_local").await;
+    engine
+        .environment
+        .write()
+        .export_shell_var("GIT_DIR".into());
+    settle(&engine, &mut rx, input, &root, "zzbranch_other").await;
+    for wrapped in ["gwt zzbranch_", "gpr --base zzbranch_"] {
+        settle(&engine, &mut rx, wrapped, &root, "zzbranch_other").await;
+    }
+    assert_eq!(
+        engine
+            .ghost_completion(input, input.len(), &root, None)
+            .as_deref(),
+        Some("git switch zzbranch_other")
+    );
+    settle(
+        &engine,
+        &mut rx,
+        "env -i git switch zzbranch_",
+        &root,
+        "zzbranch_local",
+    )
+    .await;
+    engine.environment.write().unset_shell_var("GIT_DIR");
+    settle(&engine, &mut rx, input, &root, "zzbranch_local").await;
 }
 
 #[tokio::test]

@@ -83,6 +83,10 @@ impl<'opt, 'raw> OptionWord<'opt, 'raw> {
         self.attached.is_none() && self.option.takes_separate_value()
     }
 
+    pub(crate) fn attached_value(&self) -> Option<&'raw str> {
+        self.attached
+    }
+
     pub(crate) fn can_extend_cluster(&self) -> bool {
         !self.option.expects_value() && self.attached.is_none() && self.name.len() == 2
     }
@@ -364,11 +368,11 @@ impl ContextCorrector<'_> {
                     continue;
                 }
             }
-            // env assignments precede the wrapped command. Inspect spelling
-            // only: never evaluate a value or apply its environment/cwd changes.
+            // env receives a single argv word even when the whole assignment
+            // is quoted. Inspect only its name to locate the wrapped command.
             if parsed.command == "env"
                 && scan.positionals.is_empty()
-                && token.split_once('=').is_some_and(|(name, _)| {
+                && logical.split_once('=').is_some_and(|(name, _)| {
                     !name.is_empty()
                         && name.chars().enumerate().all(|(i, c)| {
                             c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())

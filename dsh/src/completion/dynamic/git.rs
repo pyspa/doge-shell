@@ -55,9 +55,12 @@ pub(super) fn collect(
             current_token,
             cached_only,
         ),
-        "git.revision" => {
-            collector.collect_git_revision_candidates(current_dir, current_token, cached_only)
-        }
+        "git.revision" => collector.collect_git_revision_candidates(
+            current_dir,
+            current_token,
+            cached_only,
+            request.scope == Some("tracking"),
+        ),
         "git.stash" => {
             collector.collect_git_stash_candidates(current_dir, current_token, cached_only)
         }
@@ -432,12 +435,17 @@ impl DynamicCompletionProvider {
         current_dir: &Path,
         current_token: &str,
         cached_only: bool,
+        tracking: bool,
     ) -> Vec<EnhancedCandidate> {
         let scope_dir = self.cached_project_root(current_dir);
         let command_path = self.resolve_command_path("git");
         self.collect_cached_value_candidates(
             "git",
-            "revision",
+            if tracking {
+                "tracking-revision"
+            } else {
+                "revision"
+            },
             scope_dir,
             current_token,
             "git revision",
@@ -448,6 +456,19 @@ impl DynamicCompletionProvider {
                     let Some(command_path) = command_path else {
                         return Ok(Vec::new());
                     };
+                    if tracking {
+                        let mut refs = run_command_lines(
+                            &command_path,
+                            &[
+                                "for-each-ref",
+                                "--format=%(refname:strip=2)",
+                                "refs/remotes",
+                            ],
+                            &current_dir,
+                        )?;
+                        refs.retain(|name| name.contains('/') && !name.ends_with("/HEAD"));
+                        return Ok(dedup_sorted(refs));
+                    }
                     let mut values = run_command_lines(
                         &command_path,
                         &[
@@ -455,6 +476,7 @@ impl DynamicCompletionProvider {
                             "--format=%(refname:short)",
                             "refs/heads",
                             "refs/tags",
+                            "refs/remotes",
                         ],
                         &current_dir,
                     )?;

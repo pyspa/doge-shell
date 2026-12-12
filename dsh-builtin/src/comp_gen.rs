@@ -1,3 +1,4 @@
+//! The comp-gen builtin generates, validates and audits command completion definitions.
 use crate::capability::AiCapability;
 use crate::completion_generation::CompletionGenerationService;
 use crate::{BuiltinFuture, ShellProxy};
@@ -334,6 +335,29 @@ mod tests {
     fn validate_completion_allows_minimal() {
         let json = r#"{ "command": "foo" }"#;
         assert!(validate_completion_json(json, "foo").is_ok());
+    }
+
+    #[test]
+    fn validate_completion_checks_positional_boundaries() {
+        for (arguments, valid) in [
+            (r#"[{"name":"dir","stop_after":true}]"#, true),
+            (r#"[{"name":"dir","stop_after":"true"}]"#, false),
+            (
+                r#"[{"name":"dir","stop_after":true,"multiple":true}]"#,
+                false,
+            ),
+            (
+                r#"[{"name":"dir","stop_after":true},{"name":"file"}]"#,
+                false,
+            ),
+        ] {
+            let json = format!(r#"{{"command":"foo","arguments":{arguments}}}"#);
+            assert_eq!(
+                validate_completion_json(&json, "foo").is_ok(),
+                valid,
+                "{json}"
+            );
+        }
     }
 
     #[test]

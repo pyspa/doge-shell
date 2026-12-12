@@ -42,6 +42,7 @@ async fn test_context_switching_logic() {
                 name: "arg1".to_string(),
                 description: None,
                 multiple: false,
+                stop_after: false,
                 arg_type: Some(ArgumentType::File { extensions: None }),
             }],
             subcommands: vec![SubCommand {

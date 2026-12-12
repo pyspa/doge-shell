@@ -40,7 +40,9 @@ impl IntegratedCompletionEngine {
     pub(super) fn generic_completion(&self, parsed: &ParsedCommandLine) -> GenericCompletion {
         use parser::CompletionContext;
 
-        if abbr_operand(parsed).is_some_and(|operand| !matches!(operand, AbbrOperand::Free)) {
+        if git_revision_only(parsed)
+            || abbr_operand(parsed).is_some_and(|operand| !matches!(operand, AbbrOperand::Free))
+        {
             return GenericCompletion::DeclaredValues;
         }
         let option_value = matches!(
@@ -78,6 +80,7 @@ impl IntegratedCompletionEngine {
             }
             _ => match parsed.completion_context {
                 CompletionContext::Command => GenericCompletion::Command,
+                CompletionContext::Exhausted => GenericCompletion::DeclaredValues,
                 CompletionContext::ShortOption | CompletionContext::LongOption => {
                     GenericCompletion::OptionName
                 }

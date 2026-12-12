@@ -7,6 +7,7 @@
   "arguments": [
     {
       "name": "directory",
+      "stop_after": true,
       "description": "The directory to change to",
       "type": {
         "type": "Directory"

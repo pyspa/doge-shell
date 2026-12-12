@@ -466,16 +466,11 @@ impl IntegratedCompletionEngine {
         }
 
         let parsed_command_line = self.convert_to_parsed_command_line(input, cursor_pos);
-        let completion_dir = self.completion_directory(&parsed_command_line, current_dir);
-        if parsed_command_line
-            .source
-            .as_ref()
-            .is_some_and(|source| source.suppressed)
-            || completion_dir.is_none()
-        {
+        let Some((target, completion_dir)) =
+            self.completion_target(&parsed_command_line, current_dir)
+        else {
             return CompletionResult::suppressed();
-        }
-        let target = self.dynamic_provider_target(&parsed_command_line);
+        };
         if let Some(result) =
             self.complete_abbr(input, cursor_pos, &target, current_dir, max_results)
         {
@@ -504,7 +499,6 @@ impl IntegratedCompletionEngine {
             };
         }
 
-        let completion_dir = completion_dir.unwrap();
         let source_request = CompletionRequest::new(input, current_dir, max_results, cursor_pos);
         let request = CompletionRequest::new(input, &completion_dir, max_results, cursor_pos);
         let replacement_range = completion_replacement_range(input, cursor_pos, &target);

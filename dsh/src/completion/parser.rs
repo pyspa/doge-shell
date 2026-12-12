@@ -141,6 +141,8 @@ pub enum CompletionContext {
         arg_index: usize,
         arg_type: Option<ArgumentType>,
     },
+    /// All positional arguments have been supplied for a closed signature.
+    Exhausted,
     /// Unknown (error state)
     Unknown,
 }

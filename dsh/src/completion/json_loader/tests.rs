@@ -73,6 +73,35 @@ fn test_load_option_value_type_fields() {
 }
 
 #[test]
+fn apple_grep_has_separate_context_and_null_options() {
+    let grep: CommandCompletion =
+        serde_json::from_str(include_str!("../../../../completions/grep.json")).unwrap();
+    let grep = apple_grep_definition(grep);
+    let find = |name| grep.global_options.iter().find(|o| o.matches_name(name));
+    assert!(find("-C").unwrap().takes_separate_value());
+    assert!(find("--context").unwrap().value_attached_only);
+    assert_eq!(find("-Z").unwrap().long.as_deref(), Some("--decompress"));
+    assert!(find("--null").unwrap().short.is_none());
+    assert!(find("-P").is_none() && find("-T").is_none());
+}
+
+#[test]
+fn stop_after_requires_a_final_non_repeating_operand() {
+    let loader = JsonCompletionLoader::new();
+    for invalid in [
+        r#""arguments":[{"name":"dir","stop_after":true},{"name":"file"}]"#,
+        r#""subcommands":[{"name":"sub","arguments":[{"name":"dir","stop_after":true,"multiple":true}]}]"#,
+        r#""global_options":[{"short":"-d","argument":{"name":"dir","stop_after":true}}]"#,
+    ] {
+        let json = format!(r#"{{"command":"demo",{invalid}}}"#);
+        let err = loader
+            .load_completion_from_content(json.as_bytes(), "inline")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("stop_after"), "{err:#}");
+    }
+}
+
+#[test]
 fn filesystem_completion_overrides_embedded_completion() {
     let temp_dir = TempDir::new().unwrap();
     fs::write(

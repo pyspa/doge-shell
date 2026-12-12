@@ -1,3 +1,5 @@
+//! Load and validate completion definitions from user directories and
+//! embedded resources, keeping platform defaults out of user overrides.
 use super::command::{ArgumentType, CommandCompletion, CommandCompletionDatabase};
 use anyhow::{Context, Result};
 use rust_embed::RustEmbed;
@@ -131,7 +133,7 @@ impl JsonCompletionLoader {
             // Get the embedded file content
             match CompletionAssets::get(&file_path) {
                 Some(file_data) => {
-                    match self.load_completion_from_content(&file_data.data, &file_path) {
+                    match self.load_embedded_completion(&file_data.data, &file_path) {
                         Ok(completion) => {
                             debug!(
                                 "Successfully loaded completion for command: {} from embedded file: {}",
@@ -177,7 +179,19 @@ impl JsonCompletionLoader {
         self.load_completion_from_content(&content, &source_name)
     }
 
-    /// Load completion from byte content (used for embedded resources)
+    fn load_embedded_completion(&self, bytes: &[u8], filename: &str) -> Result<CommandCompletion> {
+        let completion = self.load_completion_from_content(bytes, filename)?;
+        // Never rewrite an explicit user definition, e.g. Homebrew GNU grep.
+        Ok(
+            if cfg!(target_os = "macos") && completion.command == "grep" {
+                apple_grep_definition(completion)
+            } else {
+                completion
+            },
+        )
+    }
+
+    /// Load completion from byte content
     fn load_completion_from_content(
         &self,
         content: &[u8],
@@ -258,17 +272,29 @@ impl JsonCompletionLoader {
         }
 
         // Validate arguments
-        for argument in &completion.arguments {
-            self.validate_argument(argument, &completion.command)?;
+        for (index, argument) in completion.arguments.iter().enumerate() {
+            self.validate_argument(
+                argument,
+                &completion.command,
+                index + 1 == completion.arguments.len(),
+            )?;
         }
 
         Ok(())
     }
 
     /// Validate argument
-    fn validate_argument(&self, argument: &super::command::Argument, context: &str) -> Result<()> {
+    fn validate_argument(
+        &self,
+        argument: &super::command::Argument,
+        context: &str,
+        last_positional: bool,
+    ) -> Result<()> {
         if argument.name.is_empty() {
             anyhow::bail!("Argument name cannot be empty in '{}'", context);
+        }
+        if argument.stop_after && (!last_positional || argument.multiple) {
+            anyhow::bail!("stop_after requires the last, non-repeating argument in '{context}'");
         }
         self.validate_argument_type(argument.arg_type.as_ref(), context);
         Ok(())
@@ -312,8 +338,12 @@ impl JsonCompletionLoader {
         }
 
         // Validate arguments
-        for argument in &subcommand.arguments {
-            self.validate_argument(argument, &format!("{} {}", parent_command, subcommand.name))?;
+        for (index, argument) in subcommand.arguments.iter().enumerate() {
+            self.validate_argument(
+                argument,
+                &format!("{} {}", parent_command, subcommand.name),
+                index + 1 == subcommand.arguments.len(),
+            )?;
         }
 
         // Validate nested subcommands
@@ -349,7 +379,7 @@ impl JsonCompletionLoader {
         }
 
         if let Some(argument) = &option.argument {
-            self.validate_argument(argument, context)?;
+            self.validate_argument(argument, context, false)?;
         }
         self.validate_argument_type(option.value_type.as_ref(), context);
 
@@ -374,7 +404,7 @@ impl JsonCompletionLoader {
         debug!("Checking embedded resources for: {}", filename);
         if let Some(file_data) = CompletionAssets::get(&filename) {
             debug!("Found embedded completion for: {}", command_name);
-            match self.load_completion_from_content(&file_data.data, &filename) {
+            match self.load_embedded_completion(&file_data.data, &filename) {
                 Ok(completion) => {
                     debug!(
                         "Successfully loaded embedded completion for: {}",
@@ -478,6 +508,39 @@ impl JsonCompletionLoader {
         debug!("Total available completions: {}", result.len());
         Ok(result)
     }
+}
+
+/// Apple grep has distinct short and long option tables. In particular,
+/// `-C NUM` consumes a word but `--context[=NUM]` does not.
+fn apple_grep_definition(mut completion: CommandCompletion) -> CommandCompletion {
+    let options = &mut completion.global_options;
+    options.retain(|opt| !matches!(opt.short.as_deref(), Some("-P" | "-T")));
+    let mut extra = Vec::new();
+    for option in options.iter_mut() {
+        match option.short.as_deref() {
+            Some("-C") => {
+                let mut long = option.clone();
+                long.short = None;
+                long.value_attached_only = true;
+                extra.push(long);
+                option.long = None;
+            }
+            Some("-Z") => {
+                let mut null = option.clone();
+                null.short = None;
+                extra.push(null);
+                option.long = Some("--decompress".into());
+                option.description = Some("Decompress gzip files".into());
+            }
+            Some("-R") => {
+                option.long = None;
+                option.description = Some("Read directories recursively".into());
+            }
+            _ => {}
+        }
+    }
+    options.extend(extra);
+    completion
 }
 
 fn normalize_legacy_top_level_options(value: &mut Value) {

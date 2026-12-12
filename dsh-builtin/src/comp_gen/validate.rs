@@ -99,7 +99,7 @@ fn validate_options_array(value: &Value, path: &str) -> Result<()> {
             validate_argument_type(value_type, &format!("{option_path}.value_type"))?;
         }
         if let Some(argument) = obj.get("argument") {
-            validate_argument_object(argument, &format!("{option_path}.argument"))?;
+            validate_argument_object(argument, &format!("{option_path}.argument"), false)?;
         }
     }
     Ok(())
@@ -121,11 +121,11 @@ fn validate_arguments_array(value: &Value, path: &str) -> Result<()> {
         .with_context(|| format!("{path} must be an array"))?;
     for (idx, arg) in args.iter().enumerate() {
         let arg_path = format!("{path}[{idx}]");
-        validate_argument_object(arg, &arg_path)?;
+        validate_argument_object(arg, &arg_path, idx + 1 == args.len())?;
     }
     Ok(())
 }
-fn validate_argument_object(value: &Value, path: &str) -> Result<()> {
+fn validate_argument_object(value: &Value, path: &str, last_positional: bool) -> Result<()> {
     let obj = value
         .as_object()
         .with_context(|| format!("{path} must be an object"))?;
@@ -145,6 +145,14 @@ fn validate_argument_object(value: &Value, path: &str) -> Result<()> {
         && !multiple.is_boolean()
     {
         bail!("{path}.multiple must be boolean");
+    }
+    if let Some(stop_after) = obj.get("stop_after") {
+        let stop_after = stop_after
+            .as_bool()
+            .with_context(|| format!("{path}.stop_after must be boolean"))?;
+        if stop_after && (!last_positional || obj.get("multiple") == Some(&Value::Bool(true))) {
+            bail!("{path}.stop_after requires the last, non-repeating argument");
+        }
     }
     Ok(())
 }

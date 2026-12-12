@@ -4,6 +4,92 @@
   "description": "A fast, user-friendly alternative to grep.",
   "global_options": [
     {
+      "short": "-a",
+      "long": "--text",
+      "description": "Search binary files as text"
+    },
+    {
+      "short": "-s",
+      "long": "--case-sensitive",
+      "description": "Match case sensitively"
+    },
+    {
+      "short": "-x",
+      "long": "--line-regexp",
+      "description": "Match entire lines"
+    },
+    {
+      "short": "-z",
+      "long": "--search-zip",
+      "description": "Search compressed files"
+    },
+    {
+      "short": "-b",
+      "long": "--byte-offset",
+      "description": "Show byte offsets"
+    },
+    {
+      "short": "-0",
+      "long": "--null",
+      "description": "Terminate file names with NUL"
+    },
+    {
+      "short": "-I",
+      "long": "--no-filename",
+      "description": "Suppress file names"
+    },
+    {
+      "short": "-p",
+      "long": "--pretty",
+      "description": "Use headings, colors and line numbers"
+    },
+    {
+      "short": "-E",
+      "long": "--encoding",
+      "description": "Decode files with this encoding",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "short": "-G",
+      "long": "--glob-not",
+      "description": "Exclude paths matching this glob",
+      "multiple": true,
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "short": "-d",
+      "long": "--max-depth",
+      "description": "Limit directory traversal depth",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
+    {
+      "short": "-P",
+      "long": "--pcre2",
+      "description": "Use the PCRE2 regular expression engine"
+    },
+    {
+      "short": "-U",
+      "long": "--multiline",
+      "description": "Allow matches across multiple lines"
+    },
+    {
+      "long": "--no-ignore",
+      "description": "Do not respect ignore files"
+    },
+    {
+      "short": "-q",
+      "long": "--quiet",
+      "description": "Suppress normal output"
+    },
+    {
+      "short": "-L",
+      "long": "--follow",
+      "description": "Follow symbolic links"
+    },
+    {
       "short": "-H",
       "long": "--with-filename",
       "description": "Print the file name for each match"
@@ -221,6 +307,7 @@
       "takes_value": false
     },
     {
+      "short": "-M",
       "long": "--max-columns",
       "description": "The maximum number of columns to read from each file.",
       "takes_value": true,

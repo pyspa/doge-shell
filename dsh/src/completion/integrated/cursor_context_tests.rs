@@ -57,6 +57,26 @@ async fn short_flag_clusters_offer_valid_extensions_and_track_used_flags() {
         ("grep -in --§", "--recursive", "--line-number", "--"),
         ("grep -infvv --§", "--invert-match", "--line-number", "--"),
         ("grep -e -in --§", "--line-number", "--", "--"),
+        (
+            "grep --include >out -in --line-n§",
+            "--line-number",
+            "--include",
+            "--line-n",
+        ),
+        (
+            "rg --sort mo§dified -e word",
+            "modified",
+            "created",
+            "modified",
+        ),
+        ("rg --sortr=pa§th", "path", "modified", "path"),
+        (
+            "rg --generate=complete-f§",
+            "complete-fish",
+            "man",
+            "complete-f",
+        ),
+        ("rg --iglob --sort --so§", "--sort", "--iglob", "--so"),
         ("rg -u§", "-uu", "-u-", "-u"),
         ("rg -g'*.rs' --gl§", "--glob", "--ignore-case", "--gl"),
         ("sort -k2 -n§", "-nk", "-nn", "-n"),
@@ -82,6 +102,34 @@ async fn short_flag_clusters_offer_valid_extensions_and_track_used_flags() {
             slice_chars(&input, range.start, range.end),
             replaced,
             "{marked}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rg_command_options_complete_only_executable_paths() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = engine();
+    e.command_completion.lock().add_command(
+        serde_json::from_str(include_str!("../../../../completions/rg.json")).unwrap(),
+    );
+    let cwd = tempfile::tempdir().unwrap();
+    let tool = cwd.path().join("zzprobe-tool");
+    std::fs::write(&tool, "").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(cwd.path().join("zzprobe-data"), "").unwrap();
+    for input in ["rg --pre=./zzprobe", "rg --hostname-bin ./zzprobe"] {
+        let result = e.complete(input, input.len(), cwd.path(), 30, None).await;
+        assert!(
+            result.candidates.iter().any(|c| c.text == "./zzprobe-tool"),
+            "{input}: {result:?}"
+        );
+        assert!(
+            !result
+                .candidates
+                .iter()
+                .any(|c| c.text.ends_with("zzprobe-data")),
+            "{input}"
         );
     }
 }

@@ -83,6 +83,8 @@ fn apple_grep_has_separate_context_and_null_options() {
     assert_eq!(find("-Z").unwrap().long.as_deref(), Some("--decompress"));
     assert!(find("--null").unwrap().short.is_none());
     assert!(find("-P").is_none() && find("-T").is_none());
+    assert!(find("--exclude-from").is_none());
+    assert!(find("--include-dir").unwrap().takes_separate_value());
 }
 
 #[test]

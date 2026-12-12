@@ -4,6 +4,122 @@
   "description": "A fast, user-friendly alternative to grep.",
   "global_options": [
     {
+      "long": "--iglob",
+      "description": "Include or exclude paths using a case-insensitive glob",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--sort",
+      "description": "Sort results in ascending order",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["none", "path", "modified", "accessed", "created"] }
+    },
+    {
+      "long": "--sortr",
+      "description": "Sort results in descending order",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["none", "path", "modified", "accessed", "created"] }
+    },
+    {
+      "long": "--pre-glob",
+      "description": "Restrict preprocessing to paths matching a glob",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--pre",
+      "description": "Search output of a preprocessor",
+      "takes_value": true,
+      "value_type": { "type": "Command" }
+    },
+    {
+      "long": "--engine",
+      "description": "Choose a regular expression engine",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["default", "pcre2", "auto"] }
+    },
+    {
+      "long": "--dfa-size-limit",
+      "description": "Set the DFA size limit",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--regex-size-limit",
+      "description": "Limit the size of compiled regular expressions",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--colors",
+      "description": "Configure output colors and styles",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--field-context-separator",
+      "description": "Separate fields in context lines",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--field-match-separator",
+      "description": "Separate fields in matching lines",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--path-separator",
+      "description": "Set the output path separator",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--hostname-bin",
+      "description": "Set the command for obtaining the hostname",
+      "takes_value": true,
+      "value_type": { "type": "Command" }
+    },
+    {
+      "long": "--hyperlink-format",
+      "description": "Set the hyperlink format",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--generate",
+      "description": "Generate documentation or shell completions",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": ["man", "complete-bash", "complete-zsh", "complete-fish", "complete-powershell", "complete-nushell"]
+      }
+    },
+    {
+      "long": "--in",
+      "description": "Read input paths from a file",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "File", "data": {} }
+    },
+    {
+      "long": "--in0",
+      "description": "Read NUL-separated input paths from a file",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "File", "data": {} }
+    },
+    {
+      "long": "--max-bytes",
+      "description": "Set the maximum number of bytes to search",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
+    {
       "short": "-a",
       "long": "--text",
       "description": "Search binary files as text"

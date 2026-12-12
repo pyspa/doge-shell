@@ -394,6 +394,29 @@ async fn operand_triggers_distinguish_option_values_patterns_and_exhausted_argum
         ("rg -e=word ", ".txt"),
         ("rg -d 2 ", ""),
         ("rg -iG*.md ", ""),
+        ("rg --iglob foo ", ""),
+        ("rg --iglob=foo ", ""),
+        ("rg --sort path ", ""),
+        ("rg --sortr=modified ", ""),
+        ("rg --iglob -- ", ""),
+        ("sudo rg --iglob 2>out -e ", ""),
+        ("rg --iglob foo word ", ".txt"),
+        ("rg -- --iglob ", ".txt"),
+        ("grep --include foo ", ""),
+        ("grep --include=foo ", ""),
+        ("grep --exclude-dir repo ", ""),
+        if cfg!(target_os = "macos") {
+            ("grep --include-dir ", "")
+        } else {
+            ("grep --exclude-from ", ".txt")
+        },
+        if cfg!(target_os = "macos") {
+            ("grep --include-dir=", "")
+        } else {
+            ("grep --exclude-from=", ".txt")
+        },
+        ("grep --include -e ", ""),
+        ("grep --include foo -e pattern ", ".txt"),
         ("grep -q ", ""),
         ("grep -R ", ""),
         ("grep -s ", ""),

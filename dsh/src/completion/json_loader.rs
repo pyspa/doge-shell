@@ -514,9 +514,17 @@ impl JsonCompletionLoader {
 /// `-C NUM` consumes a word but `--context[=NUM]` does not.
 fn apple_grep_definition(mut completion: CommandCompletion) -> CommandCompletion {
     let options = &mut completion.global_options;
-    options.retain(|opt| !matches!(opt.short.as_deref(), Some("-P" | "-T")));
+    options.retain(|opt| {
+        !matches!(opt.short.as_deref(), Some("-P" | "-T")) && !opt.matches_name("--exclude-from")
+    });
     let mut extra = Vec::new();
     for option in options.iter_mut() {
+        if option.matches_name("--exclude-dir") {
+            let mut include = option.clone();
+            include.long = Some("--include-dir".into());
+            include.description = Some("Search directories matching a glob".into());
+            extra.push(include);
+        }
         match option.short.as_deref() {
             Some("-C") => {
                 let mut long = option.clone();

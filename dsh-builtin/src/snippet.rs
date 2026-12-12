@@ -254,13 +254,13 @@ fn edit_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitSt
         // Open the command in external editor
         match proxy.open_editor(&snippet.command, "sh") {
             Ok(new_command) => {
-                let new_command = new_command.trim();
-                if new_command.is_empty() {
+                // Whitespace can be shell data, including a final escaped space.
+                if new_command.trim().is_empty() {
                     ctx.write_stderr("snippet: command cannot be empty").ok();
                     return ExitStatus::ExitedWith(1);
                 }
                 if new_command != snippet.command {
-                    if proxy.update_snippet(name, new_command, snippet.description.as_deref()) {
+                    if proxy.update_snippet(name, &new_command, snippet.description.as_deref()) {
                         ctx.write_stdout(&format!("✓ Updated snippet: {name}")).ok();
                     } else {
                         ctx.write_stderr(&format!("snippet: failed to update snippet '{name}'"))
@@ -328,6 +328,32 @@ mod tests {
 
         let result = add_snippet(&ctx, "invalid name", "command", None, &mut proxy);
         assert_eq!(result, ExitStatus::ExitedWith(1));
+    }
+
+    #[test]
+    fn edit_preserves_shell_whitespace_and_rejects_blank_or_failed_edits() {
+        let pid = nix::unistd::getpid();
+        let ctx = Context::new_safe(pid, pid, false);
+        let original = "  echo value\\ ";
+        let edited = "\techo changed\\ \n\n";
+        let mut proxy = TestShellProxy::default();
+        proxy.add_snippet("test".into(), original.into(), Some("description".into()));
+
+        for (response, status, expected) in [
+            (Some(original), 0, original),
+            (Some(edited), 0, edited),
+            (Some("  \n\t"), 1, edited),
+            (None, 1, edited),
+        ] {
+            proxy.open_editor_response = response.map(str::to_owned);
+            assert_eq!(
+                edit_snippet(&ctx, "test", &mut proxy),
+                ExitStatus::ExitedWith(status)
+            );
+            let saved = proxy.get_snippet("test").unwrap();
+            assert_eq!(saved.command, expected);
+            assert_eq!(saved.description.as_deref(), Some("description"));
+        }
     }
 
     #[test]

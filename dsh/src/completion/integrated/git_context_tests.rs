@@ -173,6 +173,29 @@ fn operand_triggers_ignore_later_options_redirects_and_option_values() {
         ("git switch -f zzprobe", "git.branch"),
         ("git switch --conflict diff3 zzprobe", "git.branch"),
         ("git checkout -d zzprobe", "git.revision"),
+        (
+            "git checkout --detach --no-detach zzprobe",
+            "git.checkout_target",
+        ),
+        ("git checkout --no-detach -d zzprobe", "git.revision"),
+        (
+            "git checkout -qd --no-detach zzprobe",
+            "git.checkout_target",
+        ),
+        (
+            "git checkout -d --no-detach --detach zzprobe",
+            "git.revision",
+        ),
+        ("git checkout --detach zzprobe --no-detach", "git.revision"),
+        ("git checkout -d 2> --no-detach zzprobe", "git.revision"),
+        (
+            "git checkout -d --conflict --no-detach zzprobe",
+            "git.revision",
+        ),
+        ("git checkout -b topic --no-detach zzprobe", "git.revision"),
+        ("git switch --detach --no-detach zzprobe", "git.branch"),
+        ("git switch --no-detach --detach zzprobe", "git.revision"),
+        ("git switch -d zzprobe -- --no-detach", "git.revision"),
         ("git checkout -qb topic zzprobe", "git.revision"),
         ("git switch --no-guess zzprobe", "git.branch"),
         ("git switch -c topic zzprobe", "git.revision"),
@@ -264,6 +287,16 @@ async fn operand_triggers_keep_matching_files_out_of_branch_and_start_point_resu
     engine.set_notifier(tx);
     for (input, expected, suffix) in [
         ("git switch -f zzprobe", "zzprobe-branch", "-branch"),
+        (
+            "git checkout --no-detach --detach zzprobe",
+            "zzprobe-branch",
+            "-branch",
+        ),
+        (
+            "git switch -d --no-detach zzprobe",
+            "zzprobe-branch",
+            "-branch",
+        ),
         ("git checkout -b topic zzprobe", "zzprobe-branch", "-branch"),
         (
             "sudo git -C . switch -C topic zzprobe",
@@ -289,6 +322,27 @@ async fn operand_triggers_keep_matching_files_out_of_branch_and_start_point_resu
         assert_eq!(
             engine.ghost_completion(input, input.len(), root, None),
             Some(format!("{input}{suffix}"))
+        );
+    }
+    let input = "git checkout --detach --no-detach zzprobe";
+    let result = settle(&engine, &mut rx, input, root, "zzprobe-branch").await;
+    assert!(
+        result
+            .candidates
+            .iter()
+            .any(|c| c.text == "zzprobe.txt" && c.candidate_type.is_path()),
+        "{result:?}"
+    );
+    for (input, expected) in [
+        ("git checkout -d --no-de", "--no-detach"),
+        ("git switch --detach --no-de", "--no-detach"),
+        ("git checkout -d --no-detach --det", "--detach"),
+        ("git switch --no-detach --detach --no-de", "--no-detach"),
+    ] {
+        let result = engine.complete(input, input.len(), root, 100, None).await;
+        assert!(
+            result.candidates.iter().any(|c| c.text == expected),
+            "{input}: {result:?}"
         );
     }
     // Both caches are warm. Implicit tracking cannot use a local name or HEAD.

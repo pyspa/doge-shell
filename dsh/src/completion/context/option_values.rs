@@ -224,11 +224,12 @@ impl ContextCorrector<'_> {
             {
                 let scoped = scan_scoped_options(definition, source);
                 let switch = parsed.subcommand_path[0] == "switch";
-                let has = |names: &[&str]| {
-                    scoped.used.iter().any(|&(i, _, name)| {
-                        i >= scoped.argument_word && i < source.cursor_word && names.contains(&name)
+                let flags = || {
+                    scoped.used.iter().filter_map(|&(i, _, name)| {
+                        (i >= scoped.argument_word && i < source.cursor_word).then_some(name)
                     })
                 };
+                let has = |names: &[&str]| flags().any(|name| names.contains(&name));
                 // Unlike checkout --orphan, switch --orphan takes no start point.
                 if switch && has(&["--orphan"]) {
                     return Some(CompletionContext::Exhausted);
@@ -246,7 +247,17 @@ impl ContextCorrector<'_> {
                         "--force-create",
                     ]);
                     let track = has(&["-t", "--track"]);
-                    if !create && !track && !has(&["-d", "--detach"]) {
+                    // A later --no-detach cancels -d/--detach without
+                    // cancelling a separate branch creation or tracking mode.
+                    let detach = flags()
+                        .rev()
+                        .find_map(|name| match name {
+                            "-d" | "--detach" => Some(true),
+                            "--no-detach" => Some(false),
+                            _ => None,
+                        })
+                        .unwrap_or(false);
+                    if !create && !track && !detach {
                         return None;
                     }
                     if index > 0 {

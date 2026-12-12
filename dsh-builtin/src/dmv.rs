@@ -441,12 +441,14 @@ fn generate_replacement(
     capture_regex: &Regex,
     replacement: &str,
 ) -> Result<Option<PathBuf>, String> {
-    let file_name = file_path
-        .file_name()
-        .ok_or("Invalid file path")?
-        .to_string_lossy();
-
-    let captures = match capture_regex.captures(&file_name) {
+    let file_name = file_path.file_name().ok_or("Invalid file path")?;
+    // Match the same text as the directory scan, but never construct a
+    // destination from a lossy capture, even with --force.
+    let text = file_name.to_string_lossy();
+    let captures = match capture_regex.captures(&text) {
+        Some(_) if file_name.to_str().is_none() => {
+            return Err(format!("Cannot rename non-UTF-8 filename: {file_name:?}"));
+        }
         Some(caps) => caps,
         None => return Ok(None), // No match
     };
@@ -590,6 +592,25 @@ mod tests {
         assert!(pattern_match("a", "?"));
         assert!(!pattern_match("ab", "?"));
         assert!(pattern_match("test", "t*t"));
+    }
+
+    #[test]
+    fn invalid_utf8_match_never_becomes_a_different_filename() {
+        use std::os::unix::ffi::OsStrExt;
+        let source = Path::new(std::ffi::OsStr::from_bytes(b"odd\xff.txt"));
+        let (_, pattern) = parse_pattern("(*).txt").unwrap();
+        let error = generate_replacement(source, &pattern, "$1.bak").unwrap_err();
+        assert!(error.contains("UTF-8"), "{error}");
+        let valid = Path::new("odd�.txt");
+        assert_eq!(
+            generate_replacement(valid, &pattern, "$1.bak").unwrap(),
+            Some(PathBuf::from("odd�.bak"))
+        );
+        let (_, other) = parse_pattern("(valid).txt").unwrap();
+        assert_eq!(
+            generate_replacement(source, &other, "$1.bak").unwrap(),
+            None
+        );
     }
 
     #[test]

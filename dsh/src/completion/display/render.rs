@@ -64,10 +64,9 @@ impl CompletionDisplay {
 
         if let (Some(start_row), Some(start_col)) = (self.display_start_row, self.display_start_col)
         {
-            let prompt_width = unicode_display_width(&self.prompt_text);
-            let input_width = unicode_display_width(&self.input_text);
-            let input_end_col = start_col + prompt_width as u16 + input_width as u16;
-            queue!(renderer, cursor::MoveTo(input_end_col, start_row))?;
+            // The report already points at the editing cursor, which may be
+            // in the middle of the input. It is not the prompt's origin.
+            queue!(renderer, cursor::MoveTo(start_col, start_row))?;
         }
 
         renderer.flush()?;
@@ -235,6 +234,10 @@ impl CompletionDisplay {
         Ok(())
     }
     pub fn clear_display(&mut self) -> Result<()> {
+        self.clear_display_to(&mut TerminalRenderer::new())
+    }
+
+    fn clear_display_to(&mut self, renderer: &mut impl Write) -> Result<()> {
         let Some(layout) = self.layout_cache.clone() else {
             return Ok(());
         };
@@ -243,8 +246,6 @@ impl CompletionDisplay {
             "Clearing completion display with {} rows",
             layout.total_rows
         );
-
-        let mut renderer = TerminalRenderer::new();
 
         // Include the detail line (if any) below the grid in the rows to clear.
         let rows_to_clear = layout.total_rows + self.detail_rows() as usize;
@@ -256,7 +257,7 @@ impl CompletionDisplay {
                 start_col, start_row
             );
 
-            queue!(renderer, cursor::MoveTo(start_col, start_row))?;
+            queue!(renderer, cursor::MoveTo(0, start_row))?;
             queue!(renderer, Clear(ClearType::CurrentLine))?;
 
             for i in 0..rows_to_clear {
@@ -268,14 +269,12 @@ impl CompletionDisplay {
                 debug!("Cleared completion line {}", i + 1);
             }
 
-            queue!(renderer, cursor::MoveTo(start_col, start_row))?;
+            // Full display draws the prompt from column zero. Redraw at
+            // that same origin, then restore the reported editing column.
+            queue!(renderer, cursor::MoveTo(0, start_row))?;
             queue!(renderer, Print(&self.prompt_text))?;
             queue!(renderer, Print(&self.input_text))?;
-
-            let prompt_width = unicode_display_width(&self.prompt_text);
-            let input_width = unicode_display_width(&self.input_text);
-            let input_end_col = start_col + prompt_width as u16 + input_width as u16;
-            queue!(renderer, cursor::MoveTo(input_end_col, start_row))?;
+            queue!(renderer, cursor::MoveTo(start_col, start_row))?;
         } else {
             debug!("Using fallback clear method");
 
@@ -310,6 +309,28 @@ impl CompletionDisplay {
 #[cfg(test)]
 mod safety_tests {
     use super::*;
+
+    #[test]
+    fn clearing_repaints_from_column_zero_and_restores_the_editing_cursor() {
+        for col in [0, 7, 13] {
+            let mut display = CompletionDisplay::new(
+                vec![Candidate::Basic("file".into())],
+                "🐕 < ".into(),
+                "echo ./f".into(),
+            );
+            let layout = display.force_layout(80);
+            // Showing one row at the bottom moves the input up one line.
+            display
+                .ensure_display_space(&layout, 30, &mut Vec::new(), || Ok((col, 29)))
+                .unwrap();
+            let mut output = Vec::new();
+            display.clear_display_to(&mut output).unwrap();
+            let expected = format!("\x1b[29;1H🐕 < echo ./f\x1b[29;{}H", col + 1);
+            assert!(output.ends_with(expected.as_bytes()));
+            assert_eq!(display.display_start_row, None);
+            assert_eq!(display.display_start_col, None);
+        }
+    }
 
     #[test]
     fn real_grid_message_and_detail_writers_escape_data_preserving_selection() {

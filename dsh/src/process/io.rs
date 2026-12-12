@@ -216,32 +216,30 @@ impl PtyMonitor {
         let mut observer_decoder = utf8_observer::Utf8ObserverDecoder::default();
 
         loop {
-            // Use timeout to avoid blocking indefinitely when PTY is closed
             let guard_result =
                 tokio::time::timeout(Duration::from_millis(100), self.inner.readable()).await;
 
-            let mut guard = match guard_result {
-                Ok(Ok(g)) => g,
+            let res = match guard_result {
+                Ok(Ok(mut guard)) => match guard.try_io(|inner| inner.get_ref().read(&mut buf)) {
+                    Ok(result) => result,
+                    Err(_would_block) => continue,
+                },
                 Ok(Err(e)) => {
                     // AsyncFd error - likely PTY was closed
                     tracing::debug!("PtyMonitor: AsyncFd error: {}", e);
                     break;
                 }
-                Err(_timeout) => {
-                    // Timeout - check if we can read without blocking (for draining)
-                    // This handles the case where PTY master is closed but data remains
-                    continue;
-                }
+                // A missed notification must not strand buffered bytes or EOF.
+                // The master is O_NONBLOCK, so an idle PTY just returns WouldBlock.
+                Err(_timeout) => self.inner.get_ref().read(&mut buf),
             };
 
-            let res = guard.try_io(|inner| inner.get_ref().read(&mut buf));
-
             match res {
-                Ok(Ok(0)) => {
+                Ok(0) => {
                     tracing::debug!("PtyMonitor: EOF detected");
                     break;
                 }
-                Ok(Ok(n)) => {
+                Ok(n) => {
                     tracing::debug!("PtyMonitor: Read {} bytes", n);
                     let data = &buf[..n];
                     let display_bytes = self.display_buffer.push_chunk(data);
@@ -261,31 +259,21 @@ impl PtyMonitor {
                         observer.append(ObservedStream::Stdout, &observer_decoder.push(data));
                     }
                 }
-                Ok(Err(e)) => {
-                    // Check for WouldBlock or EAGAIN (os error 11)
-                    // On Linux, EAGAIN == EWOULDBLOCK, but explicit check is safer
-                    let is_would_block = e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.raw_os_error() == Some(libc::EAGAIN);
-
-                    if is_would_block {
-                        // Clear readiness state and retry
-                        guard.clear_ready();
-                        continue;
-                    }
-                    // Check for EIO (OS error 5) which means EOF on Linux PTY
-                    if let Some(os_err) = e.raw_os_error()
-                        && os_err == 5
-                    {
-                        tracing::debug!("PtyMonitor: EIO detected (EOF)");
-                        break;
-                    }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => {
+                    tracing::debug!("PtyMonitor: EIO detected (EOF)");
+                    break;
+                }
+                Err(e) => {
                     tracing::error!("PtyMonitor: Error reading: {}", e);
                     return Err(e.into());
-                }
-                Err(_would_block) => {
-                    // try_io returned WouldBlock, resource not ready
-                    // guard.clear_ready() is called automatically by try_io on WouldBlock
-                    continue;
                 }
             }
         }

@@ -1,5 +1,7 @@
 # エージェント開発の改善と評価
 
+開発ガイドを直すときは、問題の依頼を `scripts/agent-context.py` で再現し、下の「Skill・routingの保守」「改善効果を測る」を使う。製品利用者向けの `dsh-*` を書く場合は [dsh-skill-authoring](../../dsh-skill-authoring/SKILL.md) も読む。
+
 ## ケース別の判断
 
 | ケース | 読む範囲・作業 | 正確性を保つ条件 |
@@ -27,9 +29,10 @@
 
 既存Skillに収まる修正は、そのSkillかreferenceへ戻す。独立したトリガー、固有の判断、繰り返し使う手順が揃う領域だけ新しいdomain Skillにする。routerに入口と実際の依頼文の回帰ケースを追加し、coreの常設公開数は増やさない。1回限りの作業記録や長いログはSkillへ入れない。
 
-- domain Skillには既定の読み先・固有の不変条件・検証候補を直接書く。task-map（routerのfallback索引）やpackage-mapを毎回読ませるポインタは置かない。回帰メモはtask-mapではなく、routerが返すSkillかinvariantに置く。
+- domain Skillには症状別の入口・固有の不変条件・検証候補を書く。広い OR 検索や package 全体のテストを初手に指定しない。調査はシンボルか単一のパスから始める。task-map・package-map は不明点の検索用に限る。
 - routeの `references` は、そのrouteの典型作業で毎回必要なものだけにする（例: 補完JSON追加にエンジンの不変条件を渡さない）。条件付きのreferenceはSkill本文に条件と一緒に書く。
 - routerはtopicだけでなく `--path` / `--changed`（再開・review packet）でも使われる。モジュールを追加・移動したら所有routeの `exact_paths` / `path_prefixes` を更新し、path caseを `routing-cases.json` に足す。prefixの重複は同点で両routeを返すので、既存prefixの内側にはexact pathを使う。
+- 別領域の長い語句に含まれる語は単独出現がある場合だけ加点する。誤誘導の再発は `max_routes: 1` や `forbidden_references`、境界をまたぐ正例は `expected_skills` と `required_references` で検出する。
 
 ## 改善効果を測る
 

@@ -1,6 +1,6 @@
 ---
 name: doge-shell-validation
-description: Use for doge-shell validation planning, smallest-test selection, 検証, 最小テスト, or cargo test selection. Chooses the narrowest cargo command from package names, task type, and crate boundaries.
+description: Select focused doge-shell tests and required checks for changed paths (検証・テスト選定).
 ---
 
 # Doge Shell Validation

@@ -5,8 +5,7 @@ description: Use for doge-shell notebook, markdown rendering, output history, tm
 
 # Doge Shell Notebook Markdown
 
-- Start with `rg -n "notebook|markdown|output history|out|tm|notebook_play|render" dsh-builtin/src dsh-types/src`.
-- Default read targets are `dsh-builtin/src/notebook_play.rs`, `dsh-builtin/src/markdown/`, `dsh-builtin/src/out.rs`, `dsh-builtin/src/tm.rs`, `dsh-types/src/notebook.rs`, and `dsh-types/src/output_history.rs`.
+- Under `dsh-builtin/src/`, start with `notebook_play.rs` for play, `runbook.rs` for runbooks, `out.rs` or `tm.rs` for display and `markdown/` for rendering.
 - Read [references/checklist.md](references/checklist.md) before changing rendered output or notebook block parsing.
-- Keep display formatting in `dsh-builtin/src/markdown/`, `dsh-builtin/src/out.rs`, or `dsh-builtin/src/tm.rs` unless shared data shapes prove involved.
-- Validate with `cargo test -p dsh-builtin`; add `cargo test -p dsh-types` only when notebook or output-history types change.
+- Keep formatting local to display code. For output selection see the newest-first rule in [terminal.md](../doge-shell-repo/references/invariants/terminal.md).
+- Test the affected command (e.g. `-p dsh-builtin --lib notebook_play::`). For data changes cover `dsh-types/src/notebook.rs` or `dsh-types/src/output_history.rs` in `dsh-types`.

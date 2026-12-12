@@ -26,6 +26,7 @@
         "PID ownership",
         "PGID ownership",
         "background job",
+        "background job completion",
         "ジョブ制御",
         "バックグラウンド"
       ],
@@ -122,6 +123,8 @@
         "LocalSpec",
         "family_for",
         "補完定義",
+        "補完JSON",
+        "補完 JSON",
         "completion",
         "completion for",
         "補完を追加"
@@ -152,10 +155,13 @@
       "risk": "normal",
       "terms": [
         "ghost text",
+        "ゴーストテキスト",
         "suggestion",
         "TAB completion",
+        "TAB completion for",
         "タブ補完",
         "user completion",
+        "user completion for",
         "ユーザー補完",
         "completion engine",
         "completion menu",
@@ -463,9 +469,7 @@
       "skills": [
         "doge-shell-builtin-commands"
       ],
-      "references": [
-        "docs/ai/skills/doge-shell-repo/references/invariants/execution.md"
-      ]
+      "references": []
     },
     {
       "id": "cron",
@@ -500,12 +504,14 @@
       "risk": "normal",
       "terms": [
         "chatgpt",
+        "OpenAI client",
         "MCP tool",
         "AI chat hooks",
         "skill_manage",
         "chat",
         "チャット",
         "system prompt",
+        "システムプロンプト",
         "skill mention",
         "runtime skill",
         "MCP"
@@ -581,6 +587,7 @@
       ],
       "exact_paths": [
         "dsh/src/repl/repl_ai.rs",
+        "dsh/src/argument_explainer.rs",
         "dsh-builtin/src/commit_ai.rs",
         "dsh-types/src/quick_fix.rs"
       ],
@@ -650,8 +657,10 @@
         "agent guidance",
         "SKILL.md",
         "agent routing",
+        "agent-context.py",
         "AGENTS.md",
         "CLAUDE.md",
+        "AIエージェントで開発",
         "AIコーディングエージェントで開発",
         "AIコーディングエージェントのトークン使用効率",
         "AIコーディングエージェントの実装",
@@ -665,15 +674,18 @@
         "docs/ai/agent-routing.json",
         "scripts/agent_routing.py",
         "scripts/agent-context.py",
+        "scripts/agent-fast-check.py",
+        "scripts/check-ai-guidance.sh",
+        "scripts/check-project-skill-surface.py",
+        "scripts/install-runtime-skills.sh",
         "scripts/eval-agent-routing.py",
         "scripts/check-agent-context-budget.py"
       ],
       "path_prefixes": [
-        "docs/ai/skills/",
-        "docs/ai/evals/"
+        "docs/ai/"
       ],
       "skills": [
-        "dsh-skill-authoring"
+        "doge-shell-repo"
       ],
       "references": [
         "docs/ai/skills/doge-shell-repo/references/agent-efficiency.md"

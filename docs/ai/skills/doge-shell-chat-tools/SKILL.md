@@ -5,8 +5,7 @@ description: Use for doge-shell `!` chat, chatgpt, MCP client, chat tool, runtim
 
 # Doge Shell Chat Tools
 
-- Start with `rg -n "chat|skill|tool|tool_call|MCP|OpenAI|environment snapshot" dsh-builtin/src/chatgpt dsh-builtin/src/mcp.rs dsh-openai/src dsh-types/src/mcp.rs`.
-- Read [../doge-shell-repo/references/ai-architecture.md](../doge-shell-repo/references/ai-architecture.md) first: it points to `docs/design/ai/`, the canonical policy for the AI features, including what must not be reimplemented.
-- Default read targets are `dsh-builtin/src/chatgpt/`, `dsh-builtin/src/mcp.rs`, `dsh-openai/src/`, and `dsh-types/src/mcp.rs`. `serve` is [doge-shell-serve-web](../doge-shell-serve-web/SKILL.md); `doctor` is [doge-shell-builtin-commands](../doge-shell-builtin-commands/SKILL.md).
+- Under `dsh-builtin/src/chatgpt/`, start with `prompt.rs` for prompt assembly, `session/` for session state, or the specific handler in `tool/`. For MCP client state see `dsh-builtin/src/mcp.rs`, protocol types `dsh-types/src/mcp.rs`, provider client `dsh-openai/src/`.
+- Use [AI architecture](../doge-shell-repo/references/ai-architecture.md) to find the product policy. For `serve` use [serve-web](../doge-shell-serve-web/SKILL.md), for `doctor` use [builtin-commands](../doge-shell-builtin-commands/SKILL.md).
 - Skills live in `dsh-builtin/src/chatgpt/skills/` (loading, usage counters) and `dsh-builtin/src/chatgpt/tool/skill.rs` (the `skill_manage` tool); AI chat hooks live in `dsh-builtin/src/chatgpt/hooks/`.
-- Validate with `cargo test -p dsh-builtin`; add `cargo test -p dsh-openai` or `cargo test -p dsh-types` only when those crates change.
+- Start with the changed module in `dsh-builtin` (e.g. `--lib chatgpt::skills` or `--lib mcp::`). Cover changed client and protocol contracts in `dsh-openai` and `dsh-types` respectively.

@@ -22,19 +22,26 @@ def main():
         skills = {skill["name"] for route in routes for skill in route["skills"]}
         skill_paths_valid = all(skill["path"] == f"docs/ai/skills/{skill['name']}/SKILL.md" for route in routes for skill in route["skills"])
         refs = {ref for route in routes for ref in route["references"]}
+        missing_skills = set(case.get("expected_skills", [])) - skills
+        missing_refs = set(case.get("required_references", [])) - refs
+        unwanted_refs = set(case.get("forbidden_references", [])) & refs
         valid = (routes[0]["id"] == case["expected_primary_route"]
                  and ("expected_risk" not in case or result["risk"] == case["expected_risk"])
-                 and set(case.get("expected_skills", [])) <= skills
+                 and not missing_skills
                  and skill_paths_valid
-                 and set(case.get("required_references", [])) <= refs
+                 and not missing_refs and not unwanted_refs
                  and len(routes) <= case.get("max_routes", 2)
                  and result == route_context(manifest, case.get("topic", ""), case.get("paths", [])))
         if valid:
             passed += 1
         else:
-            errors.append(f"{case['id']}: expected {case['expected_primary_route']} "
+            errors.append(f"{case['id']}: expected {case['expected_primary_route']} (max {case.get('max_routes', 2)}) "
                           f"(risk {case.get('expected_risk', 'any')}), got {[r['id'] for r in routes]} "
                           f"(risk {result['risk']})")
+            if missing_skills or missing_refs:
+                errors.append(f"  missing: {sorted(missing_skills | missing_refs)}")
+            if unwanted_refs:
+                errors.append(f"  unexpected references: {sorted(unwanted_refs)}")
     if errors:
         print("\n".join(errors), file=sys.stderr)
     print(f"routing eval: {passed}/{len(cases)} passed")

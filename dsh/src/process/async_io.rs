@@ -132,10 +132,13 @@ impl AsyncWrite for AsyncPtyMasterWriter {
 #[cfg(test)]
 mod tests {
     use super::{AsyncPtyMasterWriter, AsyncStdin};
+    use crate::completion::isolation_tests::run_isolated;
     use crate::process::Pty;
     use nix::fcntl::{FcntlArg, OFlag, fcntl};
     use std::os::fd::AsFd;
 
+    // Run both immediate EOF checks in isolated processes. A concurrent
+    // fork can hold a copy of the writer until exec even with CLOEXEC.
     fn nonblocking_pipe() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
         let (read, write) = crate::process::io::cloexec_pipe().expect("create close-on-exec pipe");
         for fd in [&read, &write] {
@@ -169,6 +172,12 @@ mod tests {
         use std::time::Duration;
         use tokio::io::AsyncWriteExt;
 
+        if run_isolated(
+            module_path!(),
+            "registered_writer_delivers_bytes_and_closes_its_owned_pipe",
+        ) {
+            return;
+        }
         let (read_fd, write_fd) = nonblocking_pipe();
         let mut writer = AsyncPtyMasterWriter::new(std::fs::File::from(write_fd))
             .expect("register owned writer");
@@ -191,6 +200,12 @@ mod tests {
 
     #[test]
     fn registration_failure_returns_io_error_and_closes_owned_writer() {
+        if run_isolated(
+            module_path!(),
+            "registration_failure_returns_io_error_and_closes_owned_writer",
+        ) {
+            return;
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .build()

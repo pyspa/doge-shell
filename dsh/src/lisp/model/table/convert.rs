@@ -87,10 +87,20 @@ impl Table {
         Ok(table)
     }
 
-    /// Creates a table from a CSV string.
+    /// Creates a table from CSV, rejecting duplicate headers before a later
+    /// cell can overwrite an earlier one in a name-keyed record.
     pub fn from_csv(csv_str: &str) -> Result<Self, String> {
         let mut rdr = csv::Reader::from_reader(csv_str.as_bytes());
-        let headers = rdr.headers().map_err(|e| e.to_string())?.clone();
+        let headers = rdr.headers().map_err(|e| e.to_string())?;
+        let mut positions = std::collections::HashMap::new();
+        for (index, header) in headers.iter().enumerate() {
+            let position = index + 1;
+            if let Some(first) = positions.insert(header, position) {
+                return Err(format!(
+                    "duplicate CSV header {header:?} at columns {first} and {position}"
+                ));
+            }
+        }
 
         let columns: Vec<String> = headers.iter().map(|h| h.to_string()).collect();
         let mut table = Self::new(columns.clone());

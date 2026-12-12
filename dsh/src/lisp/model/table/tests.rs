@@ -434,6 +434,24 @@ fn test_table_aggregates_on_missing_or_nonnumeric_column() {
 }
 
 #[test]
+fn csv_rejects_duplicate_headers_before_reading_records() {
+    for (csv, header, positions) in [
+        ("id,id\nleft,right\n", "id", "1 and 2"),
+        ("code,\"a,b\",name,\"a,b\"\n", "a,b", "2 and 4"),
+        (",other,\nonly-one-field\n", "", "1 and 3"),
+    ] {
+        let error = Table::from_csv(csv).unwrap_err();
+        assert!(
+            error.contains(&format!("duplicate CSV header {header:?}")),
+            "{error}"
+        );
+        assert!(error.contains(positions), "{error}");
+    }
+    let distinct = Table::from_csv("id,ID\nleft,right\n").unwrap();
+    assert_eq!(distinct.to_csv().unwrap(), "id,ID\nleft,right\n");
+}
+
+#[test]
 fn test_table_csv_roundtrip() {
     let csv = "name,age,active\nAlice,30,true\nBob,25.5,false\n";
     let table = Table::from_csv(csv).expect("Failed to parse CSV");

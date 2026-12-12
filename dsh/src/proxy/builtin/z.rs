@@ -1,8 +1,9 @@
 //! Z (directory jump) command handler.
 
 use crate::shell::Shell;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dsh_builtin::ShellProxy;
+use dsh_builtin::shell_capabilities::SavedEntryCapability;
 use dsh_frecency::SortMethod;
 use dsh_types::Context;
 
@@ -99,7 +100,10 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                     anyhow::bail!("usage: z remove <alias>");
                 }
                 let alias = &argv[2];
-                if shell.remove_dir_alias(alias) {
+                if shell
+                    .try_remove_dir_alias(alias)
+                    .context("cannot access directory alias database")?
+                {
                     ctx.write_stdout(&format!("✓ Removed alias: {}", alias))?;
                 } else {
                     anyhow::bail!("remove: no alias named '{alias}'");
@@ -107,7 +111,9 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                 return Ok(());
             }
             "aliases" | "alias" => {
-                let aliases = shell.list_dir_aliases();
+                let aliases = shell
+                    .try_list_dir_aliases()
+                    .context("cannot access directory alias database")?;
                 if aliases.is_empty() {
                     ctx.write_stdout(
                         "No directory aliases defined. Use 'z add <alias> [path]' to create one.",
@@ -137,7 +143,9 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
 
     // Check for alias match first
     if !query.is_empty()
-        && let Some(alias_path) = shell.get_dir_alias(&query)
+        && let Some(alias_path) = shell
+            .try_get_dir_alias(&query)
+            .context("cannot access directory alias database")?
     {
         if list {
             ctx.write_stdout(&alias_path)?;

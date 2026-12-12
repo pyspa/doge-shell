@@ -239,6 +239,19 @@ impl<T: ShellProxy + ?Sized> ShellEnvironment for T {
     }
 }
 
+/// Read and remove saved entries without conflating database errors with absence.
+pub trait SavedEntryCapability {
+    fn try_list_snippets(&self) -> Result<Vec<Snippet>>;
+    fn try_get_snippet(&self, name: &str) -> Result<Option<Snippet>>;
+    fn try_remove_snippet(&mut self, name: &str) -> Result<bool>;
+    fn try_list_bookmarks(&self) -> Result<Vec<(String, String, i64)>>;
+    fn try_get_bookmark(&self, name: &str) -> Result<Option<(String, i64)>>;
+    fn try_remove_bookmark(&mut self, name: &str) -> Result<bool>;
+    fn try_list_dir_aliases(&self) -> Result<Vec<(String, String)>>;
+    fn try_get_dir_alias(&self, name: &str) -> Result<Option<String>>;
+    fn try_remove_dir_alias(&mut self, name: &str) -> Result<bool>;
+}
+
 /// Output history, command blocks, snippets, bookmarks, and session history.
 pub trait ShellSessionData {
     fn save_output_history(&mut self, entry: OutputEntry);

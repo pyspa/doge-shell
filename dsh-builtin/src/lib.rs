@@ -222,6 +222,7 @@ pub trait ShellProxy:
     + shell_capabilities::EffectiveConfigCapability
     + shell_capabilities::ShellOptionCapability
     + shell_capabilities::ReadCapability
+    + shell_capabilities::SavedEntryCapability
     + shell_capabilities::ProcessEnvironmentCapability
 {
     /// Initiates shell exit process

@@ -8,6 +8,7 @@
 //! That is a restructuring, not a relocation, and it belongs with the
 //! bookmark/dir-alias/snippet CRUD dedup rather than with a mechanical split.
 use super::*;
+use dsh_builtin::shell_capabilities::SavedEntryCapability;
 
 impl ShellProxy for Shell {
     fn exit_shell(&mut self) {
@@ -561,29 +562,15 @@ impl ShellProxy for Shell {
     }
 
     fn remove_snippet(&mut self, name: &str) -> bool {
-        crate::snippet::SnippetManager::open_default()
-            .is_some_and(|manager| manager.remove(name).unwrap_or(false))
+        self.try_remove_snippet(name).unwrap_or_default()
     }
 
     fn list_snippets(&self) -> Vec<dsh_types::snippet::Snippet> {
-        crate::snippet::SnippetManager::open_default()
-            .map(|manager| {
-                manager
-                    .list()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(to_wire_snippet)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.try_list_snippets().unwrap_or_default()
     }
 
     fn get_snippet(&self, name: &str) -> Option<dsh_types::snippet::Snippet> {
-        crate::snippet::SnippetManager::open_default()?
-            .get(name)
-            .ok()
-            .flatten()
-            .map(to_wire_snippet)
+        self.try_get_snippet(name).unwrap_or_default()
     }
 
     fn update_snippet(&mut self, name: &str, command: &str, description: Option<&str>) -> bool {
@@ -615,66 +602,15 @@ impl ShellProxy for Shell {
     }
 
     fn remove_bookmark(&mut self, name: &str) -> bool {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    conn.execute(
-                        "DELETE FROM bookmarks WHERE name = ?1",
-                        rusqlite::params![name],
-                    )
-                    .map(|c| c > 0)
-                    .unwrap_or(false)
-                }
-                Err(_) => false,
-            },
-            Err(_) => false,
-        }
+        self.try_remove_bookmark(name).unwrap_or_default()
     }
 
     fn list_bookmarks(&self) -> Vec<(String, String, i64)> {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    let mut stmt = match conn.prepare(
-                        "SELECT name, command, use_count FROM bookmarks ORDER BY use_count DESC, name ASC",
-                    ) {
-                        Ok(s) => s,
-                        Err(_) => return Vec::new(),
-                    };
-                    let rows = stmt.query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, i64>(2)?,
-                        ))
-                    });
-                    rows.map(|r| r.filter_map(|r| r.ok()).collect())
-                        .unwrap_or_default()
-                }
-                Err(_) => Vec::new(),
-            },
-            Err(_) => Vec::new(),
-        }
+        self.try_list_bookmarks().unwrap_or_default()
     }
 
     fn get_bookmark(&self, name: &str) -> Option<(String, i64)> {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    conn.query_row(
-                        "SELECT command, use_count FROM bookmarks WHERE name = ?1",
-                        rusqlite::params![name],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-                    )
-                    .ok()
-                }
-                Err(_) => None,
-            },
-            Err(_) => None,
-        }
+        self.try_get_bookmark(name).unwrap_or_default()
     }
 
     fn record_bookmark_use(&mut self, name: &str) {
@@ -711,61 +647,15 @@ impl ShellProxy for Shell {
     }
 
     fn remove_dir_alias(&mut self, name: &str) -> bool {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    conn.execute(
-                        "DELETE FROM dir_aliases WHERE name = ?1",
-                        rusqlite::params![name],
-                    )
-                    .map(|c| c > 0)
-                    .unwrap_or(false)
-                }
-                Err(_) => false,
-            },
-            Err(_) => false,
-        }
+        self.try_remove_dir_alias(name).unwrap_or_default()
     }
 
     fn list_dir_aliases(&self) -> Vec<(String, String)> {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    let mut stmt =
-                        match conn.prepare("SELECT name, path FROM dir_aliases ORDER BY name") {
-                            Ok(s) => s,
-                            Err(_) => return Vec::new(),
-                        };
-                    let rows = stmt.query_map([], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    });
-                    rows.map(|r| r.filter_map(|r| r.ok()).collect())
-                        .unwrap_or_default()
-                }
-                Err(_) => Vec::new(),
-            },
-            Err(_) => Vec::new(),
-        }
+        self.try_list_dir_aliases().unwrap_or_default()
     }
 
     fn get_dir_alias(&self, name: &str) -> Option<String> {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    conn.query_row(
-                        "SELECT path FROM dir_aliases WHERE name = ?1",
-                        rusqlite::params![name],
-                        |row| row.get(0),
-                    )
-                    .ok()
-                }
-                Err(_) => None,
-            },
-            Err(_) => None,
-        }
+        self.try_get_dir_alias(name).unwrap_or_default()
     }
 }
 

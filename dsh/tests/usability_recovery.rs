@@ -40,6 +40,88 @@ fn history_path(dir: &TempDir) -> PathBuf {
 }
 
 #[test]
+fn saved_commands_report_database_errors_instead_of_missing_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data/dogesh");
+    for file in ["dsh.db", "dsh_snippets.db"] {
+        std::fs::create_dir_all(data.join(file)).unwrap();
+    }
+    for script in [
+        "snippet list",
+        "snippet example",
+        "snippet run example",
+        "snippet remove example",
+        "bookmark list",
+        "bookmark example",
+        "bookmark run example",
+        "bookmark remove example",
+        "z aliases",
+        "z example",
+        "z rm example",
+    ] {
+        let output = command(&dir, script);
+        assert!(!output.status.success(), "{script}: {output:?}");
+        assert!(output.stdout.is_empty(), "{script}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("database"),
+            "{script}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn saved_commands_do_not_skip_unreadable_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data/dogesh");
+    std::fs::create_dir_all(&data).unwrap();
+    for (file, sql) in [
+        (
+            "dsh.db",
+            "INSERT INTO bookmarks (name, command, created_at) VALUES ('bad', X'FF', 0);
+            INSERT INTO dir_aliases (name, path) VALUES ('bad', X'FF');",
+        ),
+        (
+            "dsh_snippets.db",
+            "INSERT INTO snippets (name, command, created_at) VALUES ('bad', X'FF', 0);",
+        ),
+    ] {
+        let db = doge_shell::db::Db::new(data.join(file)).unwrap();
+        db.get_connection().execute_batch(sql).unwrap();
+    }
+    for script in [
+        "snippet list",
+        "snippet bad",
+        "bookmark list",
+        "bookmark bad",
+        "z aliases",
+        "z bad",
+    ] {
+        let output = command(&dir, script);
+        assert!(!output.status.success(), "{script}: {output:?}");
+        assert!(output.stdout.is_empty(), "{script}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("database"),
+            "{script}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn empty_saved_command_stores_still_list_successfully() {
+    let dir = tempfile::tempdir().unwrap();
+    for (script, message) in [
+        ("snippet list", "No snippets defined"),
+        ("bookmark list", "No bookmarks defined"),
+        ("z aliases", "No directory aliases defined"),
+    ] {
+        let output = command(&dir, script);
+        assert!(output.status.success(), "{script}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(message));
+        assert!(output.stderr.is_empty(), "{script}: {output:?}");
+    }
+}
+
+#[test]
 fn command_mode_queries_saved_history_without_recording_the_query() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("fish_history");

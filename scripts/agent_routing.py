@@ -12,6 +12,7 @@ Scoring (deterministic):
   - multi-word term     +30
   - single token term   +10
 
+Longer phrases take precedence over terms they contain in other routes.
 Single generic words (``job``, ``process``, ``shell``, ...) score nothing
 on their own, so a vague topic falls back to ``repo-general`` instead of
 over-routing. Results sort by score descending, ties by route id lexical
@@ -21,6 +22,7 @@ order; the top 2 win, stretching to 3 only on a tie at the boundary.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 EXACT_PATH_SCORE = 120
@@ -97,48 +99,46 @@ def is_multi_word(term: str) -> bool:
     return " " in term.strip() and len(term.strip().split()) > 1
 
 
-def _is_ascii_word(char: str) -> bool:
-    return char.isascii() and (char.isalnum() or char == "_")
+def term_pattern(term: str) -> re.Pattern[str]:
+    """Bound short names and English phrases while allowing adjacent CJK text."""
+    pattern = re.escape(term.casefold())
+    if term.isascii() and (is_multi_word(term) or (term.isalpha() and len(term) <= 4)):
+        pattern = rf"(?<!\w){pattern}(?!\w)"
+    return re.compile(pattern, re.ASCII)
 
 
-def term_hit(folded_topic: str, term: str) -> bool:
-    """True when a term matches the casefolded topic.
-
-    Short ASCII alphabetic terms (``wait``, ``fg``, ``AST``, ``PTY``)
-    only match on word boundaries, so prose like ``config`` or ``debug``
-    never routes to execution semantics. Longer, symbolic, and non-ASCII
-    terms (``wait -n``, ``$!``, ``ジョブ制御``) use plain substring
-    matching, since CJK prose has no word separators.
-    """
-    folded = term.casefold()
-    if not folded:
-        return False
-    if term.isascii() and term.isalpha() and len(term) <= 4:
-        # Boundary-aware scan without regex word classes, which misbehave
-        # around non-ASCII prose.
-        for index in range(len(folded_topic) - len(folded) + 1):
-            if folded_topic[index : index + len(folded)] != folded:
-                continue
-            before = folded_topic[index - 1] if index > 0 else " "
-            after = folded_topic[index + len(folded)] if index + len(folded) < len(folded_topic) else " "
-            # Only ASCII word characters count as a boundary break, so a
-            # term glued to CJK prose ("cronが", "fgで") still matches.
-            if not _is_ascii_word(before) and not _is_ascii_word(after):
-                return True
-        return False
-    return folded in folded_topic
+def topic_terms(routes: list[dict], topic: str) -> dict[str, list[str]]:
+    """Score each term once if any occurrence is independent of other routes."""
+    hits = [
+        (route["id"], term, match.start(), match.end())
+        for route in routes
+        for term in route.get("terms", [])
+        if term and term.casefold().strip() not in STOPWORDS
+        for match in term_pattern(term).finditer(topic)
+    ]
+    matches = {route["id"]: [] for route in routes}
+    for owner, term, start, end in hits:
+        if term in matches[owner]:
+            continue
+        # Only the exact occurrence inside another phrase is redundant.
+        # In "user completion and fuser completion" keep the second completion.
+        covered = any(
+            other != owner and left <= start and end <= right and right - left > end - start
+            for other, _, left, right in hits
+        )
+        if not covered:
+            matches[owner].append(term)
+    return matches
 
 
-def score_route(route: dict, topic: str, paths: list[str]) -> tuple[int, list[str], list[str]]:
-    """Score one route. Returns (score, matched_terms, matched_paths)."""
-    score = 0
-    matched_terms: list[str] = []
+def score_route(route: dict, terms: list[str], paths: list[str]) -> tuple[int, list[str]]:
+    """Score matched terms and independent path hints."""
+    score = sum(MULTI_WORD_TERM_SCORE if is_multi_word(term) else SINGLE_TERM_SCORE for term in terms)
     matched_paths: list[str] = []
-    wanted = [normalize_path(path) for path in paths]
 
     for exact in route.get("exact_paths", []):
         norm = normalize_path(exact)
-        if norm and norm in wanted:
+        if norm and norm in paths:
             score += EXACT_PATH_SCORE
             matched_paths.append(norm)
 
@@ -148,25 +148,12 @@ def score_route(route: dict, topic: str, paths: list[str]) -> tuple[int, list[st
             continue
         if not norm.endswith("/"):
             norm += "/"
-        for candidate in wanted:
+        for candidate in paths:
             if candidate.startswith(norm) and candidate not in matched_paths:
                 score += PATH_PREFIX_SCORE
                 matched_paths.append(candidate)
 
-    for term in route.get("terms", []):
-        if not term_hit(topic, term):
-            continue
-        stripped = term.casefold().strip()
-        if not is_multi_word(term) and stripped in STOPWORDS:
-            continue
-        if is_multi_word(term):
-            score += MULTI_WORD_TERM_SCORE
-            matched_terms.append(term)
-        else:
-            score += SINGLE_TERM_SCORE
-            matched_terms.append(term)
-
-    return score, matched_terms, matched_paths
+    return score, matched_paths
 
 
 def route_context(
@@ -176,12 +163,14 @@ def route_context(
     limit: int = MAX_ROUTES,
 ) -> dict:
     """Route a task to narrow skills. Pure function of its inputs."""
-    folded = normalize_topic(topic)
-    wanted = [normalize_path(path) for path in paths if normalize_path(path)]
+    routes = manifest.get("routes", [])
+    matches = topic_terms(routes, normalize_topic(topic))
+    wanted = [normalize_path(path) for path in paths]
 
     scored = []
-    for route in manifest.get("routes", []):
-        score, terms, matched = score_route(route, folded, wanted)
+    for route in routes:
+        terms = matches[route["id"]]
+        score, matched = score_route(route, terms, wanted)
         if score > 0:
             scored.append(
                 {

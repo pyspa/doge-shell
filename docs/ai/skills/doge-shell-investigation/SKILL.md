@@ -1,6 +1,6 @@
 ---
 name: doge-shell-investigation
-description: Use for investigation, audit, root-cause analysis, performance inspection, 調査, 監査, 原因調査, or 性能確認 in doge-shell before editing. Keeps work read-only first, avoids broad tests early, and narrows likely files.
+description: Trace doge-shell bugs, performance issues and root causes before editing (調査・監査・原因分析).
 ---
 
 # Doge Shell Investigation

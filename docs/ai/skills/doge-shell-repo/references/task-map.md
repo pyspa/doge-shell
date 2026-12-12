@@ -44,7 +44,7 @@ routerが使えない・`repo-general` のときに該当節を検索する索�
   - Read: `dsh-builtin/src/chatgpt/`, `dsh-openai/src/`, `dsh-builtin/src/config_paths.rs`, `dsh-builtin/src/doctor.rs`, `dsh-builtin/src/doctor/`
   - Validate: `cargo test -p dsh-builtin`
 - skill / SKILL.md / skill_manage / project skill / 使用統計
-  - Skill: `docs/ai/skills/dsh-skill-authoring/SKILL.md`
+  - Skill: `docs/ai/skills/doge-shell-chat-tools/SKILL.md`（利用者向け Skill の執筆は `docs/ai/skills/dsh-skill-authoring/SKILL.md`）
   - 先に読む: `docs/design/ai/skill.md`（Regression チェックリストは同ファイル末尾）
   - Read: `dsh-builtin/src/chatgpt/skills/`, `dsh-builtin/src/chatgpt/tool/skill.rs`, `dsh-builtin/src/skill.rs`
   - Validate: `cargo test -p dsh-builtin --lib chatgpt::skills`; `cargo test -p dsh-builtin --lib chatgpt::tool::skill`; `cargo test -p dsh-builtin --lib chatgpt::reflect`; `cargo test -p dsh-builtin --lib skill::`
@@ -109,8 +109,8 @@ routerが使えない・`repo-general` のときに該当節を検索する索�
   - Read: `dsh/src/command_palette/`, `dsh/src/ai_features/`, `dsh/src/repl/repl_ai.rs`, `dsh-types/src/quick_fix.rs`, `dsh/src/argument_explainer.rs`, `dsh-openai/src/`
   - Validate: `cargo test -p doge-shell`; add `cargo test -p dsh-openai` when client/config changes
 - AI guidance / Skills / runtime skill installer
-  - Skill: `docs/ai/skills/dsh-skill-authoring/SKILL.md`
-  - Read: `AGENTS.md`, `CLAUDE.md`, `docs/ai/`, `scripts/install-runtime-skills.sh`, `.claude/`
+  - Skill: `docs/ai/skills/doge-shell-repo/SKILL.md`
+  - Read: [agent-efficiency.md](agent-efficiency.md)、配布変更時は `scripts/install-runtime-skills.sh`
   - Validate: `scripts/check-ai-guidance.sh`, `scripts/install-runtime-skills.sh --list`, and focused installer `--dry-run` / `--check-installed` checks (`--status` is informational)
 - validation command selection / changed-file checks
   - Skill: `docs/ai/skills/doge-shell-validation/SKILL.md`

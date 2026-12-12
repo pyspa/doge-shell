@@ -5,8 +5,7 @@ description: Use for doge-shell environment, startup, direnv, project context, p
 
 # Doge Shell Env Startup
 
-- Start with `rg -n "direnv|environment|activation|project context|startup|PATH|path" dsh/src/environment dsh/src/direnv.rs dsh/src/lib.rs dsh/src/main.rs dsh-builtin/src/project_context.rs`.
-- Default read targets are `dsh/src/environment/`, `dsh/src/direnv.rs`, `dsh/src/lib.rs`, `dsh/src/main.rs`, and `dsh-builtin/src/project_context.rs`.
-- `Environment` now also owns `keybindings` (config, rolled back on config.lisp failure), plus `dir_stack` and `cron_health` (a status-line cache refreshed by the cron runner; runtime state, deliberately *not* rolled back). Read [../doge-shell-repo/references/invariants.md](../doge-shell-repo/references/invariants.md) before adding a field or changing `changepwd`.
+- For startup trace `run_shell` in `dsh/src/run_modes.rs`. Under `dsh/src/environment/` use `variables.rs` for lookup/export and `paths.rs` for PATH. Activation starts in `dsh/src/direnv.rs` or `dsh-builtin/src/project_context.rs`.
+- `Environment` now also owns `keybindings` (config, rolled back on config.lisp failure), plus `dir_stack` and `cron_health` (a status-line cache refreshed by the cron runner; runtime state, deliberately *not* rolled back). Read [environment.md](../doge-shell-repo/references/invariants/environment.md) before adding a field or changing `changepwd`.
 - `config.lisp` runs before `Repl::new`, so anything registrable from config must live on `Environment`, not on `Repl`.
-- Validate touched packages: `cargo test -p doge-shell` for `dsh/`; `cargo test -p dsh-builtin` for builtin project context; use workspace checks only for cross-crate behavior.
+- Start with the affected module (e.g. `-p doge-shell --lib environment::` or `-p dsh-builtin --lib project_context::`). Exercise startup through the shell if ordering changes.

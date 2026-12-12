@@ -197,6 +197,8 @@ pub struct HistoryPicker {
     now: i64,
     /// Terminal width, for column selection and cwd truncation.
     width: u16,
+    /// Usable rows of the last rendered list, excluding the border and help.
+    page_rows: u16,
 }
 
 impl HistoryPicker {
@@ -220,6 +222,8 @@ impl HistoryPicker {
             home: dirs::home_dir().map(|p| p.to_string_lossy().into_owned()),
             now,
             width: 80,
+            // Keep the pre-draw default for callers handling keys directly.
+            page_rows: 10,
         };
         picker.recompute();
         picker
@@ -367,11 +371,6 @@ impl HistoryPicker {
         PickerAction::Redraw
     }
 
-    /// Rows the list can show, used for paging.
-    fn page(&self) -> usize {
-        10
-    }
-
     pub fn on_key(&mut self, key: KeyEvent) -> PickerAction {
         const CTRL: KeyModifiers = KeyModifiers::CONTROL;
 
@@ -418,8 +417,8 @@ impl HistoryPicker {
 
             (KeyCode::Up, _) | (KeyCode::Char('p'), CTRL) => self.move_selection(-1),
             (KeyCode::Down, _) | (KeyCode::Char('n'), CTRL) => self.move_selection(1),
-            (KeyCode::PageUp, _) => self.move_selection(-(self.page() as isize)),
-            (KeyCode::PageDown, _) => self.move_selection(self.page() as isize),
+            (KeyCode::PageUp, _) => self.move_selection(-(self.page_rows as isize)),
+            (KeyCode::PageDown, _) => self.move_selection(self.page_rows as isize),
             (KeyCode::Home, _) => self.move_selection(isize::MIN / 2),
             (KeyCode::End, _) => self.move_selection(isize::MAX / 2),
 
@@ -646,7 +645,7 @@ pub fn run(mut picker: HistoryPicker) -> Result<Option<String>> {
     let mut terminal = Terminal::new(backend)?;
 
     loop {
-        terminal.draw(|frame| draw(frame, &picker))?;
+        terminal.draw(|frame| draw(frame, &mut picker))?;
 
         match event::read()? {
             Event::Key(key) if key.kind == event::KeyEventKind::Press => match picker.on_key(key) {
@@ -660,7 +659,7 @@ pub fn run(mut picker: HistoryPicker) -> Result<Option<String>> {
     }
 }
 
-fn draw(frame: &mut ratatui::Frame, picker: &HistoryPicker) {
+fn draw(frame: &mut ratatui::Frame, picker: &mut HistoryPicker) {
     use ratatui::layout::{Constraint, Direction, Layout};
     use ratatui::style::{Color, Modifier, Style};
     use ratatui::text::{Line, Span};
@@ -685,7 +684,8 @@ fn draw(frame: &mut ratatui::Frame, picker: &HistoryPicker) {
     );
 
     let block = Block::default().borders(Borders::TOP);
-    let (rows, selected) = picker.visible_rows(usize::from(block.inner(chunks[1]).height));
+    picker.page_rows = block.inner(chunks[1]).height;
+    let (rows, selected) = picker.visible_rows(usize::from(picker.page_rows));
     let items: Vec<ListItem> = rows
         .into_iter()
         .map(|row| {

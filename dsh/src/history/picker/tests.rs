@@ -205,6 +205,37 @@ fn viewport_formats_only_visible_matches_and_rebases_selection() {
 }
 
 #[test]
+fn paging_follows_visible_rows_across_resizes_and_clamps_at_the_ends() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut p = picker(
+        (0..40)
+            .map(|i| entry(&format!("item {i}"), None, None))
+            .collect(),
+    );
+    let render = |p: &mut HistoryPicker, height| {
+        let mut terminal = Terminal::new(TestBackend::new(100, height)).unwrap();
+        terminal.draw(|frame| draw(frame, p)).unwrap();
+    };
+    render(&mut p, 30);
+    p.on_key(key(KeyCode::PageDown));
+    assert_eq!(p.selected(), 26);
+    render(&mut p, 12);
+    p.on_key(key(KeyCode::PageUp));
+    assert_eq!(p.selected(), 18);
+    p.on_key(key(KeyCode::PageDown));
+    assert_eq!(p.selected(), 26);
+    render(&mut p, 30);
+    p.on_key(key(KeyCode::PageDown));
+    assert_eq!(p.selected(), 39);
+    p.on_key(key(KeyCode::PageUp));
+    p.on_key(key(KeyCode::PageUp));
+    assert_eq!(p.selected(), 0);
+    render(&mut p, 5);
+    p.on_key(key(KeyCode::PageDown));
+    assert_eq!(p.selected(), 1);
+}
+
+#[test]
 fn selection_moves_and_stops_at_the_ends() {
     let mut p = sample();
     assert_eq!(p.selected(), 0);
@@ -496,7 +527,7 @@ fn execution_render_shows_source_hint_on_narrow_terminal_and_sanitizes_labels() 
         p.set_width(width);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 8)).unwrap();
-        terminal.draw(|frame| draw(frame, &p)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut p)).unwrap();
         let text: String = terminal
             .backend()
             .buffer()

@@ -13,6 +13,7 @@
     },
     {
       "short": "-C",
+      "inherit": false,
       "description": "Run as if git was started in <path>",
       "takes_value": true,
       "value_type": {
@@ -22,6 +23,7 @@
     },
     {
       "short": "-c",
+      "inherit": false,
       "description": "Pass a configuration parameter to command",
       "takes_value": true,
       "value_type": {
@@ -80,6 +82,20 @@
       "name": "commit",
       "description": "Record changes to the repository",
       "options": [
+        {
+          "short": "-C",
+          "long": "--reuse-message",
+          "description": "Reuse the message and authorship of a commit",
+          "takes_value": true,
+          "value_type": { "type": "Dynamic", "data": { "provider": "git.revision", "scope": "project" } }
+        },
+        {
+          "short": "-c",
+          "long": "--reedit-message",
+          "description": "Edit the message of a previous commit",
+          "takes_value": true,
+          "value_type": { "type": "Dynamic", "data": { "provider": "git.revision", "scope": "project" } }
+        },
         {
           "short": "-a",
           "long": "--all",
@@ -264,6 +280,22 @@
     {
       "name": "switch",
       "description": "Switch branches",
+      "options": [
+        {
+          "short": "-c",
+          "long": "--create",
+          "description": "Create and switch to a new branch",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-C",
+          "long": "--force-create",
+          "description": "Create or reset a branch and switch to it",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        }
+      ],
       "arguments": [
         {
           "name": "branch",
@@ -921,6 +953,20 @@
     {
       "name": "log",
       "description": "Show commit logs",
+      "options": [
+        {
+          "short": "-C",
+          "long": "--find-copies",
+          "description": "Detect copies, optionally specifying a similarity threshold",
+          "takes_value": true,
+          "value_attached_only": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "short": "-c",
+          "description": "Show a combined diff for merge commits"
+        }
+      ],
       "arguments": [
         {
           "name": "revision",
@@ -940,6 +986,20 @@
     {
       "name": "diff",
       "description": "Show changes between commits, commit and working tree, etc",
+      "options": [
+        {
+          "short": "-C",
+          "long": "--find-copies",
+          "description": "Detect copies, optionally specifying a similarity threshold",
+          "takes_value": true,
+          "value_attached_only": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "short": "-c",
+          "description": "Show a combined diff for merge commits"
+        }
+      ],
       "arguments": [
         {
           "name": "revision",
@@ -959,6 +1019,20 @@
     {
       "name": "show",
       "description": "Show various types of objects",
+      "options": [
+        {
+          "short": "-C",
+          "long": "--find-copies",
+          "description": "Detect copies, optionally specifying a similarity threshold",
+          "takes_value": true,
+          "value_attached_only": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "short": "-c",
+          "description": "Show a combined diff for merge commits"
+        }
+      ],
       "arguments": [
         {
           "name": "object",
@@ -998,6 +1072,15 @@
       "name": "branch",
       "description": "List, create, or delete branches",
       "options": [
+        {
+          "short": "-c",
+          "long": "--copy",
+          "description": "Copy a branch and its configuration and reflog"
+        },
+        {
+          "short": "-C",
+          "description": "Copy a branch even if the target exists"
+        },
         {
           "short": "-d",
           "long": "--delete",
@@ -1508,6 +1591,14 @@
       "name": "clone",
       "description": "Clone a repository into a new directory",
       "options": [
+        {
+          "short": "-c",
+          "long": "--config",
+          "description": "Set a configuration variable in the new repository",
+          "takes_value": true,
+          "multiple": true,
+          "value_type": { "type": "String" }
+        },
         {
           "long": "--depth",
           "description": "Create shallow clone with specified depth"

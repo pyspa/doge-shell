@@ -25,6 +25,17 @@ impl GenericCompletion {
     }
 }
 
+// Mixed targets such as git.checkout_target can also be working-tree paths.
+fn provider_owns_values(provider: &str, command: &str, option_value: bool) -> bool {
+    match provider {
+        "shell.job" | "shell.chat_task" | "git.branch" | "rg.file_type" => true,
+        "git.revision" => option_value,
+        "shell.env_var" => command == "unset",
+        "shell.alias" => command == "unalias",
+        _ => false,
+    }
+}
+
 impl IntegratedCompletionEngine {
     pub(super) fn generic_completion(&self, parsed: &ParsedCommandLine) -> GenericCompletion {
         use parser::CompletionContext;
@@ -32,12 +43,34 @@ impl IntegratedCompletionEngine {
         if abbr_operand(parsed).is_some_and(|operand| !matches!(operand, AbbrOperand::Free)) {
             return GenericCompletion::DeclaredValues;
         }
+        let option_value = matches!(
+            parsed.completion_context,
+            CompletionContext::OptionValue { .. }
+        );
         match self.argument_type_for_completion_context(parsed) {
             Some(ArgumentType::Directory) => GenericCompletion::Directory,
             Some(ArgumentType::File {
                 extensions: Some(values),
             }) => GenericCompletion::FileExtensions(values),
-            Some(ArgumentType::Choice(_) | ArgumentType::Number) => {
+            Some(
+                ArgumentType::Choice(_)
+                | ArgumentType::Number
+                | ArgumentType::Regex
+                | ArgumentType::Environment
+                | ArgumentType::Process
+                | ArgumentType::User
+                | ArgumentType::Group
+                | ArgumentType::Signal
+                | ArgumentType::Interface,
+            ) => GenericCompletion::DeclaredValues,
+            // Free positional strings can still benefit from command-specific
+            // fallback. A typed option value must not turn into a file on a miss.
+            Some(ArgumentType::String | ArgumentType::Url) if option_value => {
+                GenericCompletion::DeclaredValues
+            }
+            Some(ArgumentType::Dynamic { provider, .. })
+                if provider_owns_values(&provider, &parsed.command, option_value) =>
+            {
                 GenericCompletion::DeclaredValues
             }
             Some(ArgumentType::Command | ArgumentType::CommandWithArgs) => {

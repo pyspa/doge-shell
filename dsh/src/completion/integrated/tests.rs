@@ -3571,6 +3571,18 @@ async fn constrained_slots_stop_before_untyped_external_fallback() {
         ("git -C zz-only", GenericCompletion::Directory),
         ("sudo git -C zz-only", GenericCompletion::Directory),
         ("rg --color zz-only", GenericCompletion::DeclaredValues),
+        ("rg zz-only", GenericCompletion::DeclaredValues),
+        ("sudo rg -e zz-only", GenericCompletion::DeclaredValues),
+        (
+            "grep --color=auto zz-only",
+            GenericCompletion::DeclaredValues,
+        ),
+        ("pytest -k zz-only", GenericCompletion::DeclaredValues),
+        (
+            "git commit --message=zz-only",
+            GenericCompletion::DeclaredValues,
+        ),
+        ("fg zz-only", GenericCompletion::DeclaredValues),
         ("head -n zz-only", GenericCompletion::DeclaredValues),
         ("zz-only", GenericCompletion::Command),
         ("./zz-only", GenericCompletion::Command),

@@ -116,6 +116,99 @@ async fn settle(
 }
 
 #[tokio::test]
+async fn operand_triggers_use_paths_only_after_git_revision_separator() {
+    let engine = engine();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("repo")).unwrap();
+    fs::write(root.join("zzprobe.txt"), "").unwrap();
+    fs::write(root.join("repo/zzprobe.rs"), "").unwrap();
+    engine.environment.write().variable_state.paths.clear();
+    let generation = engine.dynamic.refresh_generation();
+    for input in [
+        "git diff -- zzprobe",
+        "git checkout -- zzprobe",
+        "git log HEAD -- zzprobe",
+        "git show HEAD '--' zzprobe",
+        "git reset HEAD -- zzprobe",
+        "sudo git -C repo diff 2>log -- zzprobe",
+        "git -C repo log -- file zzprobe",
+        "git diff -C -- zzprobe",
+        "git -C repo log -C -- zzprobe",
+        "git show -c -- zzprobe",
+    ] {
+        let result = engine.complete(input, input.len(), root, 20, None).await;
+        assert_eq!(
+            result.disposition,
+            CompletionDisposition::Allowed,
+            "{input}"
+        );
+        assert_eq!(result.candidates.len(), 1, "{input}: {result:?}");
+        let expected = if input.contains("-C repo") {
+            "zzprobe.rs"
+        } else {
+            "zzprobe.txt"
+        };
+        assert_eq!(result.candidates[0].text, expected, "{input}");
+        assert_eq!(engine.dynamic.refresh_generation(), generation, "{input}");
+    }
+}
+
+#[test]
+fn operand_triggers_ignore_later_options_redirects_and_option_values() {
+    let engine = engine();
+    for (input, provider) in [
+        ("git diff zzprobe -- other", "git.revision"),
+        ("git log > -- zzprobe", "git.revision"),
+        ("git -c -- diff zzprobe", "git.revision"),
+        ("git switch -- zzprobe", "git.branch"),
+        ("git branch -m zzprobe", "git.branch"),
+        ("git commit -C zzprobe", "git.revision"),
+        ("git -C repo commit -c zzprobe", "git.revision"),
+        ("git checkout zzprobe -- other", "git.checkout_target"),
+    ] {
+        let cursor = input.find("zzprobe").unwrap() + "zzprobe".len();
+        let parsed = engine.convert_to_parsed_command_line(input, cursor);
+        assert!(
+            matches!(
+                engine.argument_type_for_completion_context(&parsed),
+                Some(ArgumentType::Dynamic { provider: actual, .. }) if actual == provider
+            ),
+            "{input}: {parsed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn operand_triggers_resolve_copy_and_config_flags_in_their_git_subcommand() {
+    let engine = engine();
+    let root = tempfile::tempdir().unwrap();
+    for (input, expected) in [
+        ("git clone -c key=value --con", "--config"),
+        ("git branch --cop", "--copy"),
+        ("git branch -", "-C"),
+    ] {
+        let result = engine
+            .complete(input, input.len(), root.path(), 100, None)
+            .await;
+        assert!(
+            result.candidates.iter().any(|c| c.text == expected),
+            "{input}"
+        );
+    }
+    for input in [
+        "git clone -c key=value repo target",
+        "git clone --config=key=value repo target",
+    ] {
+        assert_eq!(
+            engine.generic_completion_at(input, input.len()),
+            GenericCompletion::Directory,
+            "{input}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn git_directory_options_scope_dynamic_paths_and_cached_ghosts() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

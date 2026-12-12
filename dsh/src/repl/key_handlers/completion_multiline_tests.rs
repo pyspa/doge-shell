@@ -347,6 +347,142 @@ async fn directory_arguments_do_not_fall_back_to_regular_files() {
 }
 
 #[tokio::test]
+async fn operand_triggers_keep_non_path_values_out_of_file_completion() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("zzprobe.txt"), "").unwrap();
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+
+    for prefix in [
+        "pytest -k ",
+        "git commit -m ",
+        "sudo git commit --message=",
+        "rg ",
+        "rg -n ",
+        "rg -g ",
+        "rg --regexp=",
+        "rg -e ",
+        "rg -- ",
+        "rg -H ",
+        "grep --color=auto ",
+        "grep --color ",
+        "grep -H ",
+        "rg --ignore-file=list ",
+        "grep -m 1 ",
+        "rg -m2 ",
+        "grep -o ",
+        "rg -o ",
+        "grep ",
+        "grep -n ",
+        "grep -e ",
+        "grep -c ",
+        "grep -in ",
+        "rg -g --files ",
+        "rg > --files ",
+        "rg -e foo -e ",
+        "rg -g -f ",
+        "rg 2> -f ",
+        "grep > -f ",
+        "rg --hidden -n ",
+        "rg -g -n ",
+        "rg > -n ",
+        "git switch ",
+        "git branch -m ",
+        "git branch -C ",
+        "git branch -c ",
+        "git clone -c core.filemode=false repo ",
+        "fg ",
+        "unset ",
+        "unalias ",
+        "env -u ",
+        "git commit -C ",
+        "git commit -c ",
+        "git branch --contains ",
+        "git restore --source=",
+        "git switch -C ",
+        "git switch -c ",
+    ] {
+        let input = format!("{prefix}zzprobe");
+        repl.input.reset(input.clone());
+        repl.refresh_inline_suggestion(false);
+        assert!(
+            repl.input.completion.is_none(),
+            "{input}: {:?}",
+            repl.input.completion
+        );
+        repl.handle_key_event(&KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert_eq!(repl.input.as_str(), input);
+        assert_eq!(repl.input.cursor(), input.chars().count());
+    }
+}
+
+#[tokio::test]
+async fn operand_triggers_complete_paths_after_search_patterns() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("zzprobe.txt"), "").unwrap();
+    let mut shell = fixture_shell();
+    shell
+        .environment
+        .write()
+        .variable_state
+        .alias
+        .insert("findtext".into(), "rg -ie日本".into());
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+
+    for prefix in [
+        "rg word ",
+        "rg -n word ",
+        "rg -e word ",
+        "rg -ie日本 ",
+        "rg -f ",
+        "rg --file=",
+        "rg --file=list ",
+        "rg --files ",
+        "rg --regexp=word -- ",
+        "rg -if",
+        "grep -n word ",
+        "grep -e -- ",
+        "grep -e -n ",
+        "grep -f list ",
+        "grep -- -e ",
+        "sudo rg -e 2>out word ",
+        "findtext ",
+        "rg > ",
+        "pytest -k expr ",
+    ] {
+        for key in [KeyCode::Tab, KeyCode::Right] {
+            let input = format!("{prefix}zzprobe");
+            repl.input.reset(input.clone());
+            repl.refresh_inline_suggestion(false);
+            repl.handle_key_event(&KeyEvent::new(key, KeyModifiers::NONE))
+                .await
+                .unwrap();
+            assert_eq!(
+                repl.input.as_str(),
+                format!("{input}.txt"),
+                "{key:?}, {input}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn completion_respects_declared_values_and_command_position() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::os::unix::fs::PermissionsExt;
@@ -381,6 +517,7 @@ async fn completion_respects_declared_values_and_command_position() {
     for key in [KeyCode::Tab, KeyCode::Right] {
         for (input, expected) in [
             ("rg --color ans", "rg --color ansi"),
+            ("grep --color=au", "grep --color=auto"),
             ("rg --color=ans", "rg --color=ansi"),
             ("rg --color zzuniq", "rg --color zzuniq"),
             ("head -n zzuniq", "head -n zzuniq"),

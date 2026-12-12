@@ -309,10 +309,6 @@ impl IntegratedCompletionEngine {
         request: &CompletionRequest,
         parsed_command_line: &ParsedCommandLine,
     ) -> CandidateBatch {
-        if self.scalar_option_value_context(parsed_command_line) {
-            return CandidateBatch::empty();
-        }
-
         let candidates = self.dynamic.collect_fish_fallback_candidates(
             request.current_dir,
             request.input,

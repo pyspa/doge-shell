@@ -595,6 +595,18 @@ status = 0
 stdout_exact = "[a]\n[b,c]\n[x{a,b}y]\n"
 stderr_exact = ""
 
+# A literal Unicode replacement character is a valid filename.
+[[case]]
+id = "expansion.glob-keeps-real-replacement-character"
+class = "dogesh"
+mode = "command"
+script = "touch 'file�.txt'; echo exact > file*.txt; cat file*.txt"
+
+[case.expect]
+status = 0
+stdout_exact = "exact\n"
+stderr_exact = ""
+
 # Glob matches are real file names: backslashes in them are kept.
 [[case]]
 id = "expansion.glob-match-keeps-backslashes-in-names"

@@ -9,7 +9,7 @@
 use super::materialize::{ExpandedStage, assemble_job};
 use super::parse::planned_to_concrete;
 use super::plan::{ExecutionPlan, PlannedJob, PlannedRedirectOp};
-use super::word_expand::{dry_expand_argument_word, dry_expand_scalar_word};
+use super::word_expand::{dry_expand_scalar_word, try_dry_expand_argument_word};
 use crate::process::{Job, Redirect};
 use crate::shell::Shell;
 use anyhow::Result;
@@ -24,7 +24,7 @@ pub fn dry_materialize_job(planned: &PlannedJob, shell: &Shell) -> Result<Option
             if let Some((name, value)) = super::parse::export_assignment(&argv, word) {
                 argv.push(format!("{name}={}", dry_expand_scalar_word(&value, shell)));
             } else {
-                argv.extend(dry_expand_argument_word(word, shell, &cwd));
+                argv.extend(try_dry_expand_argument_word(word, shell, &cwd)?);
             }
         }
         let mut env_overrides = Vec::with_capacity(stage.env_overrides.len());
@@ -46,7 +46,7 @@ pub fn dry_materialize_job(planned: &PlannedJob, shell: &Shell) -> Result<Option
                 | PlannedRedirectOp::AppendFile(word)
                 | PlannedRedirectOp::BothWrite(word)
                 | PlannedRedirectOp::BothAppend(word) => {
-                    let fields = dry_expand_argument_word(word, shell, &cwd);
+                    let fields = try_dry_expand_argument_word(word, shell, &cwd)?;
                     if fields.len() != 1 {
                         anyhow::bail!(
                             "ambiguous redirect: '{}' expands to {} fields",

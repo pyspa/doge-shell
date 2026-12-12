@@ -15,6 +15,7 @@ use super::word_expand::{
     AmbiguousRedirectError, ExpansionTrace, expand_argument_word, expand_assignment_value,
     expand_redirect_target,
 };
+use crate::parser::expansion::NonUtf8GlobMatch;
 use crate::process::{BuiltinProcess, Job, JobProcess, Process, Redirect};
 use crate::shell::Shell;
 use anyhow::Result;
@@ -64,7 +65,7 @@ impl CommandMaterializationFailure {
         }
     }
 
-    fn ambiguous_redirect(err: &AmbiguousRedirectError) -> Self {
+    fn expansion(err: &anyhow::Error) -> Self {
         Self {
             exit_code: 1,
             message: format!("dsh: {err}"),
@@ -379,16 +380,13 @@ pub fn materialize_job<'a>(
             let mut host = super::expansion_host::StageExpansionHost::new(shell, environment);
             match expand_stage(&mut host, ctx, stage, confirm, &mut resources, isolated).await {
                 Ok(stage) => expanded.push(stage),
-                // An ambiguous redirect fails this command only; the list
-                // continues like any other redirect failure.
-                Err(err) => match err.downcast_ref::<AmbiguousRedirectError>() {
-                    Some(ambiguous) => {
-                        return Ok(MaterializeOutcome::Rejected(
-                            CommandMaterializationFailure::ambiguous_redirect(ambiguous),
-                        ));
-                    }
-                    None => return Err(err),
-                },
+                // A bad pathname fails just this command, before any stage runs.
+                Err(err) if err.is::<AmbiguousRedirectError>() || err.is::<NonUtf8GlobMatch>() => {
+                    return Ok(MaterializeOutcome::Rejected(
+                        CommandMaterializationFailure::expansion(&err),
+                    ));
+                }
+                Err(err) => return Err(err),
             }
         }
         // A synthetic source never forms a no-command job on its own: with

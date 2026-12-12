@@ -169,7 +169,7 @@ pub async fn expand_redirect_target(
         preserve_empty: true,
     };
     let cwd = cwd_for_expansion();
-    let fields = finish_split_fields(std::slice::from_ref(&field), &cwd);
+    let fields = finish_split_fields(std::slice::from_ref(&field), &cwd)?;
     if fields.len() != 1 {
         return Err(AmbiguousRedirectError::new(&word.source, fields.len()).into());
     }

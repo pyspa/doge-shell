@@ -222,7 +222,10 @@ pub(crate) fn dynamic_text_segment(
     }
 }
 
-pub(super) fn finish_split_fields(fields: &[SplitField], cwd: &std::path::Path) -> Vec<String> {
+pub(super) fn finish_split_fields(
+    fields: &[SplitField],
+    cwd: &std::path::Path,
+) -> anyhow::Result<Vec<String>> {
     let mut out = Vec::new();
     for field in fields {
         if !field.has_active_pattern && !field.has_brace {
@@ -235,10 +238,10 @@ pub(super) fn finish_split_fields(fields: &[SplitField], cwd: &std::path::Path) 
         for expanded in expand_braces(&field.pattern) {
             // `expand_glob_pattern` braces again harmlessly; unescape turns
             // a no-match pattern back into its literal view.
-            for matched in expand_glob_pattern(&expanded, cwd) {
+            for matched in expand_glob_pattern(&expanded, cwd)? {
                 out.push(unescape_glob_metacharacters(&matched));
             }
         }
     }
-    out
+    Ok(out)
 }

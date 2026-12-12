@@ -162,6 +162,30 @@ async fn assign_preserves_export_attribute() {
     }
 }
 
+#[test]
+fn dry_glob_keeps_the_pattern_for_display_and_reports_unrepresentable_matches() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let name = std::ffi::OsStr::from_bytes(b"a\xff.txt");
+    if let Err(err) = std::fs::write(dir.path().join(name), "") {
+        assert!(
+            matches!(err.raw_os_error(), Some(libc::EILSEQ | libc::EINVAL)),
+            "{err}"
+        );
+        return;
+    }
+    let shell = shell_with_empty_var();
+    let plan =
+        super::super::parse::parse_execution_plan("echo *.txt", Arc::clone(&shell.environment))
+            .unwrap();
+    let word = &plan.lists[0].jobs[0].stages[0].argv[1];
+    assert!(try_dry_expand_argument_word(word, &shell, dir.path()).is_err());
+    assert_eq!(
+        dry_expand_argument_word(word, &shell, dir.path()),
+        ["*.txt"]
+    );
+}
+
 /// Dry preflight never mutates, never spawns, and never throws `:?`.
 #[test]
 fn dry_parameter_expansion_has_no_side_effects() {

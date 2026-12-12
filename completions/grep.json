@@ -4,6 +4,46 @@
   "description": "Print lines that match patterns",
   "global_options": [
     {
+      "long": "--include",
+      "description": "Search files matching a glob",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--exclude",
+      "description": "Skip files matching a glob",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--exclude-dir",
+      "description": "Skip directories matching a glob",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--exclude-from",
+      "description": "Read exclusion globs from a file",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "File", "data": {} }
+    },
+    {
+      "long": "--label",
+      "description": "Use this label for standard input",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--binary-files",
+      "description": "Choose how to handle binary files",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["binary", "text", "without-match"] }
+    },
+    {
       "short": "-s",
       "long": "--no-messages",
       "description": "Suppress file error messages"

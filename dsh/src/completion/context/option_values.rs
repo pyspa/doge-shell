@@ -67,7 +67,7 @@ impl<'opt, 'raw> OptionWord<'opt, 'raw> {
             record(option, name);
             if rest.is_empty() || option.expects_value() {
                 // A completed short value can itself start with '=' (grep
-                // -e=word). Leave cursor replacement to for_cursor below.
+                // -e=word). Handle the insertion boundary separately.
                 return Some(Self {
                     name,
                     option,
@@ -89,26 +89,19 @@ impl<'opt, 'raw> OptionWord<'opt, 'raw> {
 
     // pacman's operation letter is a subcommand (e.g. -Q in -Qb), so
     // ordinary short-option lookup alone cannot recognize these path values.
-    fn for_cursor(raw: &'raw str, options: &[&'opt CommandOption], command: &str) -> Option<Self> {
-        Self::parse(raw, options)
-            .filter(|word| {
-                // Short -x=y has no portable insertion boundary. Count it in
-                // argv without rewriting the token under the cursor.
-                word.name.starts_with("--")
-                    || !word.attached.is_some_and(|value| value.starts_with('='))
+    fn for_command(raw: &'raw str, options: &[&'opt CommandOption], command: &str) -> Option<Self> {
+        Self::parse(raw, options).or_else(|| {
+            if command != "pacman" {
+                return None;
+            }
+            let (name, path) = pacman_short_path(raw)?;
+            let option = options.iter().find(|opt| opt.matches_name(name))?;
+            Some(Self {
+                name,
+                option,
+                attached: (!path.is_empty()).then_some(path),
             })
-            .or_else(|| {
-                if command != "pacman" {
-                    return None;
-                }
-                let (name, path) = pacman_short_path(raw)?;
-                let option = options.iter().find(|opt| opt.matches_name(name))?;
-                Some(Self {
-                    name,
-                    option,
-                    attached: (!path.is_empty()).then_some(path),
-                })
-            })
+        })
     }
 }
 
@@ -170,6 +163,13 @@ pub(crate) fn scan_scoped_options<'a>(
     path.truncate(cursor_depth);
     result.cursor_path = path;
     result
+}
+
+#[derive(Default)]
+struct ArgumentScan<'a> {
+    positionals: Vec<usize>,
+    terminator: Option<usize>,
+    cursor_value: Option<(&'a str, &'a CommandOption)>,
 }
 
 impl ContextCorrector<'_> {
@@ -309,40 +309,53 @@ impl ContextCorrector<'_> {
         start_index: usize,
         options: &[&CommandOption],
     ) -> Vec<usize> {
-        Self::scan_arguments(parsed, start_index, options, |_| {}).0
+        Self::scan_arguments(parsed, start_index, options, None, |_| {}).positionals
     }
 
     /// Classify argv using declared option arity, keeping shell redirections out
     /// of both the positional list and the option names reported to callers.
-    fn scan_arguments(
+    /// When stopping at the cursor, report the option that owns it without
+    /// interpreting a partial word (or anything to its right) as a flag.
+    fn scan_arguments<'a>(
         parsed: &ParsedCommandLine,
         start_index: usize,
-        options: &[&CommandOption],
+        options: &[&'a CommandOption],
+        cursor: Option<usize>,
         mut record_option: impl FnMut(&str),
-    ) -> (Vec<usize>, Option<usize>) {
-        let mut indices = Vec::new();
+    ) -> ArgumentScan<'a> {
+        let mut scan = ArgumentScan::default();
         let mut index = start_index;
-        let mut terminator = None;
         while let Some(token) = parsed.raw_args.get(index) {
+            if cursor.is_some_and(|end| index >= end) {
+                break;
+            }
             // Redirections belong to the shell, including after argv's `--`.
             if Self::is_redirect_operator(token) {
                 index += 2;
                 continue;
             }
             let logical = super::super::shell_path::decode_literal_word(token);
-            if terminator.is_none() && logical == "--" {
-                terminator = Some(index);
+            if scan.terminator.is_none() && logical == "--" {
+                scan.terminator = Some(index);
+                if cursor.is_some() {
+                    break;
+                }
                 index += 1;
                 continue;
             }
-            if terminator.is_none() {
+            if scan.terminator.is_none() {
                 if logical.starts_with('-') {
                     record_option(token);
                 }
-                if let Some(word) = OptionWord::parse(&logical, options) {
+                if let Some(word) = OptionWord::for_command(&logical, options, &parsed.command) {
                     index += 1;
                     if word.takes_separate_value() {
-                        index = Self::next_argv_index(&parsed.raw_args, index) + 1;
+                        index = Self::next_argv_index(&parsed.raw_args, index);
+                        if cursor == Some(index) {
+                            scan.cursor_value = Some((word.name, word.option));
+                            break;
+                        }
+                        index += 1;
                     }
                     continue;
                 }
@@ -354,7 +367,7 @@ impl ContextCorrector<'_> {
             // env assignments precede the wrapped command. Inspect spelling
             // only: never evaluate a value or apply its environment/cwd changes.
             if parsed.command == "env"
-                && indices.is_empty()
+                && scan.positionals.is_empty()
                 && token.split_once('=').is_some_and(|(name, _)| {
                     !name.is_empty()
                         && name.chars().enumerate().all(|(i, c)| {
@@ -365,10 +378,12 @@ impl ContextCorrector<'_> {
                 index += 1;
                 continue;
             }
-            indices.push(index);
+            if cursor.is_none() {
+                scan.positionals.push(index);
+            }
             index += 1;
         }
-        (indices, terminator)
+        scan
     }
 
     pub(super) fn correct_literal_option_terminator(&self, parsed: &mut ParsedCommandLine) {
@@ -387,10 +402,11 @@ impl ContextCorrector<'_> {
         };
         let options = self.collect_available_options(definition, &parsed.subcommand_path);
         let mut specified = Vec::new();
-        let (_, mut terminator) = Self::scan_arguments(parsed, 0, &options, |raw| {
+        let mut terminator = Self::scan_arguments(parsed, 0, &options, None, |raw| {
             let name = split_inline_long_option(raw).map_or(raw, |(name, _)| name);
             specified.push(super::super::shell_path::decode_literal_word(name));
-        });
+        })
+        .terminator;
         if let Some(source) = &parsed.source
             && definition.has_scoped_options_on_path(&parsed.subcommand_path)
         {
@@ -458,32 +474,22 @@ impl ContextCorrector<'_> {
             let raw_start = source.words.len().saturating_sub(parsed.raw_args.len());
             start = scoped.argument_word.saturating_sub(raw_start);
         }
-        let mut index = Self::next_argv_index(&parsed.raw_args, start);
-        while index < current {
-            let token = super::super::shell_path::decode_literal_word(parsed.raw_args.get(index)?);
-            if token == "--" {
-                return None;
+        let scan = Self::scan_arguments(parsed, start, &options, Some(current), |_| {});
+        if scan.terminator.is_some() {
+            return None;
+        }
+        if let Some((name, option)) = scan.cursor_value {
+            let mut corrected = parsed.clone();
+            if let Some(raw) = Self::current_raw_token(parsed) {
+                corrected.current_token = raw.to_owned();
+                corrected.current_arg = Some(raw.to_owned());
             }
-            index = Self::next_argv_index(&parsed.raw_args, index + 1);
-            let Some(word) = OptionWord::for_cursor(&token, &options, &parsed.command) else {
-                continue;
+            corrected.completion_context = CompletionContext::OptionValue {
+                option_name: name.to_owned(),
+                value_type: option.value_type().cloned(),
             };
-            if word.takes_separate_value() {
-                if index == current {
-                    let mut corrected = parsed.clone();
-                    if let Some(raw) = Self::current_raw_token(parsed) {
-                        corrected.current_token = raw.to_owned();
-                        corrected.current_arg = Some(raw.to_owned());
-                    }
-                    corrected.completion_context = CompletionContext::OptionValue {
-                        option_name: word.name.to_owned(),
-                        value_type: word.option.value_type().cloned(),
-                    };
-                    Self::remove_current_value_from_arguments(&mut corrected);
-                    return Some(corrected);
-                }
-                index = Self::next_argv_index(&parsed.raw_args, index + 1);
-            }
+            Self::remove_current_value_from_arguments(&mut corrected);
+            return Some(corrected);
         }
 
         // A declared option consuming this word would have returned above.
@@ -510,9 +516,13 @@ impl ContextCorrector<'_> {
         }
 
         if let Some(raw) = Self::current_raw_token(parsed)
-            && let Some(word) = OptionWord::for_cursor(raw, &options, &parsed.command)
+            && let Some(word) = OptionWord::for_command(raw, &options, &parsed.command)
             && let Some(value) = word.attached
         {
+            // Short -x=y counts in argv, but has no portable insertion boundary.
+            if !word.name.starts_with("--") && value.starts_with('=') {
+                return None;
+            }
             if !word.option.expects_value() {
                 let mut corrected = parsed.clone();
                 corrected.current_token = raw.to_owned();

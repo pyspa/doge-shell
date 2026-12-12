@@ -54,36 +54,16 @@ impl OptionGenerator {
         // it prefixes another option (e.g. `--all-match`).
         let query = parsed.completion_query();
         let mut already_specified = Vec::new();
-        let scoped = definition.filter(|d| d.has_scoped_options_on_path(&parsed.subcommand_path));
+        let scoped = definition.filter(|d| {
+            d.has_scoped_options_on_path(&parsed.subcommand_path)
+                || clusters.is_some_and(ShortOptionClusters::enabled)
+        });
         if let (Some(d), Some(source)) = (scoped, &parsed.source) {
             for (index, owner, name) in scan_scoped_options(d, source).used {
                 if index != source.cursor_word
                     && options.iter().any(|&opt| std::ptr::eq(opt, owner))
                 {
                     already_specified.push(name);
-                }
-            }
-        } else if clusters.is_some_and(ShortOptionClusters::enabled)
-            && let Some(source) = &parsed.source
-        {
-            let mut argv = source.argv();
-            while let Some((index, raw)) = argv.next() {
-                let logical = crate::completion::shell_path::decode_literal_word(raw);
-                if logical == "--" && index != source.cursor_word {
-                    break;
-                }
-                let before = already_specified.len();
-                let word = OptionWord::visit(&logical, options, |_, name| {
-                    if index != source.cursor_word {
-                        already_specified.push(name);
-                    }
-                });
-                match word {
-                    Some(word) if word.takes_separate_value() => {
-                        argv.next();
-                    }
-                    None => already_specified.truncate(before),
-                    _ => {}
                 }
             }
         } else {

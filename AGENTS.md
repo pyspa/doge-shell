@@ -16,6 +16,12 @@
 - 差分を見直し、生成・整形は必要箇所に限る。非テスト Rust は400行超で `//!` module doc、800行超で分割を検討する。
 - 開発用 Skill の正本は `docs/ai/skills/`（常設は core 3件）。再発防止策は担当 Skill・invariant と routing 回帰ケースへ。ガイド・Skill・installer・アダプタ変更後は `scripts/check-ai-guidance.sh`。
 
+## 独立レビューと完了条件
+
+- 文書や軽微な修正を含むすべての変更で、検証後の独立レビューを必須とする。実装者の会話履歴を引き継がない新規セッションまたはサブエージェントに、元の依頼・対象差分全体・検証結果を渡し、`docs/ai/skills/doge-shell-review/SKILL.md` に沿ったレビューを依頼する。
+- 実装者は指摘を一件ずつ精査し、妥当なものを修正する。対応しない指摘は理由を明示する。レビュー後に差分を更新するたびに、関連テストと必須 checker を再実行し、対応内容・最新の差分・検証結果を渡して再度独立レビューを受ける。
+- 最新の差分が未レビュー、または重大な指摘（`critical`・`high`）が未解決なら完了扱いにしない。完了報告にはレビュー結果、指摘件数、対応内容、見送り理由、未解決事項を含める。
+
 ## コミットと PR
 
 - author・committer・PR 作成者はすべて `mopemope`。コミット前にこの checkout の `.githooks/prepare-commit-msg` を有効にする（標準フック未使用なら `git config --local core.hooksPath .githooks`、既存フックがあればそこから呼ぶ）。

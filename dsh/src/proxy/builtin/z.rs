@@ -80,11 +80,13 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                     anyhow::bail!("usage: z add <alias> [path]");
                 }
                 let alias = &argv[2];
-                let path = if argv.len() >= 4 {
-                    argv[3].clone()
-                } else {
-                    std::env::current_dir()?.display().to_string()
-                };
+                // Anchor relative aliases now, without following symlinks or
+                // requiring the destination to exist at registration time.
+                let target = argv.get(3).map(String::as_str).unwrap_or(".");
+                let path = std::path::absolute(target)?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("add: directory path is not valid UTF-8"))?;
                 if shell.add_dir_alias(alias.clone(), path.clone()) {
                     ctx.write_stdout(&format!("✓ Added alias: {} → {}", alias, path))?;
                 } else {

@@ -1,6 +1,28 @@
 version = 1
 
 [[case]]
+id = "directory-navigation.z-relative-alias-keeps-registration-directory"
+class = "dogesh"
+mode = "command"
+script = """
+ROOT=$(pwd)
+mkdir -p "work tree" "sub/work tree"
+echo FIRST > "work tree/id"; echo SECOND > "sub/work tree/id"
+z add go "work tree" > /dev/null
+z add back "$ROOT" > /dev/null
+z add later future > /dev/null
+mkdir future; echo FUTURE > future/id
+cd sub
+z go > /dev/null && cat id
+z back > /dev/null && test "$(pwd)" = "$ROOT" && echo BACK
+cd sub; z later > /dev/null && cat id
+"""
+[case.expect]
+status = 0
+stdout_exact = "FIRST\nBACK\nFUTURE\n"
+stderr_exact = ""
+
+[[case]]
 id = "directory-navigation.z-failures-stop-and-chain"
 class = "dogesh"
 mode = "command"

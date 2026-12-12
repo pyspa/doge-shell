@@ -1290,9 +1290,20 @@ async fn git_checkout_is_not_exclusive_against_files() {
 
     let token_prefix = format!("{}/feat", dir.path().display());
     let input = format!("git checkout {token_prefix}");
-    let result = engine
-        .complete(&input, input.chars().count(), dir.path(), 50, None)
-        .await;
+    let mut refresh = engine.runtime().subscribe_refresh();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = engine
+                .complete(&input, input.chars().count(), dir.path(), 50, None)
+                .await;
+            if result.disposition != CompletionDisposition::Pending {
+                break result;
+            }
+            refresh.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
 
     assert!(
         result

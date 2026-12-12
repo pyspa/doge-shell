@@ -76,9 +76,8 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
         match argv[1].as_str() {
             "add" => {
                 // z add <alias> [path]
-                if argv.len() < 3 {
-                    ctx.write_stderr("z add: usage: z add <alias> [path]")?;
-                    return Err(anyhow::anyhow!("z add: missing alias name"));
+                if !(3..=4).contains(&argv.len()) {
+                    anyhow::bail!("usage: z add <alias> [path]");
                 }
                 let alias = &argv[2];
                 let path = if argv.len() >= 4 {
@@ -94,9 +93,8 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                 return Ok(());
             }
             "remove" | "rm" => {
-                if argv.len() < 3 {
-                    ctx.write_stderr("z remove: usage: z remove <alias>")?;
-                    return Err(anyhow::anyhow!("z remove: missing alias name"));
+                if argv.len() != 3 {
+                    anyhow::bail!("usage: z remove <alias>");
                 }
                 let alias = &argv[2];
                 if shell.remove_dir_alias(alias) {

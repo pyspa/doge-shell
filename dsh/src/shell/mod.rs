@@ -24,7 +24,7 @@ mod word_expand_invocation;
 pub(crate) mod word_expand_param;
 
 use crate::environment::Environment;
-use crate::history::{FrecencyHistory, HistoryMetadata};
+use crate::history::FrecencyHistory;
 use crate::lisp;
 use crate::process::Job;
 use anyhow::Result;
@@ -357,111 +357,6 @@ impl Shell {
 
     pub fn close_notebook(&mut self) {
         self.notebook_session = None;
-    }
-
-    pub(crate) fn record_command_input(&self, input: &str) {
-        if crate::history::is_command_history_input(input) {
-            self.record_confirmed_input(input);
-        }
-    }
-
-    fn record_confirmed_input(&self, input: &str) {
-        let Some(history) = &self.cmd_history else {
-            return;
-        };
-        let command = self
-            .environment
-            .read()
-            .policy_state
-            .secret_manager
-            .process_for_history(input);
-        if let Some(command) = command
-            && let Err(err) = history.lock().write_confirmed_command(&command)
-        {
-            debug!("Failed to write history: {err}");
-        }
-    }
-
-    pub fn record_history_outcome(
-        &mut self,
-        input: &str,
-        exit_code: i32,
-        duration: std::time::Duration,
-        output: Option<&str>,
-    ) {
-        if crate::history::is_command_history_input(input) {
-            self.record_confirmed_outcome(input, exit_code, duration, output);
-        }
-    }
-
-    /// The output pipe ran this command under /bin/sh. A leading `!` there
-    /// denotes negation, so it must not be interpreted as a dogesh chat turn.
-    pub(crate) fn record_pipe_command(
-        &self,
-        command: &str,
-        exit_code: i32,
-        duration: std::time::Duration,
-        output: &str,
-    ) {
-        self.record_confirmed_input(command);
-        self.record_confirmed_outcome(command, exit_code, duration, Some(output));
-    }
-
-    fn record_confirmed_outcome(
-        &self,
-        input: &str,
-        exit_code: i32,
-        duration: std::time::Duration,
-        output: Option<&str>,
-    ) {
-        let Some(history) = &self.cmd_history else {
-            return;
-        };
-
-        let (processed, ledger_mode, filtered_output) = {
-            let env = self.environment.read();
-            let ledger_mode = env.variable_state.command_ledger_mode;
-            (
-                env.policy_state.secret_manager.process_for_history(input),
-                ledger_mode,
-                (ledger_mode == crate::history::CommandLedgerMode::Output)
-                    .then(|| {
-                        output.map(|value| env.policy_state.secret_manager.redact_command(value))
-                    })
-                    .flatten(),
-            )
-        };
-        let Some(command) = processed else {
-            return;
-        };
-
-        let cwd = std::env::current_dir()
-            .ok()
-            .map(|path| path.to_string_lossy().into_owned());
-        let hostname = nix::unistd::gethostname()
-            .ok()
-            .map(|hostname| hostname.to_string_lossy().into_owned());
-
-        let metadata = HistoryMetadata {
-            exit_code: Some(exit_code),
-            duration_ms: Some(duration.as_millis() as u64),
-            cwd,
-            session_id: Some(self.session_id.clone()),
-            hostname,
-            started_at: chrono::Utc::now().timestamp() - duration.as_secs() as i64,
-            author: self
-                .environment
-                .read()
-                .get_var("DOGESH_COMMAND_AUTHOR")
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| "human".to_string()),
-            output: filtered_output,
-            ledger_mode,
-        };
-
-        let mut history = history.lock();
-        let _ = history.record_confirmed_outcome(&command, metadata);
     }
 
     pub fn reload_mcp_config(&self) {

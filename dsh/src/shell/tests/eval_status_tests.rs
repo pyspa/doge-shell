@@ -145,17 +145,35 @@ async fn only_commands_reach_aggregate_history_and_the_output_ledger() {
             .eval_str(&mut ctx, input.into(), false)
             .await
             .unwrap_or(1);
-        shell.record_history_outcome(
+        shell.record_history_outcome_at(
             input,
             code,
             std::time::Duration::ZERO,
             Some("synthetic output"),
+            Some("/before".into()),
         );
     }
     shell.record_pipe_command("! false", 0, std::time::Duration::ZERO, "child output");
+    let project: String = db
+        .get_connection()
+        .query_row(
+            "SELECT context FROM command_history WHERE command = ?1",
+            ["CHECK_HISTORY='! literal'"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(project, "/before");
     // Inspect both raw tables so hiding a bad row at read time cannot pass this test.
     for table in ["command_history", "command_events"] {
         let connection = db.get_connection();
+        let captured_cwd: String = connection
+            .query_row(
+                &format!("SELECT cwd FROM {table} WHERE command = ?1"),
+                ["CHECK_HISTORY='! literal'"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(captured_cwd, "/before", "{table}");
         let mut statement = connection
             .prepare(&format!("SELECT command FROM {table} ORDER BY id"))
             .unwrap();

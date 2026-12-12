@@ -112,12 +112,24 @@ pub(super) fn dynamic_candidates_are_exclusive(parsed_command_line: &ParsedComma
     )
 }
 
+/// A start point explicitly selected by the cursor context is revision-only.
+/// Plain diff/log revisions from the JSON definition can still be paths.
+pub(super) fn git_revision_only(parsed: &ParsedCommandLine) -> bool {
+    parsed.command == "git"
+        && matches!(
+            &parsed.completion_context,
+            parser::CompletionContext::Argument {
+                arg_type: Some(ArgumentType::Dynamic { provider, .. }), ..
+            } if provider == "git.revision"
+        )
+}
+
 /// Whether the current `git` subcommand accepts working-tree paths as an
 /// argument (in addition to any refs). `git checkout` and `git restore` are
 /// dual-purpose (switch branch OR restore a file), so file/directory candidates
 /// must be offered alongside branch candidates.
 pub(super) fn git_subcommand_accepts_paths(parsed_command_line: &ParsedCommandLine) -> bool {
-    if parsed_command_line.command != "git" {
+    if parsed_command_line.command != "git" || git_revision_only(parsed_command_line) {
         return false;
     }
 

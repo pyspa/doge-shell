@@ -21,6 +21,7 @@ mod tests {
                 name: "command".to_string(),
                 description: Some("Command to execute".to_string()),
                 multiple: false,
+                stop_after: false,
                 arg_type: Some(ArgumentType::CommandWithArgs),
             }],
         };
@@ -165,6 +166,7 @@ mod tests {
                     name: "branch".to_string(),
                     description: None,
                     multiple: false,
+                    stop_after: false,
                     arg_type: Some(ArgumentType::Choice(vec![
                         "main".to_string(),
                         "feature".to_string(),

@@ -282,6 +282,50 @@
       "description": "Switch branches",
       "options": [
         {
+          "short": "-f",
+          "long": "--force",
+          "description": "Discard local changes when switching branches"
+        },
+        {
+          "short": "-q",
+          "long": "--quiet",
+          "description": "Suppress feedback messages"
+        },
+        {
+          "long": "--conflict",
+          "description": "Choose a merge conflict style",
+          "takes_value": true,
+          "value_type": { "type": "Choice", "data": ["merge", "diff3", "zdiff3"] }
+        },
+        {
+          "short": "-m",
+          "long": "--merge",
+          "description": "Perform a three-way merge when switching branches"
+        },
+        {
+          "short": "-t",
+          "long": "--track",
+          "description": "Set up upstream tracking",
+          "takes_value": true,
+          "value_attached_only": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--no-track",
+          "description": "Do not set up upstream tracking"
+        },
+        {
+          "long": "--orphan",
+          "description": "Create a new orphan branch",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-d",
+          "long": "--detach",
+          "description": "Switch to a commit for inspection"
+        },
+        {
           "short": "-c",
           "long": "--create",
           "description": "Create and switch to a new branch",
@@ -299,6 +343,7 @@
       "arguments": [
         {
           "name": "branch",
+          "stop_after": true,
           "description": "Branch to switch to",
           "type": {
             "type": "Dynamic",
@@ -313,6 +358,83 @@
     {
       "name": "checkout",
       "description": "Switch branches or restore working tree files",
+      "options": [
+        {
+          "short": "-U",
+          "long": "--unified",
+          "description": "Number of context lines in patch mode",
+          "takes_value": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "long": "--inter-hunk-context",
+          "description": "Lines of context between hunks",
+          "takes_value": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "long": "--pathspec-from-file",
+          "description": "Read pathspecs from a file",
+          "takes_value": true,
+          "value_type": { "type": "File", "data": {} }
+        },
+        {
+          "short": "-b",
+          "description": "Create and check out a new branch",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-B",
+          "description": "Create or reset a branch and check it out",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-f",
+          "long": "--force",
+          "description": "Discard local changes when switching branches"
+        },
+        {
+          "short": "-q",
+          "long": "--quiet",
+          "description": "Suppress feedback messages"
+        },
+        {
+          "long": "--conflict",
+          "description": "Choose a merge conflict style",
+          "takes_value": true,
+          "value_type": { "type": "Choice", "data": ["merge", "diff3", "zdiff3"] }
+        },
+        {
+          "short": "-m",
+          "long": "--merge",
+          "description": "Perform a three-way merge when switching branches"
+        },
+        {
+          "short": "-t",
+          "long": "--track",
+          "description": "Set up upstream tracking",
+          "takes_value": true,
+          "value_attached_only": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--no-track",
+          "description": "Do not set up upstream tracking"
+        },
+        {
+          "long": "--orphan",
+          "description": "Create a new orphan branch",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-d",
+          "long": "--detach",
+          "description": "Check out a commit for inspection"
+        }
+      ],
       "arguments": [
         {
           "name": "branch_or_file",
@@ -1600,13 +1722,145 @@
           "value_type": { "type": "String" }
         },
         {
+          "short": "-q",
+          "long": "--quiet",
+          "description": "Suppress progress reporting"
+        },
+        {
+          "short": "-v",
+          "long": "--verbose",
+          "description": "Show detailed progress"
+        },
+        {
+          "short": "-n",
+          "long": "--no-checkout",
+          "description": "Skip the initial checkout"
+        },
+        {
+          "short": "-s",
+          "long": "--shared",
+          "description": "Share objects with the source repository"
+        },
+        {
+          "short": "-l",
+          "long": "--local",
+          "description": "Use local cloning optimizations"
+        },
+        {
+          "long": "--server-option",
+          "description": "Send an option to the server",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--bundle-uri",
+          "description": "Fetch a bundle before cloning",
+          "takes_value": true,
+          "value_type": { "type": "Url" }
+        },
+        {
+          "long": "--revision",
+          "description": "Clone a single revision",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--ref-format",
+          "description": "Choose the reference storage format",
+          "takes_value": true,
+          "value_type": { "type": "Choice", "data": ["files", "reftable"] }
+        },
+        {
+          "long": "--object-storage-format",
+          "description": "Choose the object storage format",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--ref-storage-format",
+          "description": "Choose the reference storage format",
+          "takes_value": true,
+          "value_type": { "type": "Choice", "data": ["files", "reftable"] }
+        },
+        {
+          "short": "-o",
+          "long": "--origin",
+          "description": "Name the remote",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-u",
+          "long": "--upload-pack",
+          "description": "Use the specified upload-pack on the remote",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-j",
+          "long": "--jobs",
+          "description": "Number of parallel submodule fetches",
+          "takes_value": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "long": "--filter",
+          "description": "Limit the objects fetched by a partial clone",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--reference",
+          "description": "Borrow objects from a local repository",
+          "takes_value": true,
+          "multiple": true,
+          "value_type": { "type": "Directory" }
+        },
+        {
+          "long": "--reference-if-able",
+          "description": "Borrow objects if the local repository exists",
+          "takes_value": true,
+          "multiple": true,
+          "value_type": { "type": "Directory" }
+        },
+        {
+          "long": "--separate-git-dir",
+          "description": "Store the Git directory at this path",
+          "takes_value": true,
+          "value_type": { "type": "Directory" }
+        },
+        {
+          "long": "--template",
+          "description": "Use this directory as a template",
+          "takes_value": true,
+          "value_type": { "type": "Directory" }
+        },
+        {
+          "long": "--shallow-since",
+          "description": "Fetch history after this date",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--shallow-exclude",
+          "description": "Exclude history reachable from this revision",
+          "takes_value": true,
+          "multiple": true,
+          "value_type": { "type": "String" }
+        },
+        {
           "long": "--depth",
-          "description": "Create shallow clone with specified depth"
+          "description": "Create shallow clone with specified depth",
+          "takes_value": true,
+          "value_type": { "type": "Number" }
         },
         {
           "short": "-b",
           "long": "--branch",
-          "description": "Branch to checkout"
+          "description": "Branch to checkout",
+          "takes_value": true,
+          "value_type": { "type": "String" }
         },
         {
           "long": "--single-branch",
@@ -1624,6 +1878,7 @@
         },
         {
           "name": "directory",
+          "stop_after": true,
           "description": "Directory to clone into",
           "type": {
             "type": "Directory"

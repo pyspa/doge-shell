@@ -1,8 +1,112 @@
 {
   "command": "grep",
-  "short_option_clusters": true,
+  "short_option_clusters": "ABCDEFGHILRUabcdefhilmnoqrsvwxz",
   "description": "Print lines that match patterns",
   "global_options": [
+    {
+      "short": "-s",
+      "long": "--no-messages",
+      "description": "Suppress file error messages"
+    },
+    {
+      "short": "-a",
+      "long": "--text",
+      "description": "Search binary files as text"
+    },
+    {
+      "short": "-G",
+      "long": "--basic-regexp",
+      "description": "Use basic regular expressions"
+    },
+    {
+      "short": "-h",
+      "long": "--no-filename",
+      "description": "Suppress file names"
+    },
+    {
+      "short": "-I",
+      "description": "Skip binary files"
+    },
+    {
+      "short": "-L",
+      "long": "--files-without-match",
+      "description": "Print names of files without a match"
+    },
+    {
+      "short": "-b",
+      "long": "--byte-offset",
+      "description": "Print byte offsets"
+    },
+    {
+      "short": "-T",
+      "long": "--initial-tab",
+      "description": "Align text with an initial tab"
+    },
+    {
+      "short": "-z",
+      "long": "--null-data",
+      "description": "Use NUL as the line separator"
+    },
+    {
+      "short": "-Z",
+      "long": "--null",
+      "description": "Terminate file names with NUL"
+    },
+    {
+      "short": "-U",
+      "long": "--binary",
+      "description": "Read files in binary mode"
+    },
+    {
+      "short": "-d",
+      "long": "--directories",
+      "description": "Choose how to handle directories",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["read", "skip", "recurse"] }
+    },
+    {
+      "short": "-D",
+      "long": "--devices",
+      "description": "Choose how to handle devices",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["read", "skip"] }
+    },
+    {
+      "short": "-q",
+      "long": "--quiet",
+      "description": "Suppress normal output"
+    },
+    {
+      "short": "-R",
+      "long": "--dereference-recursive",
+      "description": "Read all files recursively and follow symbolic links"
+    },
+    {
+      "short": "-P",
+      "long": "--perl-regexp",
+      "description": "Interpret PATTERN as a Perl-compatible regular expression"
+    },
+    {
+      "short": "-A",
+      "long": "--after-context",
+      "description": "Print NUM lines after each match",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
+    {
+      "short": "-B",
+      "long": "--before-context",
+      "description": "Print NUM lines before each match",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
+    {
+      "short": "-C",
+      "long": "--context",
+      "description": "Print NUM lines around each match",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
     {
       "short": "-H",
       "long": "--with-filename",

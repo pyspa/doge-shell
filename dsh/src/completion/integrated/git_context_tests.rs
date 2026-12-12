@@ -162,6 +162,22 @@ fn operand_triggers_ignore_later_options_redirects_and_option_values() {
         ("git log > -- zzprobe", "git.revision"),
         ("git -c -- diff zzprobe", "git.revision"),
         ("git switch -- zzprobe", "git.branch"),
+        ("git switch -f zzprobe", "git.branch"),
+        ("git switch --conflict diff3 zzprobe", "git.branch"),
+        ("git checkout -d zzprobe", "git.revision"),
+        ("git checkout -qb topic zzprobe", "git.revision"),
+        ("git switch --no-guess zzprobe", "git.branch"),
+        ("git switch -c topic zzprobe", "git.revision"),
+        ("git switch --detach zzprobe", "git.revision"),
+        (
+            "git -c core.filemode=false checkout zzprobe",
+            "git.checkout_target",
+        ),
+        ("git -C repo switch --force zzprobe", "git.branch"),
+        ("git checkout -b topic zzprobe", "git.revision"),
+        ("git checkout -Btopic zzprobe", "git.revision"),
+        ("git checkout --orphan topic zzprobe", "git.revision"),
+        ("git checkout zzprobe -b later", "git.checkout_target"),
         ("git branch -m zzprobe", "git.branch"),
         ("git commit -C zzprobe", "git.revision"),
         ("git -C repo commit -c zzprobe", "git.revision"),
@@ -199,11 +215,82 @@ async fn operand_triggers_resolve_copy_and_config_flags_in_their_git_subcommand(
     for input in [
         "git clone -c key=value repo target",
         "git clone --config=key=value repo target",
+        "git clone --depth 1 repo target",
+        "git clone --quiet --no-tags repo target",
+        "git clone --filter=blob:none repo target",
+        "git clone --filter blob:none -o upstream repo target",
+        "git clone -j4 --reference local repo target",
+        "git clone -qb main repo target",
+        "git clone --server-option key=value repo target",
+        "git clone --ref-format reftable --revision main repo target",
+        "git clone --bundle-uri uri repo target",
+        "git clone --object-storage-format format repo target",
+        "git clone --depth=1 -b main repo target",
+        "git clone -bmain --single-branch repo target",
+        "git clone --branch 2>out main repo target",
     ] {
         assert_eq!(
             engine.generic_completion_at(input, input.len()),
             GenericCompletion::Directory,
             "{input}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn operand_triggers_keep_matching_files_out_of_branch_and_start_point_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    git(root, &["commit", "--allow-empty", "-qm", "fixture"]);
+    git(root, &["branch", "zzprobe-branch"]);
+    git(
+        root,
+        &["update-ref", "refs/remotes/origin/zzremote", "HEAD"],
+    );
+    fs::create_dir(root.join("origin")).unwrap();
+    fs::write(root.join("origin/zzremote.txt"), "").unwrap();
+    fs::write(root.join("zzprobe.txt"), "").unwrap();
+    let engine = engine();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    engine.set_notifier(tx);
+    for (input, expected, suffix) in [
+        ("git switch -f zzprobe", "zzprobe-branch", "-branch"),
+        ("git checkout -b topic zzprobe", "zzprobe-branch", "-branch"),
+        (
+            "sudo git -C . switch -C topic zzprobe",
+            "zzprobe-branch",
+            "-branch",
+        ),
+        ("git checkout -t origin/zzrem", "origin/zzremote", "ote"),
+        ("git switch --track origin/zzrem", "origin/zzremote", "ote"),
+        (
+            "git checkout -b topic origin/zzrem",
+            "origin/zzremote",
+            "ote",
+        ),
+    ] {
+        let result = settle(&engine, &mut rx, input, root, expected).await;
+        assert!(
+            result
+                .candidates
+                .iter()
+                .all(|c| !c.candidate_type.is_path()),
+            "{input}: {result:?}"
+        );
+        assert_eq!(
+            engine.ghost_completion(input, input.len(), root, None),
+            Some(format!("{input}{suffix}"))
+        );
+    }
+    // Both caches are warm. Implicit tracking cannot use a local name or HEAD.
+    for input in ["git checkout -t zzprobe", "git switch --track HE"] {
+        let result = engine.complete(input, input.len(), root, 100, None).await;
+        assert!(result.candidates.is_empty(), "{input}: {result:?}");
+        assert!(
+            engine
+                .ghost_completion(input, input.len(), root, None)
+                .is_none()
         );
     }
 }

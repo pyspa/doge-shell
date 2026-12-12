@@ -197,6 +197,7 @@ fn global_option_before_subcommand_preserves_argument_context() {
                 name: "snapshot".to_string(),
                 description: None,
                 multiple: true,
+                stop_after: false,
                 arg_type: Some(ArgumentType::Dynamic {
                     provider: "snapper.snapshot".to_string(),
                     scope: None,
@@ -246,12 +247,14 @@ fn recovered_subcommand_counts_only_preceding_positional_arguments() {
                     name: "release".to_string(),
                     description: None,
                     multiple: false,
+                    stop_after: false,
                     arg_type: Some(ArgumentType::String),
                 },
                 crate::completion::command::Argument {
                     name: "chart".to_string(),
                     description: None,
                     multiple: false,
+                    stop_after: false,
                     arg_type: Some(ArgumentType::File { extensions: None }),
                 },
             ],
@@ -298,6 +301,7 @@ fn known_option_value_is_removed_before_positional_argument_index() {
             name: "path".to_string(),
             description: None,
             multiple: true,
+            stop_after: false,
             arg_type: None,
         }],
     });
@@ -337,6 +341,7 @@ fn known_option_value_removal_preserves_same_text_positional_argument() {
             name: "path".to_string(),
             description: None,
             multiple: true,
+            stop_after: false,
             arg_type: None,
         }],
     });
@@ -377,6 +382,7 @@ fn known_option_value_is_removed_before_empty_positional_argument() {
             name: "path".to_string(),
             description: None,
             multiple: true,
+            stop_after: false,
             arg_type: None,
         }],
     });

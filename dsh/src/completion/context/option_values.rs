@@ -66,9 +66,8 @@ impl<'opt, 'raw> OptionWord<'opt, 'raw> {
             })?;
             record(option, name);
             if rest.is_empty() || option.expects_value() {
-                if rest.starts_with('=') {
-                    return None;
-                }
+                // A completed short value can itself start with '=' (grep
+                // -e=word). Leave cursor replacement to for_cursor below.
                 return Some(Self {
                     name,
                     option,
@@ -91,18 +90,25 @@ impl<'opt, 'raw> OptionWord<'opt, 'raw> {
     // pacman's operation letter is a subcommand (e.g. -Q in -Qb), so
     // ordinary short-option lookup alone cannot recognize these path values.
     fn for_cursor(raw: &'raw str, options: &[&'opt CommandOption], command: &str) -> Option<Self> {
-        Self::parse(raw, options).or_else(|| {
-            if command != "pacman" {
-                return None;
-            }
-            let (name, path) = pacman_short_path(raw)?;
-            let option = options.iter().find(|opt| opt.matches_name(name))?;
-            Some(Self {
-                name,
-                option,
-                attached: (!path.is_empty()).then_some(path),
+        Self::parse(raw, options)
+            .filter(|word| {
+                // Short -x=y has no portable insertion boundary. Count it in
+                // argv without rewriting the token under the cursor.
+                word.name.starts_with("--")
+                    || !word.attached.is_some_and(|value| value.starts_with('='))
             })
-        })
+            .or_else(|| {
+                if command != "pacman" {
+                    return None;
+                }
+                let (name, path) = pacman_short_path(raw)?;
+                let option = options.iter().find(|opt| opt.matches_name(name))?;
+                Some(Self {
+                    name,
+                    option,
+                    attached: (!path.is_empty()).then_some(path),
+                })
+            })
     }
 }
 
@@ -167,18 +173,34 @@ pub(crate) fn scan_scoped_options<'a>(
 }
 
 impl ContextCorrector<'_> {
+    /// These operand grammars require `--` before a dash-prefixed literal
+    /// (except the standalone `-`). A flag missing from a partial definition
+    /// must not occupy the pattern, branch or destination slot. Only a
+    /// declared option may consume a separate value.
+    fn is_implicit_flag(parsed: &ParsedCommandLine, word: &str) -> bool {
+        word.starts_with('-')
+            && word.len() > 1
+            && matches!(
+                (
+                    parsed.command.as_str(),
+                    parsed.subcommand_path.first().map(String::as_str)
+                ),
+                ("rg" | "grep", None) | ("git", Some("clone" | "checkout" | "switch"))
+            )
+    }
+
     /// Some options change the role of a positional argument. Use the same
     /// argv scan as option completion so values, clusters and redirections
     /// cannot masquerade as flags. Only the prefix can change the cursor role.
-    pub(super) fn positional_type_override(
+    pub(super) fn positional_override(
         parsed: &ParsedCommandLine,
         index: usize,
         definition: &CommandCompletion,
         options: &[&CommandOption],
-    ) -> Option<ArgumentType> {
+    ) -> Option<CompletionContext> {
         let source = parsed.source.as_ref()?;
-        match parsed.command.as_str() {
-            "pacman" => Self::pacman_target_type(parsed, options, definition),
+        let arg_type = match parsed.command.as_str() {
+            "pacman" => Self::pacman_target_type(parsed, options, definition)?,
             "rg" | "grep" if index == 0 && parsed.subcommand_path.is_empty() => {
                 let supplied =
                     scan_scoped_options(definition, source)
@@ -188,24 +210,78 @@ impl ContextCorrector<'_> {
                             i < source.cursor_word
                                 && matches!(name, "-e" | "--regexp" | "-f" | "--file" | "--files")
                         });
-                if supplied && definition.arguments.first()?.arg_type == Some(ArgumentType::Regex) {
-                    return definition.arguments.get(1)?.arg_type.clone();
+                if !supplied || definition.arguments.first()?.arg_type != Some(ArgumentType::Regex)
+                {
+                    return None;
                 }
-                None
+                definition.arguments.get(1)?.arg_type.clone()?
             }
             "git"
                 if matches!(
                     parsed.subcommand_path.first().map(String::as_str),
-                    Some("checkout" | "diff" | "log" | "show" | "reset")
+                    Some("checkout" | "switch")
+                ) =>
+            {
+                let scoped = scan_scoped_options(definition, source);
+                let switch = parsed.subcommand_path[0] == "switch";
+                let has = |names: &[&str]| {
+                    scoped.used.iter().any(|&(i, _, name)| {
+                        i >= scoped.argument_word && i < source.cursor_word && names.contains(&name)
+                    })
+                };
+                // Unlike checkout --orphan, switch --orphan takes no start point.
+                if switch && has(&["--orphan"]) {
+                    return Some(CompletionContext::Exhausted);
+                }
+                if !switch && scoped.terminator.is_some_and(|i| i < source.cursor_word) {
+                    ArgumentType::File { extensions: None }
+                } else {
+                    let create = has(&[
+                        "-b",
+                        "-B",
+                        "--orphan",
+                        "-c",
+                        "-C",
+                        "--create",
+                        "--force-create",
+                    ]);
+                    let track = has(&["-t", "--track"]);
+                    if !create && !track && !has(&["-d", "--detach"]) {
+                        return None;
+                    }
+                    if index > 0 {
+                        return Some(CompletionContext::Exhausted);
+                    }
+                    // Without an explicit branch name Git derives it from
+                    // the remote-qualified tracking source.
+                    let scope = if track && !create {
+                        "tracking"
+                    } else {
+                        "project"
+                    };
+                    ArgumentType::Dynamic {
+                        provider: "git.revision".into(),
+                        scope: Some(scope.into()),
+                    }
+                }
+            }
+            "git"
+                if matches!(
+                    parsed.subcommand_path.first().map(String::as_str),
+                    Some("diff" | "log" | "show" | "reset")
                 ) =>
             {
                 scan_scoped_options(definition, source)
                     .terminator
                     .filter(|&i| i < source.cursor_word)
-                    .map(|_| ArgumentType::File { extensions: None })
+                    .map(|_| ArgumentType::File { extensions: None })?
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(CompletionContext::Argument {
+            arg_index: index,
+            arg_type: Some(arg_type),
+        })
     }
 
     pub(super) fn positional_arguments_after_raw_index(
@@ -268,6 +344,10 @@ impl ContextCorrector<'_> {
                     if word.takes_separate_value() {
                         index = Self::next_argv_index(&parsed.raw_args, index) + 1;
                     }
+                    continue;
+                }
+                if Self::is_implicit_flag(parsed, &logical) {
+                    index += 1;
                     continue;
                 }
             }
@@ -413,9 +493,10 @@ impl ContextCorrector<'_> {
             option_name,
             value_type: None,
         } = &parsed.completion_context
-            && options
+            && (options
                 .iter()
                 .any(|option| option.matches_name(option_name))
+                || Self::is_implicit_flag(parsed, option_name))
             && Self::current_raw_token(parsed) == Some(parsed.current_token.as_str())
         {
             let mut corrected = parsed.clone();

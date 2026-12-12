@@ -22,16 +22,8 @@ impl IntegratedCompletionEngine {
             return None;
         }
         let parsed_command_line = self.convert_to_parsed_command_line(input, cursor_pos);
-        let completion_dir = self.completion_directory(&parsed_command_line, current_dir)?;
+        let (target, completion_dir) = self.completion_target(&parsed_command_line, current_dir)?;
         let request = CompletionRequest::new(input, &completion_dir, 10, cursor_pos);
-        if parsed_command_line
-            .source
-            .as_ref()
-            .is_some_and(|source| source.suppressed)
-        {
-            return None;
-        }
-        let target = self.dynamic_provider_target(&parsed_command_line);
         let abbr = self.abbr_candidates(&target, current_dir);
         let reference_site = reference::Reference::at_cursor(&parsed_command_line, cursor_pos);
         if matches!(reference_site, reference::ReferenceSite::Protected { .. }) {

@@ -196,6 +196,10 @@ pub struct Argument {
     /// Whether the final argument definition can repeat
     #[serde(default)]
     pub multiple: bool,
+    /// A non-repeating final operand can explicitly close the positional list.
+    /// Omitted for partial signatures which still allow generic completion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_after: bool,
     /// Argument type
     #[serde(default, rename = "type")]
     pub arg_type: Option<ArgumentType>,

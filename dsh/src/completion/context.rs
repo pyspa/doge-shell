@@ -48,7 +48,10 @@ impl<'a> ContextCorrector<'a> {
             .source
             .as_ref()
             .is_some_and(|source| source.suppressed)
-            || parsed.completion_context == CompletionContext::Command
+            || matches!(
+                parsed.completion_context,
+                CompletionContext::Command | CompletionContext::Exhausted
+            )
         {
             return parsed.clone();
         }
@@ -101,17 +104,25 @@ impl<'a> ContextCorrector<'a> {
                 .map_or(0, |source| source.argument_start);
             let (_, index) =
                 Self::positional_arguments_after_raw_index(&corrected, start, &options);
-            let override_type =
-                Self::positional_type_override(&corrected, index, definition, &options);
-            if let CompletionContext::Argument {
-                arg_index,
-                arg_type,
-            } = &mut corrected.completion_context
+            // Many definitions only describe a prefix. Only an explicit bound
+            // may suppress fallback once its last operand is behind the cursor.
+            let arguments = definition.arguments_for_path(&corrected.subcommand_path);
+            if index >= arguments.len()
+                && arguments
+                    .last()
+                    .is_some_and(|arg| arg.stop_after && !arg.multiple)
+            {
+                corrected.completion_context = CompletionContext::Exhausted;
+                return corrected;
+            }
+            if let Some(context) =
+                Self::positional_override(&corrected, index, definition, &options)
+            {
+                corrected.completion_context = context;
+            } else if let CompletionContext::Argument { arg_index, .. } =
+                &mut corrected.completion_context
             {
                 *arg_index = index;
-                if override_type.is_some() {
-                    *arg_type = override_type;
-                }
             }
         }
         abbr::correct_abbr_operand(&mut corrected);

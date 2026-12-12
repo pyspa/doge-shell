@@ -27,7 +27,7 @@
 - トップレベル: `command`（唯一の必須）/ `description` / `global_options` / `subcommands` / `arguments` / `short_option_clusters`。`options` は `global_options` の旧名で loader が merge する。新規は `global_options` を使う。
 - subcommand: `name`（必須）/ `aliases` / `description` / `options` / `arguments` / `subcommands`（同じ形で再帰）。
 - option: `short` / `long` / `description` / `takes_value` / `value_type` / `argument` / `value_attached_only` / `inherit` / `multiple` / `required`。
-- argument: `name`（必須）/ `description` / `type` / `multiple` / `required`。
+- argument: `name`（必須）/ `description` / `type` / `multiple` / `stop_after` / `required`。
 
 ## トップレベル
 - `command` は**ファイル名の stem と一致**していなければテストが落ちる（`completions/git.json` なら `"command": "git"`）。
@@ -42,7 +42,8 @@
 
 ## argument
 - `type` キーで型を書く（Rust 側のフィールド名は `arg_type` だが JSON では `type`）。
-- `arguments[i]` は subcommand 解決後の i 番目の位置引数に対応する。要素数を超える位置は、最後の要素が `"multiple": true` のときだけその定義を使い、それ以外は候補なしになる（`resolve_argument_definition`）。ファイルを複数取るコマンドは最後の引数に `multiple` を付け忘れない。
+- `arguments[i]` は subcommand 解決後の i 番目の位置引数に対応する。ファイルなどを複数取る場合は最後の要素に `"multiple": true` を付けると、後続の位置でも同じ定義を使う。
+- 位置引数の上限が確定している場合は、繰り返さない最後の引数に `"stop_after": true` を付ける（例は `cd`）。上限を超える位置でファイル補完などを抑制し、オプションやリダイレクト先の補完は維持する。部分的な定義では省略して既定の補完を残す。
 
 ## 型（ArgumentType）
 `#[serde(tag = "type", content = "data")]` なので、`data` の形は variant ごとに違う。

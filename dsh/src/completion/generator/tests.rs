@@ -28,6 +28,7 @@ fn create_test_database() -> CommandCompletionDatabase {
                     name: "pathspec".to_string(),
                     description: Some("Files to add".to_string()),
                     multiple: false,
+                    stop_after: false,
                     arg_type: None,
                 }],
                 subcommands: vec![],
@@ -124,6 +125,7 @@ fn test_recursive_command_correction() {
             name: "command".to_string(),
             description: None,
             multiple: false,
+            stop_after: false,
             arg_type: Some(ArgumentType::CommandWithArgs),
         }],
     };
@@ -537,6 +539,7 @@ fn test_cd_completion_logic() {
             name: "directory".to_string(),
             description: Some("Directory to change to".to_string()),
             multiple: false,
+            stop_after: false,
             arg_type: Some(ArgumentType::Directory),
         }],
     };
@@ -612,6 +615,7 @@ fn test_subcommand_and_file_completion() {
             name: "file".to_string(),
             description: Some("File".to_string()),
             multiple: false,
+            stop_after: false,
             arg_type: Some(ArgumentType::File { extensions: None }),
         }],
     };
@@ -690,6 +694,7 @@ fn test_subcommand_and_file_completion_empty_token() {
                 name: "arg".to_string(),
                 description: None,
                 multiple: false,
+                stop_after: false,
                 arg_type: Some(ArgumentType::File { extensions: None }), // Default
             }],
         }],
@@ -738,6 +743,7 @@ fn test_script_execution() {
             name: "arg".to_string(),
             description: None,
             multiple: false,
+            stop_after: false,
             arg_type: Some(ArgumentType::Script(
                 "echo candidate1\necho candidate2".to_string(),
             )),
@@ -790,6 +796,7 @@ fn dynamic_argument_resolved_from_json_does_not_fallback_to_files() {
             name: "value".to_string(),
             description: None,
             multiple: false,
+            stop_after: false,
             arg_type: Some(ArgumentType::Dynamic {
                 provider: "unknown.provider".to_string(),
                 scope: None,
@@ -837,6 +844,7 @@ fn test_script_execution_variable_substitution() {
             name: "arg".to_string(),
             description: None,
             multiple: false,
+            stop_after: false,
             arg_type: Some(ArgumentType::Script(
                 "echo $COMMAND:$CURRENT_TOKEN".to_string(),
             )),
@@ -887,6 +895,7 @@ fn test_script_execution_variable_substitution() {
             name: "arg".to_string(),
             description: None,
             multiple: false,
+            stop_after: false,
             arg_type: Some(ArgumentType::Script(
                 "echo $CURRENT_TOKEN'_suffix'".to_string(),
             )),
@@ -1087,6 +1096,7 @@ fn subcommand_alias_uses_canonical_argument_scope() {
                 name: "package".to_string(),
                 description: None,
                 multiple: true,
+                stop_after: false,
                 arg_type: Some(ArgumentType::Choice(vec![
                     "package-alpha".to_string(),
                     "tool-beta".to_string(),
@@ -1127,6 +1137,7 @@ fn create_complex_test_database() -> CommandCompletionDatabase {
                     name: "pathspec".to_string(),
                     description: Some("Files to add".to_string()),
                     multiple: false,
+                    stop_after: false,
                     arg_type: None,
                 }],
                 subcommands: vec![],
@@ -1141,12 +1152,14 @@ fn create_complex_test_database() -> CommandCompletionDatabase {
                         name: "remote".to_string(),
                         description: None,
                         multiple: false,
+                        stop_after: false,
                         arg_type: None,
                     },
                     Argument {
                         name: "branch".to_string(),
                         description: None,
                         multiple: false,
+                        stop_after: false,
                         arg_type: None,
                     },
                 ],
@@ -1295,12 +1308,14 @@ fn test_argument_correction_unit() {
                     name: "remote".to_string(),
                     description: None,
                     multiple: false,
+                    stop_after: false,
                     arg_type: None,
                 },
                 Argument {
                     name: "branch".to_string(),
                     description: None,
                     multiple: false,
+                    stop_after: false,
                     arg_type: None,
                 },
             ],
@@ -1400,6 +1415,7 @@ fn test_multiple_argument_reuses_last_definition() {
             name: "arg".to_string(),
             description: None,
             multiple: true,
+            stop_after: false,
             arg_type: Some(ArgumentType::Choice(vec![
                 "__pkg_candidate_one".to_string(),
                 "__pkg_candidate_two".to_string(),
@@ -1447,6 +1463,7 @@ fn test_non_multiple_argument_does_not_reuse_last_definition() {
             name: "arg".to_string(),
             description: None,
             multiple: false,
+            stop_after: false,
             arg_type: Some(ArgumentType::Choice(vec![
                 "__single_candidate_one".to_string(),
                 "__single_candidate_two".to_string(),
@@ -1494,6 +1511,7 @@ fn test_multiple_script_argument_reuses_last_definition() {
             name: "arg".to_string(),
             description: None,
             multiple: true,
+            stop_after: false,
             arg_type: Some(ArgumentType::Script(
                 "printf '%s\\n' pkg-alpha pkg-beta".to_string(),
             )),

@@ -173,7 +173,7 @@ impl<'a> CompletionGenerator<'a> {
                 arg_type.as_ref(),
                 |p| self.generate_candidates(p),
             ),
-            CompletionContext::Unknown => Ok(Vec::new()),
+            CompletionContext::Exhausted | CompletionContext::Unknown => Ok(Vec::new()),
         }
     }
 

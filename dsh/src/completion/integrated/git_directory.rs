@@ -13,15 +13,7 @@ impl IntegratedCompletionEngine {
         current_dir: &Path,
     ) -> Option<(FileSystemContext, GenericCompletion, &'a str)> {
         let parsed = self.convert_to_parsed_command_line(input, cursor);
-        if parsed
-            .source
-            .as_ref()
-            .is_some_and(|source| source.suppressed)
-        {
-            return None;
-        }
-        let directory = self.completion_directory(&parsed, current_dir)?;
-        let target = self.dynamic_provider_target(&parsed);
+        let (target, directory) = self.completion_target(&parsed, current_dir)?;
         let range = completion_replacement_range(input, cursor, &target)?;
         let start = super::super::command_segment::char_to_byte(input, range.start);
         let end = super::super::command_segment::char_to_byte(input, range.end);
@@ -64,19 +56,31 @@ impl IntegratedCompletionEngine {
         self.generic_completion(&self.dynamic_provider_target(&parsed))
     }
 
-    pub(super) fn completion_directory<'a>(
+    /// Resolve wrappers once and share the same eligibility and cwd between
+    /// Tab, cached ghost candidates and the REPL's filesystem fallback.
+    pub(super) fn completion_target<'a>(
         &self,
-        parsed: &ParsedCommandLine,
+        parsed: &'a ParsedCommandLine,
         current_dir: &'a Path,
-    ) -> Option<Cow<'a, Path>> {
+    ) -> Option<(Cow<'a, ParsedCommandLine>, Cow<'a, Path>)> {
+        if parsed
+            .source
+            .as_ref()
+            .is_some_and(|source| source.suppressed)
+        {
+            return None;
+        }
         let target = self.dynamic_provider_target(parsed);
+        if target.completion_context == parser::CompletionContext::Exhausted {
+            return None;
+        }
         let steps = self.git_directory_steps(&target);
         if steps.is_empty() {
-            return Some(Cow::Borrowed(current_dir));
+            return Some((target, Cow::Borrowed(current_dir)));
         }
         let mut filesystem = self.filesystem_context(current_dir);
         apply_git_directory_steps(&mut filesystem, steps)?;
-        Some(Cow::Owned(filesystem.current_dir().to_path_buf()))
+        Some((target, Cow::Owned(filesystem.current_dir().to_path_buf())))
     }
 
     pub(super) fn git_directory_steps(&self, target: &ParsedCommandLine) -> Vec<(String, bool)> {

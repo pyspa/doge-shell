@@ -101,7 +101,10 @@
           "description": "Type of value this option takes"
         },
         "argument": {
-          "$ref": "#/definitions/Argument",
+          "allOf": [
+            { "$ref": "#/definitions/Argument" },
+            { "properties": { "stop_after": { "enum": [false] } } }
+          ],
           "description": "Argument definition for this option value"
         }
       },
@@ -166,6 +169,10 @@
       "type": "object",
       "description": "Definition of a command argument",
       "required": ["name"],
+      "anyOf": [
+        { "properties": { "multiple": { "enum": [false] } } },
+        { "properties": { "stop_after": { "enum": [false] } } }
+      ],
       "properties": {
         "name": {
           "type": "string",
@@ -184,6 +191,11 @@
         "multiple": {
           "type": "boolean",
           "description": "Whether multiple values can be provided for this argument",
+          "default": false
+        },
+        "stop_after": {
+          "type": "boolean",
+          "description": "Stop positional completion after this final, non-repeating argument. Omit for partial command definitions.",
           "default": false
         },
         "type": {

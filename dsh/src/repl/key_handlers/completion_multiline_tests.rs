@@ -347,6 +347,104 @@ async fn directory_arguments_do_not_fall_back_to_regular_files() {
 }
 
 #[tokio::test]
+async fn operand_triggers_distinguish_option_values_patterns_and_exhausted_arguments() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("zzprobe.txt"), "").unwrap();
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    for (prefix, suffix) in [
+        ("git checkout -b ", ""),
+        ("git checkout -B ", ""),
+        ("git checkout --orphan ", ""),
+        ("git checkout -b topic ", ""),
+        ("git checkout -d ", ""),
+        ("git checkout -- ", ".txt"),
+        ("git switch -f ", ""),
+        ("git switch main ", ""),
+        ("git switch --orphan topic ", ""),
+        ("git checkout -b topic HEAD ", ""),
+        ("git -C . checkout -- ", ".txt"),
+        ("git clone --depth ", ""),
+        ("git clone -b ", ""),
+        ("git clone --depth 1 repo ", ""),
+        ("git clone --branch main repo ", ""),
+        ("git clone repo dest ", ""),
+        ("sudo git clone --depth=1 repo dest ", ""),
+        ("git clone repo dest > ", ".txt"),
+        ("cd repo ", ""),
+        ("cd -- repo ", ""),
+        ("cd repo > ", ".txt"),
+        ("fg %1 ", ""),
+        ("jobs -l %1 ", ""),
+        ("rg -P ", ""),
+        ("rg -U ", ""),
+        ("rg --no-ignore ", ""),
+        ("rg --line-buffered ", ""),
+        ("rg -- --line-buffered ", ".txt"),
+        ("rg - ", ".txt"),
+        ("rg -PU word ", ".txt"),
+        ("rg -aeword ", ".txt"),
+        ("rg -e=word ", ".txt"),
+        ("rg -d 2 ", ""),
+        ("rg -iG*.md ", ""),
+        ("grep -q ", ""),
+        ("grep -R ", ""),
+        ("grep -s ", ""),
+        ("grep -- -s ", ".txt"),
+        ("grep -A ", ""),
+        ("grep -A 2 ", ""),
+        ("grep -qRA2 ", ""),
+        ("grep -A2 word ", ".txt"),
+        ("grep -C 2 ", ""),
+        ("grep --context=2 word ", ".txt"),
+        (
+            if cfg!(target_os = "macos") {
+                "grep --context word "
+            } else {
+                "grep --context 2 word "
+            },
+            ".txt",
+        ),
+        ("grep -qRe word ", ".txt"),
+        ("grep -seword ", ".txt"),
+        ("grep -ie=word ", ".txt"),
+        ("grep -sf ", ".txt"),
+        ("cat first ", ".txt"),
+        ("zzunknown first ", ".txt"),
+    ] {
+        for event in [
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        ] {
+            let input = format!("{prefix}zzprobe");
+            repl.input.reset(input.clone());
+            repl.refresh_inline_suggestion(false);
+            if suffix.is_empty() {
+                assert!(
+                    repl.input.completion.is_none(),
+                    "{input}: {:?}",
+                    repl.input.completion
+                );
+            }
+            repl.handle_key_event(&event).await.unwrap();
+            assert_eq!(
+                repl.input.as_str(),
+                format!("{input}{suffix}"),
+                "{event:?}, {input}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn operand_triggers_keep_non_path_values_out_of_file_completion() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 

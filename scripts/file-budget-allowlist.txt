@@ -15,7 +15,6 @@ no-doc	dsh-builtin/src/blocks.rs
 no-doc	dsh-builtin/src/chatgpt/mcp/mod.rs
 no-doc	dsh-builtin/src/chatgpt/tool/mod.rs
 no-doc	dsh-builtin/src/chatgpt/tool/search.rs
-no-doc	dsh-builtin/src/comp_gen.rs
 no-doc	dsh-builtin/src/dmv.rs
 no-doc	dsh-builtin/src/gh_notify.rs
 no-doc	dsh-builtin/src/glog.rs
@@ -30,7 +29,6 @@ no-doc	dsh-types/src/safety_policy.rs
 no-doc	dsh/src/completion/commands.rs
 no-doc	dsh/src/completion/dynamic.rs
 no-doc	dsh/src/completion/dynamic/platform.rs
-no-doc	dsh/src/completion/json_loader.rs
 no-doc	dsh/src/input/editor.rs
 no-doc	dsh/src/lisp/default_environment.rs
 no-doc	dsh/src/lisp/interpreter.rs

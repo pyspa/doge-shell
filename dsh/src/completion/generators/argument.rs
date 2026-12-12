@@ -420,6 +420,7 @@ mod tests {
                 name: "value".to_string(),
                 description: None,
                 multiple: false,
+                stop_after: false,
                 arg_type,
             }],
         });

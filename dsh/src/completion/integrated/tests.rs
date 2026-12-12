@@ -2384,6 +2384,7 @@ fi
 args="$*"
 if [ "$1" = "for-each-ref" ]; then
   case "$args" in
+    *"refs/heads"*"refs/tags"*"refs/remotes"*) printf 'main\nv1.0.0\norigin/release\norigin/HEAD\n' ;;
     *"refs/heads"*"refs/remotes"*) printf 'main\norigin/release\norigin/HEAD\n' ;;
     *"refs/remotes"*) printf 'origin/main\norigin/release\nupstream/dev\norigin/HEAD\n' ;;
     *"refs/heads"*"refs/tags"*) printf 'main\nv1.0.0\n' ;;

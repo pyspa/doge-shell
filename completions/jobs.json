@@ -16,6 +16,7 @@
   "arguments": [
     {
       "name": "job",
+      "stop_after": true,
       "description": "Job specification",
       "required": false,
       "multiple": false,

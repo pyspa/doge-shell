@@ -91,7 +91,9 @@ pub fn render_runbook(blocks: &[CommandBlock], opts: &RunbookOptions) -> Result<
         out.push('\n');
         let command = replay_script(block, starting_dir);
         let fence = fence_for(&command);
-        out.push_str(&format!("{fence}sh\n{}\n{fence}\n", command.trim_end()));
+        // The notebook reader removes the one newline before the closing
+        // fence. Whitespace in the command itself can belong to a path.
+        out.push_str(&format!("{fence}sh\n{command}\n{fence}\n"));
 
         let excerpt = output_excerpt(block, opts.max_excerpt_lines);
         if !excerpt.is_empty() {
@@ -317,6 +319,33 @@ mod tests {
         assert!(md.contains("Build everything.\n\n```sh\nmake\n```"));
         // Second step has no description and still renders.
         assert!(md.contains("## Step 2: make test"));
+    }
+
+    #[test]
+    fn replay_preserves_trailing_whitespace_in_commands() {
+        let commands = [
+            "echo saved > note\u{3000}",
+            "printf '%s' tail\\ ",
+            "printf '%s' tab\\\t",
+            "echo first\necho last\n\n",
+        ];
+        let blocks: Vec<_> = commands
+            .iter()
+            .enumerate()
+            .map(|(i, command)| block(i as u64 + 1, command, "", "", 0))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.md");
+        let rendered = render_runbook(&blocks, &RunbookOptions::default()).unwrap();
+        std::fs::write(&path, rendered).unwrap();
+        let book = dsh_types::notebook::Notebook::load_from_file(&path).unwrap();
+        let scripts: Vec<_> = book
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.kind, dsh_types::notebook::BlockKind::Code(_)))
+            .map(|block| block.raw_content())
+            .collect();
+        assert_eq!(scripts, commands);
     }
 
     #[test]

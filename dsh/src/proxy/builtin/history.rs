@@ -366,5 +366,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "history/tests_author.rs"]
-mod tests_author;
+mod author_tests;

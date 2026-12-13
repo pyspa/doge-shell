@@ -54,7 +54,7 @@ fish でも Space・Enter は略語展開の契機で、コマンド限定の略
 
 - `HistoryOptions::parse` を失敗可能にし、scope と status の列挙値、数値の変換・オーバーフロー、値の欠落、未知のオプションを検査する。既知の次のフラグを値として飲み込む例も含める。`--status failed` の別名、任意の author 名、現行の `--limit 0` の最低1件扱いは維持して用法に記す。誤りは既存の builtin のエラー経路へ返し、DB を開く前に終了する。[引数解析と検索入口](../../../dsh/src/proxy/builtin/history.rs)・[終了値と stderr](../../../dsh-builtin/src/history.rs)
 - 裸の検索語は空白で結合し、`history alpha one` を `history --query "alpha one"` と同じ部分文字列検索にする。現在は前者だけが `echo alpha two` も返す。`--` 以降は検索文字列として扱い、`history -- --status` のようにフラグ名自体を探せるようにする。`--query` と位置引数の併用は診断し、両方を黙って受理する曖昧さを解消する。[利用ガイド](../../usage.md#history-command)・[組み込みヘルプ](../../../dsh-builtin/src/help.rs)
-- 3件の一時履歴で、対話時と `dogesh -c` の同じ入力が同じ結果・終了値になることを検査する。正常な空配列、読み取り専用の履歴、`history --help`、`history record --json`、集約履歴とイベント履歴の JSON 形式を回帰検証する。[CLI 統合テスト](../../../dsh/tests/usability_recovery.rs)・[イベント履歴テスト](../../../dsh/src/proxy/builtin/history/tests_author.rs)
+- 3件の一時履歴で、対話時と `dogesh -c` の同じ入力が同じ結果・終了値になることを検査する。正常な空配列、読み取り専用の履歴、`history --help`、`history record --json`、集約履歴とイベント履歴の JSON 形式を回帰検証する。[CLI 統合テスト](../../../dsh/tests/usability_recovery.rs)・[イベント履歴テスト](../../../dsh/src/proxy/builtin/history/author_tests.rs)
 
 ### 3. スニペットに貼り付けても次の入力欄に移動できるようにする
 

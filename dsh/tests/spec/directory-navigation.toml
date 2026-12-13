@@ -98,6 +98,26 @@ stdout_exact = "WORK\nDASH\nDASH\nHOME\n"
 stderr_exact = ""
 
 [[case]]
+id = "directory-navigation.auto-cd-keeps-literal-stack-names"
+class = "dogesh"
+mode = "command"
+script = """
+ROOT=$(pwd); mkdir ./- ./+1 ./-0 ./old
+echo DASH > ./-/tag; echo PLUS > ./+1/tag; echo ZERO > ./-0/tag; echo OLD > old/tag
+echo ROOT > tag
+OLDPWD="$ROOT/old"; - > /dev/null && cat tag
+cd "$ROOT"; -0 > /dev/null && cat tag
+cd "$ROOT"; +1 > /dev/null && cat tag
+cd "$ROOT"; pushd old > /dev/null; cd +1 > /dev/null && cat tag
+cd - > /dev/null && cat tag
+"""
+
+[case.expect]
+status = 0
+stdout_exact = "DASH\nZERO\nPLUS\nROOT\nOLD\n"
+stderr_exact = ""
+
+[[case]]
 id = "directory-navigation.z-checks-arity-before-changing-aliases"
 class = "dogesh"
 mode = "command"

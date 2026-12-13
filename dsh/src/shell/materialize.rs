@@ -180,10 +180,17 @@ fn build_stage_process(
         && let Some(handler) = dsh_builtin::get_handler("cd")
     {
         // Dispatch identity is `cd`; `Job.cmd` keeps the user-facing path.
+        // Even after --, cd interprets - as OLDPWD and +/-N as stack
+        // indices. Auto-cd already found a directory with this exact name.
+        let path = if cmd.starts_with(['-', '+']) {
+            format!("./{cmd}")
+        } else {
+            cmd
+        };
         StageProcess::Builtin(BuiltinProcess::new_handler(
             "cd".to_string(),
             handler,
-            vec!["cd".to_string(), "--".to_string(), cmd],
+            vec!["cd".to_string(), "--".to_string(), path],
         ))
     } else {
         StageProcess::Command(Process::new(cmd, argv))

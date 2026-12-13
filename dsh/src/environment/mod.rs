@@ -245,9 +245,8 @@ impl Environment {
 
     /// Create a new environment with default settings.
     ///
-    /// Imports the process environment once: every inherited name lands in
-    /// `variables` with its inherited value, and every inherited name is
-    /// marked exported. After this, `Environment` is authoritative.
+    /// Import every inherited UTF-8 name/value pair once and mark it
+    /// exported. After this, `Environment` is authoritative.
     pub fn new() -> Arc<RwLock<Self>> {
         Self::new_with_projection(false)
     }
@@ -266,7 +265,11 @@ impl Environment {
     }
 
     fn new_with_projection(isolated_projection: bool) -> Arc<RwLock<Self>> {
-        let variables: HashMap<String, String> = env::vars().collect();
+        // Unix permits arbitrary bytes. Skip only entries our String-based
+        // environment cannot represent, without inventing names or values.
+        let variables = env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .collect();
         Self::new_with_variables(isolated_projection, variables)
     }
 

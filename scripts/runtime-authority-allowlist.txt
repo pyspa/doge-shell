@@ -79,9 +79,9 @@ dsh/src/completion/subprocess.rs	command	Command::new(<expr>)	1
 dsh/src/cron/exec.rs	command	Command::new("/bin/sh")	1
 # Detached child re-exec: current_exe absolute path, not a PATH lookup.
 dsh/src/detached_child.rs	command	Command::new(<expr>)	1
-# Startup import: the process environment is seeded into shell variables
-# exactly once here; afterwards Environment is authoritative.
-dsh/src/environment/mod.rs	process-env	std::env::vars(...)	1
+# Startup imports representable name/value pairs once. Reading OS strings
+# avoids a panic on non-UTF-8 entries. Environment is authoritative thereafter.
+dsh/src/environment/mod.rs	process-env	std::env::vars_os(...)	1
 # Test data-dir bootstrap (cfg(test) helper): XDG probe for test isolation.
 dsh/src/environment/mod.rs	process-env	std::env::var_os(...)	1
 # Atuin dual-write: optional external integration with a parameterized

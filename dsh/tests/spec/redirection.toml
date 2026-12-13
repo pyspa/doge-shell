@@ -590,6 +590,39 @@ stdout_exact = "STATUS:1\nkeep\ntwo\n"
 stderr_contains = ["ambiguous redirect"]
 
 [[case]]
+id = "redirection.escaped-dot-does-not-hide-other-targets"
+class = "bash"
+mode = "command"
+script = '''echo keep > 'data.*'; echo two > data.txt; echo changed > \./"data".*; echo STATUS:$?; cat 'data.*' data.txt'''
+
+[case.expect]
+status = 0
+stdout_exact = "STATUS:1\nkeep\ntwo\n"
+stderr_contains = ["ambiguous redirect"]
+
+[[case]]
+id = "redirection.quoted-class-members-never-select-unrelated-files"
+class = "bash"
+mode = "command"
+script = '''echo keep > b.txt; echo one > [a'-'z].txt; echo two > [a\-z].txt; echo three > ['!'a].txt; cat b.txt '[a-z].txt' '[!a].txt' '''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\ntwo\nthree\n"
+stderr_exact = ""
+
+[[case]]
+id = "redirection.quoted-colon-does-not-start-posix-class"
+class = "bash"
+mode = "command"
+script = '''echo keep > 1.txt; echo new > [[':'digit:]].txt; cat 1.txt '[[:digit:]].txt'; echo [[:digit':']].txt [[:\digit:]].txt'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n1.txt 1.txt\n"
+stderr_exact = ""
+
+[[case]]
 id = "redirection.multibyte-prefix-with-hyphen-range"
 class = "dogesh"
 mode = "command"

@@ -139,21 +139,20 @@ pub(crate) fn literal_segment(
         return ExpandedSegment::protected(text, String::new(), PatternKind::Inactive, true);
     }
     match literal.quote {
-        QuoteMode::Unquoted if literal.pattern_active || literal.brace_active => {
-            ExpandedSegment::protected(
-                text,
-                raw,
-                PatternKind::Source {
-                    glob: literal.pattern_active,
-                    brace: literal.brace_active,
-                },
-                false,
-            )
-        }
+        // A plain suffix can close a class opened before a quoted part,
+        // e.g. the z] in [a'-'z]. Keep its original escape provenance.
+        QuoteMode::Unquoted => ExpandedSegment::protected(
+            text,
+            raw,
+            PatternKind::Source {
+                glob: literal.pattern_active,
+                brace: literal.brace_active,
+            },
+            false,
+        ),
         _ => {
             let pattern = escape_glob_metacharacters(&text);
-            let preserve = !text.is_empty() || literal.quote != QuoteMode::Unquoted;
-            ExpandedSegment::protected(text, pattern, PatternKind::Inactive, preserve)
+            ExpandedSegment::protected(text, pattern, PatternKind::Inactive, true)
         }
     }
 }

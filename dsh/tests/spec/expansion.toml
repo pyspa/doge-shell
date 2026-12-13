@@ -817,6 +817,39 @@ stdout_exact = "! a\ndir\\/*\n"
 stderr_exact = ""
 
 [[case]]
+id = "expansion.glob-escaped-dot-components-around-quoted-parts"
+class = "posix"
+mode = "command"
+script = '''mkdir sub; touch file.txt .hidden; echo \./"file".*; echo sub/\../"file".*; echo \.h*'''
+
+[case.expect]
+status = 0
+stdout_exact = "./file.txt\nsub/../file.txt\n.hidden\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-quoted-bracket-members"
+class = "bash"
+mode = "command"
+script = '''touch a b z ./- '!' '^' ']' \\; dash=-; echo [a\-z]; echo [a"$dash"z]; echo ['!'a]; echo [\^a]; echo [a\]]; echo [a-z]; echo [a\-0]'''
+
+[case.expect]
+status = 0
+stdout_exact = "- a z\n- a z\n! a\n^ a\n] a\na b z\n- a\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-quoted-bracket-members-unicode"
+class = "dogesh"
+mode = "command"
+script = '''touch 日a 日b 日z 日- 日い '日]'; echo 日[a'-'z]; echo 日[あ-お']']; echo 日[あ-お]; echo 日[a\]'''
+
+[case.expect]
+status = 0
+stdout_exact = "日- 日a 日z\n日] 日い\n日い\n日[a]\n"
+stderr_exact = ""
+
+[[case]]
 id = "expansion.quoted-and-dynamic-commas-stay-literal"
 class = "dogesh"
 mode = "command"

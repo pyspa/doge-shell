@@ -136,7 +136,8 @@ impl Notebook {
     }
 
     pub fn append_code(&mut self, code: &str) -> Result<()> {
-        self.append_block(code.trim(), "bash", BlockKind::Code("bash".to_owned()))
+        // Trailing whitespace can be part of an argument or redirect target.
+        self.append_block(code, "bash", BlockKind::Code("bash".to_owned()))
     }
 
     pub fn append_output(&mut self, output: &str) -> Result<()> {
@@ -248,6 +249,24 @@ mod tests {
         let content_2 = fs::read_to_string(&path)?;
         assert_eq!(content, content_2);
 
+        Ok(())
+    }
+
+    #[test]
+    fn recorded_code_preserves_significant_whitespace() -> Result<()> {
+        let file = NamedTempFile::new()?;
+        let mut session = NotebookSession::new(file.path().into())?;
+        let code = "  cat note\u{3000}\nprintf '%s' tail\\ ";
+        session.notebook.append_code(code)?;
+        assert_eq!(session.notebook.blocks[0].raw_content(), code);
+
+        let loaded = Notebook::load_from_file(file.path())?;
+        let block = loaded
+            .blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockKind::Code(_)))
+            .unwrap();
+        assert_eq!(block.raw_content(), code);
         Ok(())
     }
 

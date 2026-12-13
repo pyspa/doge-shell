@@ -52,6 +52,32 @@ fn command_mode_preserves_notebook_setup() {
 }
 
 #[test]
+fn notebook_replay_keeps_trailing_space_in_redirect_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("book.md");
+    let target = dir.path().join("note\u{3000}");
+    let other = dir.path().join("note");
+    std::fs::write(&other, "keep").unwrap();
+    let command = format!("cd '{}'; echo saved > note\u{3000}", dir.path().display());
+    let output = common::run_dsh(
+        ["--notebook", book.to_str().unwrap(), "-c", &command],
+        Duration::from_secs(5),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "saved\n");
+
+    std::fs::write(&target, "before replay").unwrap();
+    std::fs::write(dir.path().join("answers"), "y\n").unwrap();
+    let replay = common::run_command(&format!(
+        "cd '{}'; notebook-play book.md < answers",
+        dir.path().display()
+    ));
+    assert!(replay.status.success(), "{replay:?}");
+    assert_eq!(std::fs::read_to_string(other).unwrap(), "keep");
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "saved\n");
+}
+
+#[test]
 fn lisp_mode_preserves_notebook_setup() {
     let notebook = tempfile::NamedTempFile::new().expect("create notebook path");
     let notebook_path = notebook.path().display().to_string();

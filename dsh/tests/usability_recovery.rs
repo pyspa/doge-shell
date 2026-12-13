@@ -2,6 +2,7 @@
 mod common;
 
 use common::process::{DEFAULT_CASE_TIMEOUT, contract_env, wait_child_with_output_deadline};
+use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -9,12 +10,17 @@ use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
 fn run(dir: &TempDir, args: &[&str]) -> Output {
+    run_with_env(dir, args, &[])
+}
+
+fn run_with_env(dir: &TempDir, args: &[&str], extra: &[(&OsStr, &OsStr)]) -> Output {
     let _guard = common::serial_guard();
     let child = Command::new(env!("CARGO_BIN_EXE_dogesh"))
         .args(args)
         .env_clear()
         .envs(contract_env(dir))
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .envs(extra.iter().copied())
         .current_dir(dir.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -37,6 +43,28 @@ fn report(output: &Output) -> serde_json::Value {
 
 fn history_path(dir: &TempDir) -> PathBuf {
     dir.path().join("data/dogesh/dsh_cmd_history.db")
+}
+
+#[test]
+fn startup_skips_non_utf8_environment_entries_without_changing_valid_ones() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = run_with_env(
+        &dir,
+        &["-c", r#"echo "$DSH_VALID" "${DSH_BAD:-absent}"; env"#],
+        &[
+            (OsStr::new("DSH_VALID"), OsStr::new("日本語�")),
+            (OsStr::new("DSH_BAD"), OsStr::from_bytes(b"broken\xff")),
+            (OsStr::from_bytes(b"DSH_KEY\xff"), OsStr::new("bad-name")),
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().next(), Some("日本語� absent"));
+    assert!(stdout.lines().any(|line| line == "DSH_VALID=日本語�"));
+    assert!(!stdout.contains("DSH_BAD="));
+    assert!(!stdout.contains("DSH_KEY"));
 }
 
 #[test]

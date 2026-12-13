@@ -36,6 +36,58 @@ fn lisp_mode_exits_after_printing_result() {
 }
 
 #[test]
+fn directory_links_never_navigate_to_a_lossy_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join(OsStr::from_bytes(b"work\xff"));
+    if let Err(err) = std::fs::create_dir(&target) {
+        // Some filesystems, including APFS, reject non-UTF-8 names.
+        assert!(
+            matches!(err.raw_os_error(), Some(libc::EILSEQ | libc::EINVAL)),
+            "{err}"
+        );
+        return;
+    }
+    let other = dir.path().join("work\u{fffd}");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("tag"), "other\n").unwrap();
+    symlink(&target, dir.path().join("link")).unwrap();
+    symlink(&other, dir.path().join("valid")).unwrap();
+    for attempt in [
+        "cd link",
+        "pushd link",
+        "./link",
+        "cd \"$ROOT/link\"",
+        "pushd \"$ROOT/link\"",
+        "HOME=\"$ROOT/link\"; cd",
+        "OLDPWD=\"$ROOT/link\"; SAVED=$OLDPWD; cd -",
+    ] {
+        let result = common::run_command(&format!(
+            r#"cd '{}' || exit 1
+ROOT=$(pwd); SAVED=$OLDPWD; dirs -v > before
+{attempt} > /dev/null && echo unexpected
+test "$ROOT" = "$(pwd)" && test "$SAVED" = "$OLDPWD" && dirs -v > after && cmp before after && echo preserved
+cd "$ROOT/valid" || exit 1
+cat tag
+dirs -v > "$ROOT/stack"
+pushd "$ROOT/link" > /dev/null && echo unexpected
+dirs -v > "$ROOT/after" && cmp "$ROOT/stack" "$ROOT/after" && echo unchanged"#,
+            dir.path().display()
+        ));
+        assert_eq!(
+            result.stdout, b"preserved\nother\nunchanged\n",
+            "{attempt}: {result:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("non-UTF-8"),
+            "{attempt}: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn command_mode_preserves_notebook_setup() {
     let notebook = tempfile::NamedTempFile::new().expect("create notebook path");
     let notebook_path = notebook.path().display().to_string();

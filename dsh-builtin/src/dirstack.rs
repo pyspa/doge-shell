@@ -45,30 +45,21 @@ fn stack_or_cwd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(proxy: &
     if !stack.is_empty() {
         return stack;
     }
-    match std::env::current_dir() {
-        Ok(dir) => vec![dir.to_string_lossy().into_owned()],
-        Err(_) => Vec::new(),
-    }
+    actual_cwd(proxy).into_iter().collect()
 }
 
 /// Where the shell actually is right now, as a canonical path.
 fn actual_cwd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(proxy: &P) -> Option<String> {
     let cwd = proxy.get_current_dir().ok()?;
-    Some(
-        cwd.canonicalize()
-            .unwrap_or(cwd)
-            .to_string_lossy()
-            .into_owned(),
-    )
+    cwd.canonicalize()
+        .unwrap_or(cwd)
+        .into_os_string()
+        .into_string()
+        .ok()
 }
 
 fn same_dir(a: &str, b: &str) -> bool {
-    let canonical = |p: &str| {
-        Path::new(p)
-            .canonicalize()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| p.to_string())
-    };
+    let canonical = |p: &str| Path::new(p).canonicalize().unwrap_or_else(|_| p.into());
     a == b || canonical(a) == canonical(b)
 }
 
@@ -186,7 +177,10 @@ fn push_directory<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     arg: &str,
     proxy: &mut P,
 ) -> Result<String, String> {
-    let previous = stack_or_cwd(proxy).first().cloned();
+    let previous = stack_or_cwd(proxy)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "cannot save the current directory in the stack".to_string())?;
     let target = resolve_dir(arg)?;
 
     // As in `apply`: `changepwd` moves the shell before a chpwd hook can fail,
@@ -208,9 +202,7 @@ fn push_directory<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     if stack.is_empty() {
         stack.push(landed.clone().unwrap_or_else(|| target.clone()));
     }
-    if let Some(previous) = previous {
-        stack.insert(1, previous);
-    }
+    stack.insert(1, previous);
     let head = stack[0].clone();
     proxy.dir_stack_set(stack);
 
@@ -227,8 +219,10 @@ pub(crate) fn resolve_dir(arg: &str) -> Result<String, String> {
     }
     Path::new(arg)
         .canonicalize()
-        .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|err| format!("{err}: {arg}"))
+        .map_err(|err| format!("{err}: {arg}"))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| format!("directory resolves to a non-UTF-8 path: {arg}"))
 }
 
 pub fn popd_command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {

@@ -83,22 +83,29 @@ impl ShellProxy for Shell {
     }
 
     fn changepwd(&mut self, path: &str) -> Result<()> {
+        // Absolute operands, HOME and OLDPWD can also name symlinks. A
+        // lossy stack or history entry could point to a different directory.
+        if std::fs::canonicalize(path).is_ok_and(|p| p.to_str().is_none()) {
+            anyhow::bail!("directory resolves to a non-UTF-8 path");
+        }
         // Commit the captured old cwd only after chdir succeeds, before hooks run.
         let previous_dir = std::env::current_dir().ok();
         std::env::set_current_dir(path)?;
         if let Some(current) = previous_dir {
-            let old_pwd = current.to_string_lossy().into_owned();
-            self.environment
-                .write()
-                .set_shell_var("OLDPWD".to_string(), old_pwd);
+            let mut env = self.environment.write();
+            if let Ok(old_pwd) = current.into_os_string().into_string() {
+                env.set_shell_var("OLDPWD".to_string(), old_pwd);
+            } else {
+                // The shell may have started in a non-UTF-8 directory.
+                env.remove_shell_var("OLDPWD");
+            }
         }
 
         // Use the canonical path we actually landed in for history and hooks
-        let final_path = if let Ok(canon) = std::env::current_dir() {
-            canon.to_string_lossy().into_owned()
-        } else {
-            path.to_string()
-        };
+        let final_path = std::env::current_dir()
+            .ok()
+            .and_then(|p| p.into_os_string().into_string().ok())
+            .unwrap_or_else(|| path.to_string());
 
         // Slot 0 of the directory stack always mirrors the current directory,
         // so plain `cd` replaces the top without disturbing what pushd stacked

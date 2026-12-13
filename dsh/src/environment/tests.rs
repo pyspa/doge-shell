@@ -225,6 +225,32 @@ fn failed_chdir_preserves_previous_directory_and_navigation_state() {
 }
 
 #[test]
+fn leaving_a_non_utf8_directory_never_saves_a_lossy_oldpwd() {
+    use dsh_builtin::ShellProxy;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let _lock = crate::test_env_lock();
+    let root = tempfile::tempdir().unwrap();
+    let start = root.path().join(OsStr::from_bytes(b"start\xff"));
+    if let Err(err) = std::fs::create_dir(&start) {
+        assert!(
+            matches!(err.raw_os_error(), Some(libc::EILSEQ | libc::EINVAL)),
+            "{err}"
+        );
+        return;
+    }
+    let environment = Environment::new();
+    environment
+        .write()
+        .set_shell_var("OLDPWD".into(), "stale".into());
+    let mut shell = crate::shell::Shell::new(environment.clone());
+    let _cwd = CwdGuard::enter(&start);
+    shell.changepwd(root.path().to_str().unwrap()).unwrap();
+    assert_eq!(environment.read().get_var("OLDPWD"), None);
+}
+
+#[test]
 fn failed_chdir_does_not_create_oldpwd() {
     use dsh_builtin::ShellProxy;
     let _lock = crate::test_env_lock();

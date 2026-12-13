@@ -231,6 +231,21 @@ stdout_exact = "LITERAL\nLITERAL\nHOME\nHOME\nAUTO\n"
 stderr_exact = ""
 
 [[case]]
+id = "directory-navigation.symlink-to-valid-unicode"
+class = "dogesh"
+mode = "command"
+script = """
+ROOT=$(pwd); mkdir 'work�'; echo OK > 'work�/tag'; ln -s 'work�' link
+cd link && cat tag
+cd "$ROOT"; pushd "$ROOT/link" > /dev/null && cat tag
+popd > /dev/null && test "$ROOT" = "$(pwd)" && echo BACK
+"""
+[case.expect]
+status = 0
+stdout_exact = "OK\nOK\nBACK\n"
+stderr_exact = ""
+
+[[case]]
 id = "directory-navigation.empty-directory-preserves-state"
 class = "dogesh"
 mode = "command"

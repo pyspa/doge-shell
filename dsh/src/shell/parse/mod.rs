@@ -296,39 +296,28 @@ fn substitution_from_wrapper(
     Ok(out)
 }
 
-fn unquoted_literal(part: Pair<Rule>, first: bool) -> PlannedLiteral {
-    let raw = part.as_str().to_string();
-    let text = parser::get_string(part).unwrap_or_default();
-    PlannedLiteral {
-        text,
-        raw: raw.clone(),
-        quote: QuoteMode::Unquoted,
-        pattern_active: false,
-        brace_active: false,
-        tilde_candidate: first && raw.starts_with('~'),
+/// The entire prefix up to the first unquoted slash (or end of word)
+/// must be in the initial literal. A following quote or expansion cannot
+/// complete it, even if that part evaluates to an empty string.
+fn has_tilde_prefix(initial: &str, word: &str) -> bool {
+    if !initial.starts_with('~') {
+        return false;
     }
-}
-
-fn active_literal(part: Pair<Rule>, first: bool) -> PlannedLiteral {
-    let raw = part.as_str().to_string();
-    let text = parser::get_string(part).unwrap_or_default();
-    PlannedLiteral {
-        text,
-        raw: raw.clone(),
-        quote: QuoteMode::Unquoted,
-        pattern_active: true,
-        brace_active: true,
-        tilde_candidate: first && raw.starts_with('~'),
-    }
+    let prefix = match initial.split_once('/') {
+        Some((prefix, _)) => prefix,
+        None if initial == word => initial,
+        None => return false,
+    };
+    !prefix.contains('\\')
 }
 
 /// One `span` becomes one [`PlannedWord`]; runtime values are never resolved.
 fn parse_word(span: Pair<Rule>, ctx: &ParseContext) -> Result<PlannedWord> {
     let source = span.as_str().to_string();
     let mut parts = Vec::new();
-    let mut first = true;
-    for part in span.into_inner() {
-        parse_word_part(part, ctx, &mut parts, &mut first)?;
+    for (index, part) in span.into_inner().enumerate() {
+        let tilde_candidate = index == 0 && has_tilde_prefix(part.as_str(), &source);
+        parse_word_part(part, ctx, &mut parts, tilde_candidate)?;
     }
     Ok(PlannedWord { source, parts })
 }
@@ -336,17 +325,25 @@ fn parse_word(span: Pair<Rule>, ctx: &ParseContext) -> Result<PlannedWord> {
 /// One top-level `word_part` alternative becomes zero or more `WordPart`s.
 ///
 /// Side-effect-free: only builds plan data, never reads variables or runs
-/// substitutions. `first` tracks the leading-part tilde candidate.
+/// substitutions.
 fn parse_word_part(
     part: Pair<Rule>,
     ctx: &ParseContext,
     parts: &mut Vec<WordPart>,
-    first: &mut bool,
+    tilde_candidate: bool,
 ) -> Result<()> {
     match part.as_rule() {
-        Rule::word => parts.push(WordPart::Literal(unquoted_literal(part, *first))),
-        Rule::glob_word | Rule::brace_word => {
-            parts.push(WordPart::Literal(active_literal(part, *first)));
+        Rule::word | Rule::glob_word | Rule::brace_word => {
+            let active = part.as_rule() != Rule::word;
+            let raw = part.as_str().to_string();
+            parts.push(WordPart::Literal(PlannedLiteral {
+                text: parser::get_string(part).unwrap_or_default(),
+                raw,
+                quote: QuoteMode::Unquoted,
+                pattern_active: active,
+                brace_active: active,
+                tilde_candidate,
+            }));
         }
         Rule::arithmetic_expansion => {
             parts.push(arithmetic::parse_arithmetic_expansion(
@@ -429,7 +426,6 @@ fn parse_word_part(
             }
         }
     }
-    *first = false;
     Ok(())
 }
 

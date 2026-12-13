@@ -924,3 +924,17 @@ script = '''touch 'a,bxxx' '{a,bxxx}'; printf '[%s]\n' {a",b"*} {a\,b*}'''
 status = 0
 stdout_exact = "[{a,bxxx}]\n[{a,bxxx}]\n"
 stderr_exact = ""
+
+[[case]]
+id = "expansion.tilde-prefix-must-end-before-next-part"
+class = "bash"
+mode = "command"
+script = '''
+HOME=demo; X=tail; Y=~"dir"; Z=~/"dir"
+printf '[%s]\n' ~ ~"dir" ~'' ~"/dir" ~""/dir ~$X ~"$X" ~${X} ~$(printf dir) ~/"dir" ~/$X "$Y" "$Z"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "[demo]\n[~dir]\n[~]\n[~/dir]\n[~/dir]\n[~tail]\n[~tail]\n[~tail]\n[~dir]\n[demo/dir]\n[demo/tail]\n[~dir]\n[demo/dir]\n"
+stderr_exact = ""

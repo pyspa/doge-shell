@@ -173,6 +173,33 @@ fn author_all_success_and_zero_duration_preserve_order_and_unknown_semantics() {
 
 #[test]
 fn author_scope_cwd_and_project_use_event_cwd() {
+    // The builtin reads the process cwd. Give it a real project boundary
+    // without changing the cwd of other tests or relying on the checkout.
+    const CHILD: &str = "DOGESH_HISTORY_SCOPE_TEST_CHILD";
+    const DONE: &str = "history scope assertions passed";
+    if std::env::var_os(CHILD).is_none() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        std::fs::write(repo.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let work = repo.path().join("work");
+        std::fs::create_dir_all(work.join("dsh")).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "proxy::builtin::history::author_tests::author_scope_cwd_and_project_use_event_cwd",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .current_dir(work)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains(DONE),
+            "{output:?}"
+        );
+        return;
+    }
+
     let mut f = Fixture::new();
     let cwd = std::env::current_dir()
         .unwrap()
@@ -211,6 +238,7 @@ fn author_scope_cwd_and_project_use_event_cwd() {
             .collect::<Vec<_>>(),
         ["nested match", "cwd match"]
     );
+    println!("{DONE}");
 }
 
 #[test]

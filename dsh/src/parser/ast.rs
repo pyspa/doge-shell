@@ -73,7 +73,7 @@ pub fn get_string(pair: Pair<Rule>) -> Option<String> {
 /// Only `\$`, `\"`, `\\` and `` \` `` collapse; every other `\x` stays as
 /// typed, which is what shells do inside double quotes (`"C:\path"` must
 /// survive intact).
-fn unescape_double_quoted(text: &str) -> String {
+pub(crate) fn unescape_double_quoted(text: &str) -> String {
     if !text.contains('\\') {
         return text.to_string();
     }

@@ -49,7 +49,14 @@ pub(super) fn parse_parameter_expansion(
                 action = act;
             }
             Rule::parameter_word => {
-                word = Some(Box::new(parse_parameter_word(inner, ctx)?));
+                // The error operators expand a diagnostic separately from
+                // the surrounding word, even inside double quotes.
+                let operand_quote = if action == ParameterAction::Error {
+                    QuoteMode::Unquoted
+                } else {
+                    quote
+                };
+                word = Some(Box::new(parse_parameter_word(inner, ctx, operand_quote)?));
             }
             _ => {}
         }
@@ -73,9 +80,13 @@ pub(super) fn parse_parameter_expansion(
 /// `parameter_text` (no backslashes) becomes an unquoted operand literal that
 /// is splittable in `ParameterOperand` context. `escape_sequence` (`\x`)
 /// becomes a protected (`Single`-quoted) literal so `${X:-a\ b}` stays one
-/// field while `${X:-a b}` may split. Quoted/nested dynamics keep their own
-/// quote modes.
-pub(super) fn parse_parameter_word(word: Pair<Rule>, ctx: &ParseContext) -> Result<PlannedWord> {
+/// field while `${X:-a b}` may split. Nested parameters inherit the outer
+/// double quotes when decoding their own operand escapes.
+fn parse_parameter_word(
+    word: Pair<Rule>,
+    ctx: &ParseContext,
+    quote: QuoteMode,
+) -> Result<PlannedWord> {
     let source = word.as_str().to_string();
     let mut parts = Vec::new();
     for part in word.into_inner() {
@@ -88,7 +99,7 @@ pub(super) fn parse_parameter_word(word: Pair<Rule>, ctx: &ParseContext) -> Resu
                 )?);
             }
             Rule::parameter_expansion => {
-                parts.push(parse_parameter_expansion(part, ctx, QuoteMode::Unquoted)?);
+                parts.push(parse_parameter_expansion(part, ctx, quote)?);
             }
             Rule::s_quoted => {
                 let raw = part.as_str().to_string();
@@ -153,7 +164,13 @@ pub(super) fn parse_parameter_word(word: Pair<Rule>, ctx: &ParseContext) -> Resu
             }),
             Rule::escape_sequence => {
                 let raw = part.as_str().to_string();
-                let text = raw.get(1..).unwrap_or_default().to_string();
+                // Inside "${...}", a backslash can also quote the closing
+                // brace. Other escapes follow the normal double-quote rules.
+                let text = if quote == QuoteMode::Double && raw != r"\}" {
+                    parser::ast::unescape_double_quoted(&raw)
+                } else {
+                    raw.get(1..).unwrap_or_default().to_string()
+                };
                 parts.push(WordPart::Literal(PlannedLiteral {
                     text,
                     raw,

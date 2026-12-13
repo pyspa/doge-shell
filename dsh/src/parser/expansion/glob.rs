@@ -96,25 +96,31 @@ impl std::error::Error for NonUtf8GlobMatch {}
 /// Name lookup must not affect where the outer bracket expression ends.
 fn take_posix_class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
     let mut end = chars.clone();
+    // Only an unquoted colon opens a POSIX class. Within it, quoting
+    // letters or the terminating colon does not change the class name.
     end.next_if_eq(&':')?;
     let mut name = String::new();
-    while name.len() < 8
-        && let Some(ch) = end.next_if(char::is_ascii_lowercase)
-    {
+    loop {
+        end.next_if_eq(&'\\');
+        if end.next_if_eq(&':').is_some() {
+            break;
+        }
+        if name.len() == 8 {
+            return None;
+        }
+        let ch = end.next_if(char::is_ascii_lowercase)?;
         name.push(ch);
     }
-    end.next_if_eq(&':')?;
     end.next_if_eq(&']')?;
     *chars = end;
     Some(name)
 }
 
 /// Shell brace expansion is complete. Protect any remaining literal braces
-/// from globmatch's alternate syntax. Drop escapes for separators and commas:
-/// the former delimit components and the latter would add a backslash member
-/// to a bracket expression.
+/// from globmatch's alternate syntax. Normalize quoted separators and dots
+/// before walking components: "." and ".." are not directory entries.
 fn normalize_glob_escapes(pattern: String) -> String {
-    if !pattern.contains(['{', '}']) && !pattern.contains(r"\/") && !pattern.contains(r"\,") {
+    if !pattern.contains(['{', '}', '\\']) {
         return pattern;
     }
     let mut out = String::with_capacity(pattern.len());
@@ -124,7 +130,8 @@ fn normalize_glob_escapes(pattern: String) -> String {
         match ch {
             '\\' => {
                 if let Some(next) = chars.next() {
-                    if !matches!(next, '/' | ',') {
+                    let class_only = matches!(next, '-' | '!' | '^' | ':');
+                    if !matches!(next, '/' | '.' | ',') && (in_class || !class_only) {
                         out.push(ch);
                     }
                     out.push(next);
@@ -240,10 +247,7 @@ fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
     let mut parts = Vec::new();
     for part in body.split('/').filter(|s| !s.is_empty()) {
         let matcher = if part != "**" && part.contains(['*', '?', '[', '\\']) {
-            Some((
-                globmatch::Builder::new(part).build_glob()?,
-                character_pattern(part),
-            ))
+            Some(ComponentMatcher::new(part)?)
         } else {
             None
         };
@@ -253,8 +257,8 @@ fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
         let last = index + 1 == parts.len();
         if *part == "**" {
             paths = globstar(paths, last);
-        } else if let Some((bytes, characters)) = matcher {
-            let allow_hidden = part.starts_with('.') || part.starts_with(r"\.");
+        } else if let Some(matcher) = matcher {
+            let allow_hidden = part.starts_with('.');
             let mut hits = Vec::new();
             for dir in paths {
                 let Ok(entries) = dir.read_dir() else {
@@ -265,11 +269,7 @@ fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
                     if !allow_hidden && is_hidden(&name) {
                         continue;
                     }
-                    let matched = match (characters, name.to_str()) {
-                        (Some(pattern), Some(text)) if !text.is_ascii() => pattern.is_match(text),
-                        _ => bytes.is_match(&name),
-                    };
-                    if matched {
+                    if matcher.matches(&name) {
                         hits.push(entry.path());
                     }
                 }
@@ -293,33 +293,93 @@ fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
-/// globmatch works in bytes. For UTF-8 names, a wildcard or bracket
-/// expression must consume a whole scalar. Translate only the single
-/// component syntax here, after globmatch has validated the pattern.
-fn character_pattern(part: &str) -> Option<regex::Regex> {
-    if !part.contains(['?', '[']) {
-        return None;
+enum ComponentMatcher<'a> {
+    Glob(globmatch::Glob<'a>, Option<regex::Regex>),
+    QuotedClass(regex::Regex, regex::bytes::Regex),
+}
+
+impl<'a> ComponentMatcher<'a> {
+    fn new(part: &'a str) -> Result<Self, String> {
+        let mut characters = None;
+        if part.contains(['?', '[']) {
+            let (pattern, quoted_class) = character_pattern(part, false)?;
+            if quoted_class {
+                // globset treats a backslash inside a class as another
+                // member. It can even reject a literal hyphen as a bad range.
+                // Use the shell translation for ASCII names as well.
+                let utf8 = regex::Regex::new(&pattern).map_err(|err| err.to_string())?;
+                let bytes = regex::bytes::Regex::new(&character_pattern(part, true)?.0)
+                    .map_err(|err| err.to_string())?;
+                return Ok(Self::QuotedClass(utf8, bytes));
+            }
+            characters = regex::Regex::new(&pattern).ok();
+        }
+        Ok(Self::Glob(
+            globmatch::Builder::new(part).build_glob()?,
+            characters,
+        ))
     }
+
+    fn matches(&self, name: &OsStr) -> bool {
+        match (self, name.to_str()) {
+            (Self::QuotedClass(utf8, _), Some(text)) => utf8.is_match(text),
+            (Self::QuotedClass(_, bytes), None) => bytes.is_match(name.as_encoded_bytes()),
+            (Self::Glob(_, Some(pattern)), Some(text)) if !text.is_ascii() => {
+                pattern.is_match(text)
+            }
+            (Self::Glob(bytes, _), _) => bytes.is_match(name),
+        }
+    }
+}
+
+/// Translate a single component so wildcards consume whole characters.
+/// Track whether the class needs shell quoting even for ASCII filenames.
+fn character_pattern(part: &str, bytes: bool) -> Result<(String, bool), String> {
     let mut pattern = String::from(r"(?s)\A");
+    // For non-UTF-8 filenames keep byte-width wildcards, but compile
+    // literal text and ranges as Unicode (e.g. [あ-お\]]) in both modes.
+    let any = if bytes { "(?-u:.)" } else { "." };
+    let mut quoted_class = false;
     let mut chars = part.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '\\' => pattern.push_str(&regex::escape(&chars.next()?.to_string())),
-            '*' => pattern.push_str(".*"),
-            '?' => pattern.push('.'),
+            '\\' => pattern.push_str(&regex::escape(
+                &chars.next().ok_or("missing escaped character")?.to_string(),
+            )),
+            '*' => {
+                pattern.push_str(any);
+                pattern.push('*');
+            }
+            '?' => pattern.push_str(any),
             '[' => {
+                let negated = chars.next_if(|c| matches!(c, '!' | '^')).is_some();
+                if bytes && negated {
+                    pattern.push_str(r"(?:(?-u:[\x80-\xFF])|");
+                }
                 pattern.push('[');
-                if chars.next_if(|c| matches!(c, '!' | '^')).is_some() {
+                if negated {
                     pattern.push('^');
                 }
                 // An initial ']' is a class member. Keep ranges and POSIX
                 // classes, escaping regex set operators such as && and ~~.
                 let mut first = true;
                 let mut range_end = false;
-                while let Some(member) = chars.next() {
+                loop {
+                    let member = chars.next().ok_or("unclosed bracket expression")?;
                     if !first && member == ']' {
                         pattern.push(']');
+                        if bytes && negated {
+                            pattern.push(')');
+                        }
                         break;
+                    }
+                    if member == '\\' {
+                        quoted_class = true;
+                        let literal = chars.next().ok_or("missing class member")?;
+                        pattern.push_str(&regex::escape(&literal.to_string()));
+                        first = false;
+                        range_end = false;
+                        continue;
                     }
                     // In [--9] the first hyphen is the lower endpoint and
                     // the second is the operator. A trailing '-' is literal.
@@ -363,7 +423,7 @@ fn character_pattern(part: &str) -> Option<regex::Regex> {
         }
     }
     pattern.push_str(r"\z");
-    regex::Regex::new(&pattern).ok()
+    Ok((pattern, quoted_class))
 }
 
 fn is_hidden(name: &OsStr) -> bool {
@@ -411,7 +471,10 @@ fn globstar(mut pending: Vec<PathBuf>, last: bool) -> Vec<PathBuf> {
 pub(crate) fn escape_glob_metacharacters(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
-        if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | ',' | '\\') {
+        if matches!(
+            c,
+            '*' | '?' | '[' | ']' | '{' | '}' | ',' | '\\' | '-' | '!' | '^' | ':'
+        ) {
             out.push('\\');
         }
         out.push(c);

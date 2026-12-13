@@ -481,18 +481,16 @@ impl Prompt {
         let git_root = self.current_git_root.as_ref()?;
         let git_dir = crate::git_context::git_dir_for_worktree(git_root)?;
         let head_path = git_dir.join("HEAD");
-        if let Ok(head_content) = std::fs::read_to_string(head_path) {
-            let content = head_content.trim();
-            if let Some(branch_ref) = content.strip_prefix("ref: refs/heads/") {
-                return Some(branch_ref.to_string());
-            } else {
-                if content.len() >= 7 {
-                    return Some(content[..7].to_string());
-                }
-                return Some("DETACHED".to_string());
-            }
+        let head_content = std::fs::read_to_string(head_path).ok()?;
+        let content = head_content.trim();
+        if let Some(branch_ref) = content.strip_prefix("ref: refs/heads/") {
+            return Some(branch_ref.to_string());
         }
-        None
+        let short_id = content
+            .get(..7)
+            .filter(|_| content.bytes().all(|b| b.is_ascii_hexdigit()))
+            .unwrap_or("DETACHED");
+        Some(short_id.to_string())
     }
     pub fn update_rust_version(&mut self, version: Option<String>) {
         self.rust_version_cache = version;

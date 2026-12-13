@@ -1450,6 +1450,22 @@ fn changing_directory_selects_nearest_git_root_before_rendering() {
     assert_eq!(prompt.get_head_branch().as_deref(), Some("develop"));
 }
 
+#[test]
+fn head_branch_handles_non_hash_text_without_slicing_utf8() {
+    let root = tempdir().unwrap();
+    let git_dir = root.path().join(".git");
+    std::fs::create_dir(&git_dir).unwrap();
+    let head = git_dir.join("HEAD");
+    std::fs::write(&head, "作業中\n").unwrap();
+    let prompt = Prompt::new(root.path().to_owned(), "> ".into());
+    assert_eq!(prompt.get_head_branch().as_deref(), Some("DETACHED"));
+
+    std::fs::write(&head, "ref: refs/heads/作業中\n").unwrap();
+    assert_eq!(prompt.get_head_branch().as_deref(), Some("作業中"));
+    std::fs::write(&head, "0123456789abcdef0123456789abcdef01234567\n").unwrap();
+    assert_eq!(prompt.get_head_branch().as_deref(), Some("0123456"));
+}
+
 /// Stale git refreshes never overwrite a newer runtime: the Git probe
 /// shares the prompt's epoch discipline, so a delayed task from runtime A
 /// cannot publish over runtime B. Deterministic — no sleeps, the lifecycle

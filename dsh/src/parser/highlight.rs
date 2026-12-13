@@ -84,6 +84,7 @@ fn collect_highlight_from_pair(
         Rule::invocation_parameter
         | Rule::variable
         | Rule::parameter_expansion
+        | Rule::quoted_parameter_expansion
         | Rule::arithmetic_expansion => push_token(pair.as_span(), HighlightKind::Variable, out),
         Rule::s_quoted => push_token(pair.as_span(), HighlightKind::SingleQuoted, out),
         // A double-quoted string is now a run of literal and variable parts, so
@@ -101,6 +102,7 @@ fn collect_highlight_from_pair(
                     Rule::invocation_parameter
                         | Rule::variable
                         | Rule::parameter_expansion
+                        | Rule::quoted_parameter_expansion
                         | Rule::arithmetic_expansion
                 )
             }) {
@@ -119,6 +121,7 @@ fn collect_highlight_from_pair(
                     Rule::invocation_parameter
                     | Rule::variable
                     | Rule::parameter_expansion
+                    | Rule::quoted_parameter_expansion
                     | Rule::arithmetic_expansion => push_token(span, HighlightKind::Variable, out),
                     _ => push_token(span, HighlightKind::DoubleQuoted, out),
                 }
@@ -223,7 +226,7 @@ mod invocation_tests {
     use pest::Parser;
     #[test]
     fn invocation_parameters_are_highlighted_inside_and_outside_quotes() {
-        let source = r#"echo $1 "${10}:$#:$@:$*""#;
+        let source = r#"echo $1 "${10}:$#:$@:$*" "${X:-(echo hi)}""#;
         let pairs = ShellParser::parse(Rule::commands, source).unwrap();
         let result = collect_highlight_tokens_from_pairs(pairs, source.len());
         let variables: Vec<_> = result
@@ -232,7 +235,10 @@ mod invocation_tests {
             .filter(|token| token.kind == HighlightKind::Variable)
             .map(|token| &source[token.start..token.end])
             .collect();
-        assert_eq!(variables, ["$1", "${10}", "$#", "$@", "$*"]);
+        assert_eq!(
+            variables,
+            ["$1", "${10}", "$#", "$@", "$*", "${X:-(echo hi)}"]
+        );
     }
 
     #[test]

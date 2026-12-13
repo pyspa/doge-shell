@@ -230,6 +230,7 @@ fn search_inner_word(pair: Pair<Rule>, pos: usize) -> Option<Span> {
         | Rule::invocation_parameter
         | Rule::variable
         | Rule::parameter_expansion
+        | Rule::quoted_parameter_expansion
         | Rule::arithmetic_expansion => {
             let pair_span = pair.as_span();
             if pair_span.start() < pos && pos <= pair_span.end() {
@@ -367,6 +368,7 @@ fn get_span(pair: Pair<Rule>, pos: usize) -> Option<(Span, bool)> {
         | Rule::invocation_parameter
         | Rule::variable
         | Rule::parameter_expansion
+        | Rule::quoted_parameter_expansion
         | Rule::arithmetic_expansion
         | Rule::literal_s_quoted
         | Rule::literal_d_quoted

@@ -94,6 +94,49 @@ status = 0
 stdout_not_contains = ["$DOGESH_UNSET_PROBE_XYZ", "DOGESH_UNSET_PROBE_XYZ"]
 
 [[case]]
+id = "expansion.quoted-parameter-parentheses-are-data"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > marker; X=value
+printf '[%s]\n' "${DSH_P1:-(echo changed > marker)}" "${DSH_P1:-<(printf hi)}" "${DSH_P1:->(true)}"
+printf '[%s]\n' "${DSH_P1:-${DSH_P2:-(echo $X)}}" "${X:+$(printf ok)(printf x)}" "${DSH_P1:=(echo $((3+4)))}" "$DSH_P1"
+cat marker
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "[(echo changed > marker)]\n[<(printf hi)]\n[>(true)]\n[(echo value)]\n[ok(printf x)]\n[(echo 7)]\n[(echo 7)]\nkeep\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.parameter-parentheses-inside-arithmetic"
+class = "bash"
+mode = "command"
+script = '''
+echo "${DSH_Q4:-$((${DSH_Q5:-(1+2)}))}"
+echo "$((2 * (${DSH_Q5:-(3+4)})))"
+echo $((${DSH_Q5:-(5+6)}))
+echo "$((${DSH_Q5:-$(printf 7)} + 1))"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "3\n14\n11\n8\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.unquoted-parameter-subshell"
+class = "dogesh"
+mode = "command"
+script = '''printf '[%s]\n' ${DSH_P3:-(printf hi)} "${DSH_P3:-$(printf hi)}"'''
+
+[case.expect]
+status = 0
+stdout_exact = "[hi]\n[hi]\n"
+stderr_exact = ""
+
+[[case]]
 id = "expansion.quoted-parameter-backslashes"
 class = "bash"
 mode = "command"

@@ -48,7 +48,7 @@ pub(super) fn parse_parameter_expansion(
                 condition = cond;
                 action = act;
             }
-            Rule::parameter_word => {
+            Rule::parameter_word | Rule::quoted_parameter_word => {
                 // The error operators expand a diagnostic separately from
                 // the surrounding word, even inside double quotes.
                 let operand_quote = if action == ParameterAction::Error {
@@ -98,7 +98,7 @@ fn parse_parameter_word(
                     QuoteMode::Unquoted,
                 )?);
             }
-            Rule::parameter_expansion => {
+            Rule::parameter_expansion | Rule::quoted_parameter_expansion => {
                 parts.push(parse_parameter_expansion(part, ctx, quote)?);
             }
             Rule::s_quoted => {

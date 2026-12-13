@@ -169,17 +169,21 @@ fn scope_in_parts(pair: pest::iterators::Pair<'_, Rule>, cursor: usize) -> Compl
                 opaque = true;
             }
             Rule::scan_process | Rule::scan_arithmetic | Rule::scan_group => opaque = true,
-            Rule::scan_parameter => {
+            Rule::scan_parameter | Rule::scan_quoted_parameter => {
+                let reference = if part.as_rule() == Rule::scan_quoted_parameter {
+                    Rule::completion_ref_quoted_parameter
+                } else {
+                    Rule::completion_ref_parameter
+                };
                 let span = part.as_span();
                 if part.into_inner().flatten().any(|child| {
                     matches!(
                         child.as_rule(),
                         Rule::scan_substitution | Rule::scan_process
                     )
-                }) && !cursor
-                    .checked_sub(span.start())
-                    .is_some_and(|offset| parameter_allows_outer_scope(span.as_str(), offset))
-                {
+                }) && !cursor.checked_sub(span.start()).is_some_and(|offset| {
+                    parameter_allows_outer_scope(reference, span.as_str(), offset)
+                }) {
                     opaque = true;
                 }
             }
@@ -193,8 +197,8 @@ fn scope_in_parts(pair: pest::iterators::Pair<'_, Rule>, cursor: usize) -> Compl
     }
 }
 
-fn parameter_allows_outer_scope(input: &str, offset: usize) -> bool {
-    ShellParser::parse(Rule::completion_ref_parameter, input)
+fn parameter_allows_outer_scope(reference: Rule, input: &str, offset: usize) -> bool {
+    ShellParser::parse(reference, input)
         .ok()
         .and_then(|mut pairs| pairs.next())
         .is_some_and(|pair| {

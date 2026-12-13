@@ -32,20 +32,21 @@ variable            =  { variable_braced | variable_indexed | variable_special |
 parameter_name     =  { (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 parameter_operator =  { ":-" | ":=" | ":?" | ":+" | "-" | "=" | "?" | "+" }
 parameter_expansion = { "${" ~ parameter_name ~ parameter_operator ~ parameter_word? ~ "}" }
+// Double quotes also cover nested parameter operands. Bare parentheses,
+// <( and >( are text here. Only an explicit $(...) opens a shell body.
+quoted_parameter_expansion = { "${" ~ parameter_name ~ parameter_operator ~ quoted_parameter_word? ~ "}" }
 // Operand text: any run that starts none of `$ " ' \` `}`. Spaces, `* ? [`,
 // `{`, `| & ; < > ( )` and newlines stay literal content here (they are only
 // separators at the top-level command layer). `\` starts an `escape_sequence`
 // and `$` starts a nested expansion/variable/substitution, so both terminate
 // the run and become their own part, preserving escape provenance.
 parameter_text      = ${ ( !("$" | "\"" | "'" | "\\" | "}") ~ ANY )+ }
-parameter_word      =  { parameter_word_part+ }
-parameter_word_part = _{
+parameter_word        = { (parameter_expansion | proc_subst | subshell | parameter_atom)+ }
+quoted_parameter_word = { (quoted_parameter_expansion | parameter_atom)+ }
+parameter_atom = _{
       arithmetic_expansion
-    | parameter_expansion
     | quoted
     | command_subst
-    | proc_subst
-    | subshell
     | invocation_parameter
     | variable
     | escape_sequence
@@ -65,9 +66,9 @@ literal_s_quoted = ${ ("\\'" | !("\'") ~ ANY | sp)+ }
 
 d_quoted         =  { "\"" ~ d_quoted_inner* ~ "\"" }
 // `arithmetic_expansion` first so `$((...))` is not read as a `$(` prefix.
-// `parameter_expansion` before `variable` so `"${A:-x}"` is not read as a
+// `quoted_parameter_expansion` before `variable` so `"${A:-x}"` is not read as a
 // truncated `${A}` prefix.
-d_quoted_inner   = _{ arithmetic_expansion | command_subst | parameter_expansion | invocation_parameter
+d_quoted_inner   = _{ arithmetic_expansion | command_subst | quoted_parameter_expansion | invocation_parameter
     | variable | literal_d_quoted }
 // A `$` that starts no variable stays literal, so `"price is $"` keeps working.
 // Backtick is literal here: the grammar has no backtick-substitution rule, and
@@ -98,7 +99,9 @@ subshell                =  { "(" ~ group_list ~ ")" }
 arithmetic_expansion = { "$((" ~ arithmetic_inner* ~ "))" }
 arithmetic_inner   = _{
       arithmetic_expansion
-    | parameter_expansion
+    // Arithmetic operands have double-quote expansion rules even when
+    // the surrounding word is unquoted. Parentheses group expressions.
+    | quoted_parameter_expansion
     | command_subst
     | invocation_parameter
     | variable
@@ -232,8 +235,11 @@ scan_substitution_body = { scan_body }
 scan_process = { ("<" | ">") ~ line_continuation* ~ "(" ~ scan_body ~ (")" | EOI) }
 scan_group = { "(" ~ scan_body ~ (")" | EOI) }
 scan_single = _{ "'" ~ ("\\'" | (!"'" ~ ANY))* ~ ("'" | EOI) }
-scan_double = _{ "\"" ~ (scan_arithmetic | scan_parameter | scan_substitution
+scan_double = _{ "\"" ~ (scan_arithmetic | scan_quoted_parameter | scan_substitution
     | scan_escape | (!"\"" ~ ANY))* ~ ("\"" | EOI) }
+scan_quoted_parameter = { "$" ~ line_continuation* ~ "{" ~ scan_quoted_parameter_contents ~ ("}" | EOI) }
+scan_quoted_parameter_contents = _{ (scan_arithmetic | scan_quoted_parameter | scan_substitution
+    | scan_single | scan_double | scan_escape | (!"}" ~ ANY))* }
 scan_parameter = { "$" ~ line_continuation* ~ "{" ~ scan_parameter_tail }
 scan_parameter_tail = _{ scan_parameter_contents ~ ("}" | EOI) }
 scan_parameter_contents = _{ (scan_arithmetic | scan_parameter | scan_substitution
@@ -241,10 +247,10 @@ scan_parameter_contents = _{ (scan_arithmetic | scan_parameter | scan_substituti
     | scan_escape | (!"}" ~ ANY))* }
 scan_arithmetic_end = _{ ")" ~ line_continuation* ~ ")" }
 scan_arithmetic = { "$" ~ line_continuation* ~ "(" ~ line_continuation* ~ "("
-    ~ (scan_arithmetic | scan_parameter | scan_substitution
+    ~ (scan_arithmetic | scan_quoted_parameter | scan_substitution
     | scan_single | scan_double | scan_escape | scan_arithmetic_paren
     | (!scan_arithmetic_end ~ ANY))* ~ (scan_arithmetic_end | EOI) }
-scan_arithmetic_paren = _{ "(" ~ (scan_arithmetic | scan_parameter | scan_substitution
+scan_arithmetic_paren = _{ "(" ~ (scan_arithmetic | scan_quoted_parameter | scan_substitution
     | scan_single | scan_double | scan_escape | scan_arithmetic_paren
     | (!("(" | ")") ~ ANY))* ~ (")" | EOI) }
 
@@ -269,11 +275,13 @@ completion_unsupported = { ("|" ~ line_continuation* ~ "&") | ")" }
 // Only shell references exposed directly in this word can be completed.
 // Consume nested bodies with the same opaque scanner used by completion_word.
 completion_reference_word = { SOI ~ (completion_ref_double | completion_ref_dollar | scan_part)* ~ EOI }
-completion_ref_double = _{ "\"" ~ (completion_ref_dollar | scan_escape | (!"\"" ~ ANY))* ~ (completion_ref_close_quote | EOI) }
+completion_ref_double = _{ "\"" ~ (completion_ref_quoted_parameter | completion_ref_dollar | scan_escape | (!"\"" ~ ANY))* ~ (completion_ref_close_quote | EOI) }
 completion_ref_close_quote = { "\"" }
 completion_ref_dollar = _{ scan_arithmetic | scan_substitution | completion_ref_parameter | completion_ref_braced | scan_parameter
     | ("$" ~ line_continuation* ~ (invocation_special | special_var | ASCII_DIGIT)) | completion_ref_plain }
-completion_ref_parameter = { "$" ~ line_continuation* ~ "{" ~ line_continuation* ~ &parameter_name ~ completion_ref_name ~ completion_parameter_operator ~ scan_parameter_contents ~ (completion_parameter_close | EOI) }
+completion_ref_parameter_start = _{ "$" ~ line_continuation* ~ "{" ~ line_continuation* ~ &parameter_name ~ completion_ref_name ~ completion_parameter_operator }
+completion_ref_parameter = { completion_ref_parameter_start ~ scan_parameter_contents ~ (completion_parameter_close | EOI) }
+completion_ref_quoted_parameter = { completion_ref_parameter_start ~ scan_quoted_parameter_contents ~ (completion_parameter_close | EOI) }
 completion_parameter_close = { "}" }
 completion_parameter_operator = _{ (":" ~ line_continuation* ~ ("-" | "=" | "?" | "+")) | parameter_operator }
 completion_ref_braced = { "$" ~ line_continuation* ~ "{" ~ completion_ref_name ~ ("}" | &("\"" ~ EOI) | EOI) }

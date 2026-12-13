@@ -149,6 +149,8 @@ fn completion_scope_selects_only_live_command_substitution_bodies() {
         ("echo '$(rg --context-§", None),
         (r"echo \$\(rg\ --context-§", None),
         ("echo $(one) file§", None),
+        (r#"echo "${X:-<(rg --context-§)}""#, None),
+        (r#"echo "${X§:-$(rg)}""#, None),
     ] {
         let cursor = marked.find('§').unwrap();
         let input = marked.replace('§', "");
@@ -165,6 +167,7 @@ fn completion_scope_selects_only_live_command_substitution_bodies() {
         "echo $(rg)§",
         "echo $((1+$(rg --context-§)))",
         "echo ${X:-$(rg --context-§)}",
+        r#"echo "${X:-$(rg --context-§)}""#,
         "echo <(rg --context-§)",
         "echo (rg --context-§)",
         "echo $(rg --context-§(echo hi))",

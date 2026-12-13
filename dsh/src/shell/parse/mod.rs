@@ -459,7 +459,7 @@ pub(super) fn parse_double_quoted_parts(
                 source: inner.as_str().to_string(),
                 quote: QuoteMode::Double,
             }),
-            Rule::parameter_expansion => {
+            Rule::quoted_parameter_expansion => {
                 parts.push(parameter::parse_parameter_expansion(
                     inner,
                     ctx,

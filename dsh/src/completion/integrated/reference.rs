@@ -94,7 +94,7 @@ fn scan_reference(word: &str, cursor: usize) -> Option<(Option<Reference<'_>>, O
         let kind = match part.as_rule() {
             Rule::completion_ref_plain => ReferenceKind::Variable,
             Rule::completion_ref_braced => ReferenceKind::BracedVariable,
-            Rule::completion_ref_parameter => {
+            Rule::completion_ref_parameter | Rule::completion_ref_quoted_parameter => {
                 let span = part.as_span();
                 let closed = part
                     .clone()

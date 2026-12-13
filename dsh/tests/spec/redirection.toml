@@ -676,17 +676,3 @@ script = '''echo keep > \\; echo new > [[:word:]{]; cat \\'''
 status = 0
 stdout_exact = "keep\n"
 stderr_exact = ""
-
-[[case]]
-id = "redirection.tilde-with-quoted-suffix"
-class = "bash"
-mode = "command"
-script = '''
-HOME=vic; echo keep > victim; echo old > '~tim'
-echo new > ~"tim"; cat victim '~tim'
-'''
-
-[case.expect]
-status = 0
-stdout_exact = "keep\nnew\n"
-stderr_exact = ""

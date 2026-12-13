@@ -94,6 +94,38 @@ status = 0
 stdout_not_contains = ["$DOGESH_UNSET_PROBE_XYZ", "DOGESH_UNSET_PROBE_XYZ"]
 
 [[case]]
+id = "expansion.quoted-parameter-backslashes"
+class = "bash"
+mode = "command"
+script = '''printf '[%s]\n' "${DSH_Q1:-a\ b}" "${DSH_Q1:-a\*b}" "${DSH_Q1:-\文}" "${DSH_Q1:-\$x}" "${DSH_Q1:-a\}b}" "${DSH_Q1:-a\\b}" "${DSH_Q1:-a\"b}" ${DSH_Q1:-a\ b}'''
+
+[case.expect]
+status = 0
+stdout_exact = "[a\\ b]\n[a\\*b]\n[\\文]\n[$x]\n[a}b]\n[a\\b]\n[a\"b]\n[a b]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-parameter-backslashes-assignment"
+class = "bash"
+mode = "command"
+script = '''X="${DSH_Q2:=dir\file}"; printf '[%s]\n' "$X" "$DSH_Q2" "${DSH_Q2:+alt\file}"'''
+
+[case.expect]
+status = 0
+stdout_exact = "[dir\\file]\n[dir\\file]\n[alt\\file]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-parameter-diagnostic-keeps-own-escape-rules"
+class = "dogesh"
+mode = "command"
+script = '''echo "${DSH_Q3:?see dir\name}"'''
+
+[case.expect]
+status = 1
+stderr_contains = ["DSH_Q3: see dirname"]
+
+[[case]]
 id = "expansion.parameter-default-colon"
 class = "posix"
 mode = "command"

@@ -19,6 +19,17 @@ exists = true
 content_exact = ""
 
 [[case]]
+id = "redirection.quoted-default-keeps-backslash-in-target"
+class = "bash"
+mode = "command"
+script = '''echo keep > reporttxt; echo new > "${DSH_R1:-${DSH_R2:-report\txt}}"; cat reporttxt 'report\txt''''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n"
+stderr_exact = ""
+
+[[case]]
 id = "redirection.truncate-then-write"
 class = "posix"
 mode = "command"

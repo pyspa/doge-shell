@@ -39,7 +39,7 @@ pub(super) fn parse_pattern(pattern: &str) -> Result<(String, Regex), String> {
                 // Convert glob pattern inside parentheses to regex
                 let inner_regex = if capture_content == "**/" && regex_pattern == "^(" {
                     // The prefix capture is empty for a match in the working directory.
-                    "(?s:.*/)?".to_string()
+                    "(?:.*/)?".to_string()
                 } else {
                     glob_to_regex(&capture_content)?
                 };
@@ -88,7 +88,11 @@ pub(super) fn parse_pattern(pattern: &str) -> Result<(String, Regex), String> {
 
     regex_pattern.push('$');
 
-    let regex = Regex::new(&regex_pattern).map_err(|e| format!("Invalid pattern: {e}"))?;
+    // A newline is an ordinary filename character for both * and **.
+    let regex = regex::RegexBuilder::new(&regex_pattern)
+        .dot_matches_new_line(true)
+        .build()
+        .map_err(|e| format!("Invalid pattern: {e}"))?;
 
     Ok((glob_pattern, regex))
 }

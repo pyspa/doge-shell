@@ -252,6 +252,12 @@ pub trait SavedEntryCapability {
     fn try_remove_dir_alias(&mut self, name: &str) -> Result<bool>;
 }
 
+/// Read two newest-first display indices from the same session snapshot.
+pub trait CommandBlockPairCapability {
+    /// On an invalid index return the index and the snapshot's block count.
+    fn command_block_pair(&self, a: usize, b: usize) -> Result<[CommandBlock; 2], (usize, usize)>;
+}
+
 /// Output history, command blocks, snippets, bookmarks, and session history.
 pub trait ShellSessionData {
     fn save_output_history(&mut self, entry: OutputEntry);

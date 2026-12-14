@@ -523,6 +523,12 @@ async fn diff_uses_display_order_without_eval_or_mutation() {
     assert_eq!(observer.lock().unwrap().snapshot().stdout, result.stdout);
     assert!(proxy.requested_eval.is_empty());
     assert_eq!(proxy.command_blocks.len(), 2);
+    assert_eq!(
+        proxy
+            .full_block_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
     assert_eq!(proxy.command_blocks[1].id, 90);
     assert!(proxy.command_blocks[1].stderr.contains('\x1b'));
 }

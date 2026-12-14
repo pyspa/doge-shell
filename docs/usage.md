@@ -47,19 +47,17 @@ substitution (`<(...)` and `>(...)`) and integer arithmetic in `$((...))`.
 
 ### Column completion after `|:`
 
-Press Tab in the first or a later stage to complete a `where` left operand, a `sort` column
+Press Tab in the first stage to complete a `where` left operand, a `sort` column
 (including a leading minus for descending order), or any `select` column.
 For example, `ps aux |: where cp` completes to `cpu`, and both
 `ls -l |: sort -si` and `ls -l |: select name si` complete the name `size`.
-After a filter, `ps aux |: where cpu > 5 | sort -cp` completes to `-cpu`.
-After `select`, only the selected columns remain available.
 The chooser shows types as hints. Esc leaves the input unchanged.
 
 Tab uses text columns from the output schemas loaded at shell startup. It
 matches a single literal command and its arguments, so `ps -ef` has different
 columns from `ps aux`. It does not run the command. Aliases, ambiguous producers,
 preferred JSON output, quoted columns, Lisp expressions, right operands and
-unsupported transformations get no column suggestions. Unknown schemas such as `echo |: select`
+later stages get no column suggestions. Unknown schemas such as `echo |: select`
 do not fall back to file completion.
 
 ### Smart Pipe

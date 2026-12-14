@@ -174,14 +174,64 @@ fn guidance_approval_is_consumed_once_and_output_is_bounded_and_masked() {
         assert_eq!(waiter.join().unwrap().is_ok(), succeeds);
         assert!(handle.approve("test-task", id, true).is_err());
     }
-    handle.shared.append_output(&vec![b'x'; OUTPUT_LIMIT + 10]);
+    handle.shared.append_output(&vec![b'x'; OUTPUT_LIMIT + 1]);
+    assert_eq!(handle.status()["output_truncated"], true);
     handle
         .shared
-        .append_output(b"\nTOKEN=credential-value\x1b[0m\n");
+        .append_output("\nTOKEN=credential-value\n\x1b[0m最後のエラー\n".as_bytes());
     let output = handle.output();
     assert!(output.len() <= OUTPUT_LIMIT);
     assert!(!output.contains("credential-value"));
     assert!(!output.contains('\x1b'));
+    assert!(output.ends_with("\\u{1b}[0m最後のエラー\n"));
+    assert_eq!(handle.status()["output_truncated"], true);
+}
+
+#[test]
+fn retained_output_reports_only_discarded_bytes_per_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let task = handle(&root);
+    let full = "x".repeat(OUTPUT_LIMIT);
+    task.shared.append_output(full.as_bytes());
+    assert_eq!(task.status()["output_truncated"], false);
+    assert_eq!(task.output(), full);
+    task.shared.append_output(b"!");
+    for _ in 0..2 {
+        assert_eq!(task.status()["output_truncated"], true);
+        let output = task.output();
+        assert_eq!(output.len(), OUTPUT_LIMIT);
+        assert!(output.ends_with('!'));
+    }
+    task.shared.append_output(b"");
+    assert_eq!(task.status()["output_truncated"], true);
+
+    let next = handle(&root);
+    assert_eq!(next.status()["output_truncated"], false);
+    next.shared.append_output(b"old");
+    next.shared.append_output(full.as_bytes());
+    assert_eq!(next.status()["output_truncated"], true);
+    assert_eq!(next.output(), full);
+}
+
+#[test]
+fn display_only_truncation_keeps_the_masked_utf8_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let task = handle(&dir.path().canonicalize().unwrap());
+    let tail = "\ncredential-value\nAPI_KEY=SYNTHETIC_SECRET_42\n\x1b[31m最終エラー\n";
+    task.shared
+        .append_output("あ".repeat((OUTPUT_LIMIT - tail.len() - 64) / 3).as_bytes());
+    task.shared.append_output(&[b'\r'; 64]);
+    task.shared.append_output(tail.as_bytes());
+    let output = task.output();
+    assert!(output.len() <= OUTPUT_LIMIT);
+    assert!(output.ends_with("\\u{1b}[31m最終エラー\n"));
+    assert!(output.starts_with("[display truncated]\nあ"));
+    assert!(!output.contains(['\r', '\x1b', '\u{fffd}']));
+    assert!(!output.contains("credential-value"));
+    assert!(!output.contains("SYNTHETIC_SECRET_42"));
+    assert_eq!(task.output(), output);
+    assert_eq!(task.status()["output_truncated"], false);
 }
 
 #[test]
@@ -301,10 +351,32 @@ fn owned_job_wait_is_interrupted_by_cancellation_and_task_deadline() {
     for timeout in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
+        let start_ready = |task: &TaskHandle| {
+            let mut command = std::process::Command::new("/bin/sh");
+            command
+                .arg("-c")
+                .arg("printf ready; while [ ! -e release ]; do sleep 0.01; done")
+                .current_dir(&root)
+                .env("PATH", "/usr/bin:/bin");
+            let jobs = &task.shared.jobs;
+            let id = jobs
+                .lock()
+                .start(command, Duration::from_secs(30), None)
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while jobs.lock().snapshot(&id, 0, 64).unwrap()["stdout"] != "ready" {
+                assert!(Instant::now() < deadline, "job did not start");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            id
+        };
+        let other = handle(&root);
+        let other_id = timeout.then(|| start_ready(&other));
         let mut handle = handle(&root);
+        let id = start_ready(&handle);
         if timeout {
             let mut scope = handle.shared.inner.lock().task.scope().clone();
-            scope.budget.time_ms = 30;
+            scope.budget.time_ms = handle.shared.elapsed() + 30;
             handle
                 .shared
                 .inner
@@ -313,37 +385,33 @@ fn owned_job_wait_is_interrupted_by_cancellation_and_task_deadline() {
                 .restrict_scope(scope, 0)
                 .unwrap();
         }
-        let mut command = std::process::Command::new("/bin/sh");
-        command
-            .arg("-c")
-            .arg("exec sleep 30")
-            .env("PATH", "/usr/bin:/bin");
-        let id = handle
-            .shared
-            .jobs
-            .lock()
-            .start(command, Duration::from_secs(30), None)
-            .unwrap();
         let shared = handle.shared.clone();
+        let args = json!({"job_id":id,"wait_ms":60000}).to_string();
         let (tx, rx) = std::sync::mpsc::channel();
         let waiter = std::thread::spawn(move || {
-            tx.send(owned_job(
-                "job_status",
-                &json!({"job_id":id,"wait_ms":60000}).to_string(),
-                &shared,
-            ))
-            .unwrap()
+            // Use the supervisor's teardown on return from an expired wait.
+            let guard = timeout.then(|| WorkerGuard(shared.clone()));
+            let result = owned_job("job_status", &args, &shared);
+            drop(guard);
+            tx.send(result).unwrap()
         });
         if !timeout {
             handle.cancel();
         }
         assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap().is_err());
         waiter.join().unwrap();
-        if timeout {
-            assert_eq!(
-                handle.shared.inner.lock().task.status(),
-                TaskStatus::TimedOut
-            );
+        if let Some(other_id) = other_id {
+            assert_eq!(handle.status()["state"], "timed_out");
+            let stopped = handle.shared.jobs.lock().snapshot(&id, 0, 64).unwrap();
+            assert_eq!(stopped["status"], "cancelled");
+            assert_eq!(stopped["stdout_complete"], true);
+            assert_eq!(stopped["stderr_complete"], true);
+            assert!(other.shared.jobs.lock().has_running());
+            std::fs::write(root.join("release"), "").unwrap();
+            let args = json!({"job_id": other_id, "wait_ms": 2000}).to_string();
+            let result = owned_job("job_status", &args, &other.shared).unwrap();
+            let result: Value = serde_json::from_str(&result).unwrap();
+            assert_eq!(result["exit_code"], 0);
         }
     }
 }

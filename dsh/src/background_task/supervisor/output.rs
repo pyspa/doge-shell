@@ -1,6 +1,6 @@
 //! Mask known credentials and generic secret patterns before trimming output.
 
-use super::Shared;
+use super::{OUTPUT_LIMIT, Shared};
 use std::{
     fs::File,
     io::{ErrorKind, Read},
@@ -11,10 +11,25 @@ use std::{
 
 use crate::stream_mask::GenericStreamMask;
 
-pub(super) fn safe_output(text: &str, limit: usize) -> String {
+fn clean_output(text: &str) -> String {
     let masked = dsh_types::safety_policy::redact_sensitive_text(text);
-    let clean = escape_display(&masked, true);
+    escape_display(&masked, true)
+}
+
+pub(super) fn safe_output(text: &str, limit: usize) -> String {
+    let clean = clean_output(text);
     clean[..clean.floor_char_boundary(limit)].to_string()
+}
+
+/// Escaping can expand even a fully retained log past the display budget.
+pub(super) fn display_tail(text: &str) -> String {
+    const MARKER: &str = "[display truncated]\n";
+    let clean = clean_output(text);
+    if clean.len() <= OUTPUT_LIMIT {
+        return clean;
+    }
+    let start = clean.ceil_char_boundary(clean.len() - (OUTPUT_LIMIT - MARKER.len()));
+    format!("{MARKER}{}", &clean[start..])
 }
 
 pub(super) fn drain(mut file: File, shared: &Shared) {
@@ -124,7 +139,7 @@ mod tests {
             shared.append_output(&generic.push(part));
         }
         shared.append_output(&generic.finish());
-        let output = String::from_utf8(shared.output.lock().clone()).unwrap();
+        let output = String::from_utf8(shared.output.lock().bytes.clone()).unwrap();
         assert!(!output.contains("SYNTHETIC_SECRET_42"));
         assert!(!output.contains("known-value"));
         assert!(output.len() <= super::super::OUTPUT_LIMIT);

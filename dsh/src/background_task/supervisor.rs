@@ -64,6 +64,11 @@ struct Inner {
     tokens_reported: bool,
     notices: notices::Notices,
 }
+#[derive(Default)]
+struct RetainedOutput {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
 struct Shared {
     inner: Mutex<Inner>,
     changed: Condvar,
@@ -73,7 +78,7 @@ struct Shared {
     shutdown: std::os::unix::net::UnixStream,
     process: Mutex<Option<nix::unistd::Pid>>,
     jobs: Arc<Mutex<AgentJobs>>,
-    output: Mutex<Vec<u8>>,
+    output: Mutex<RetainedOutput>,
     secrets: Vec<String>,
 }
 
@@ -105,7 +110,7 @@ impl Shared {
             shutdown,
             process: Mutex::new(pid),
             jobs: Arc::new(Mutex::new(AgentJobs::default())),
-            output: Mutex::new(Vec::new()),
+            output: Mutex::default(),
             secrets,
         })
     }
@@ -143,20 +148,12 @@ impl Shared {
         }
     }
     fn append_output(&self, bytes: &[u8]) {
-        {
-            let mut output = self.output.lock();
-            if bytes.len() >= OUTPUT_LIMIT {
-                output.clear();
-                output.extend_from_slice(&bytes[bytes.len() - OUTPUT_LIMIT..]);
-            } else {
-                let discard = output
-                    .len()
-                    .saturating_add(bytes.len())
-                    .saturating_sub(OUTPUT_LIMIT);
-                output.drain(..discard);
-                output.extend_from_slice(bytes);
-            }
-        }
+        let incoming = &bytes[bytes.len().saturating_sub(OUTPUT_LIMIT)..];
+        let mut output = self.output.lock();
+        let discard = (output.bytes.len() + incoming.len()).saturating_sub(OUTPUT_LIMIT);
+        output.truncated |= discard > 0 || incoming.len() < bytes.len();
+        output.bytes.drain(..discard);
+        output.bytes.extend_from_slice(incoming);
     }
     fn redact(&self, text: &str) -> dsh_types::safety_policy::RedactedText {
         dsh_types::safety_policy::redact_sensitive_text_with_known(text, &self.secrets)
@@ -446,13 +443,12 @@ impl TaskHandle {
             .map(|pending| approval::display(&self.shared, &inner, pending).0);
         json!({"task_id": inner.task.task_id(), "state": inner.task.status(), "epoch": inner.task.generation(),
             "profile": inner.task.scope().profile, "usage": inner.task.usage(), "tokens_reported": inner.tokens_reported,
-            "approval": pending, "ok": inner.completed_ok, "error": inner.failure_reason})
+            "approval": pending, "ok": inner.completed_ok, "error": inner.failure_reason,
+            "output_truncated": self.shared.output.lock().truncated})
     }
     pub(super) fn output(&self) -> String {
-        self.shared.mask(
-            &String::from_utf8_lossy(&self.shared.output.lock()),
-            OUTPUT_LIMIT,
-        )
+        let text = String::from_utf8_lossy(&self.shared.output.lock().bytes).into_owned();
+        output::display_tail(&self.shared.redact(&text).text)
     }
     pub(super) fn restrict_read_only(&self) -> Result<()> {
         {

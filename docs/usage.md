@@ -101,6 +101,7 @@ blocks
 # Inspect a failed command
 blocks list --failed
 blocks show 1 --stderr
+blocks diff 4 1 --stderr
 
 # Reuse or explain a block
 blocks command 1
@@ -122,6 +123,18 @@ notebook-play runbook.md                        # replay it step by step
 ```
 
 #### Runbooks
+
+`blocks diff A B` compares saved session output without rerunning either command.
+Use unfiltered `blocks list` numbers (1 is newest). The headers show exit codes and
+durations. Lines marked `-` come from A and `+` from B. Choose one of `--stdout`,
+`--stderr`, or `--all` (default, separate streams). A successful comparison exits 0
+even when lines differ. Display lines normalize terminal escapes and overwrites,
+so matching lines do not imply identical bytes.
+
+An empty stream may be empty or uncaptured. A PTY can merge stderr into stdout.
+Treat changes as partial when data is missing or truncated. Each stream compares
+up to 64 KiB and 400 display lines per block and shows up to 100 changed lines
+and 16 KiB. Command headings are shortened after 512 bytes.
 
 `blocks export` turns recorded blocks into a Markdown runbook: each command is
 a ```` ```sh ```` block, output excerpts are quoted (never re-executed), and

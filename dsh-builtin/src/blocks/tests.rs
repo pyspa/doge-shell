@@ -492,3 +492,85 @@ async fn explain_uses_ai() {
 
     assert_eq!(status, ExitStatus::ExitedWith(0));
 }
+
+#[tokio::test]
+async fn diff_uses_display_order_without_eval_or_mutation() {
+    let mut old = block_with_streams(
+        "old\n\x1b[31mcmd\x07",
+        "same\n",
+        "共通\n\x1b[31m古い\x1b[0m\n",
+    );
+    old.id = 90;
+    old.exit_code = 1;
+    old.duration_ms = 81;
+    let mut proxy = blocks_proxy(vec![block_with_streams("new", "same", "共通\n新しい"), old]);
+    let argv = args(&["blocks", "diff", "2", "1"]);
+    let (status, result) = run_with_observer(argv.clone(), &mut proxy);
+    assert_eq!(status, ExitStatus::ExitedWith(0));
+    assert!(result.stdout.contains("A [2] old cmd (exit 1, 81 ms)"));
+    assert!(result.stdout.contains("B [1] new (exit 0, 42 ms)"));
+    assert!(
+        result
+            .stdout
+            .contains("stdout\nNo display-line changes\nstderr\n- 古い\n+ 新しい")
+    );
+    assert!(!result.stdout.contains(['\x1b', '\x07']));
+    let mut ctx = Context::new_safe(nix::unistd::getpid(), nix::unistd::getpid(), true);
+    ctx.interactive = false;
+    let observer = ObservedOutput::shared(4096);
+    ctx.output_observer = Some(observer.clone());
+    assert_eq!(command_async(&ctx, argv, &mut proxy).await, status);
+    assert_eq!(observer.lock().unwrap().snapshot().stdout, result.stdout);
+    assert!(proxy.requested_eval.is_empty());
+    assert_eq!(proxy.command_blocks.len(), 2);
+    assert_eq!(proxy.command_blocks[1].id, 90);
+    assert!(proxy.command_blocks[1].stderr.contains('\x1b'));
+}
+
+#[test]
+fn diff_rejects_invalid_indices_and_options() {
+    for input in [
+        "diff",
+        "diff 1",
+        "diff 0 2",
+        "diff 1 x",
+        "diff 1 2 3",
+        "diff 1 2 --all --stderr",
+        "diff 1 2 --stdout --stderr",
+        "diff 1 2 --bad",
+    ] {
+        assert!(
+            parse_options(&args(&input.split_whitespace().collect::<Vec<_>>())).is_err(),
+            "{input}"
+        );
+    }
+    let (status, result) = run_with_observer(
+        args(&["blocks", "diff", "1", "2"]),
+        &mut blocks_proxy(vec![block("one", 0, false)]),
+    );
+    assert_eq!(status, ExitStatus::ExitedWith(1));
+    assert!(result.stderr.contains("2 out of range"));
+}
+
+#[test]
+fn diff_streams_report_missing_and_truncated_data() {
+    let mut proxy = blocks_proxy(vec![
+        block_with_streams("new", "... (truncated)\nx", ""),
+        block_with_streams("old", "... (truncated)\nx", "error"),
+    ]);
+    for (flag, expected, excluded) in [
+        ("--stdout", "partial", "stderr"),
+        ("--stderr", "empty or not captured", "stdout\n-"),
+    ] {
+        let (status, result) =
+            run_with_observer(args(&["blocks", "diff", "2", "1", flag]), &mut proxy);
+        assert_eq!(status, ExitStatus::ExitedWith(0));
+        assert!(result.stdout.contains(expected));
+        assert!(!result.stdout.contains(excluded));
+        assert!(!result.stdout.contains("No display-line changes"));
+        if flag == "--stderr" {
+            assert!(result.stdout.contains("- error"));
+            assert!(result.stdout.contains("PTY"));
+        }
+    }
+}

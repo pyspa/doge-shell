@@ -1,8 +1,9 @@
-//! Explicit Tab inside the first structured stage. Never run a producer.
+//! Explicit Tab inside a structured stage. Never run a producer.
 use super::{CompletionReplacementRange, Repl, ReplControlFlow, apply_selection, completion};
 use crate::completion::{Candidate, command_segment::char_to_byte, shell_path};
 use crate::output_schema::loader;
 use crate::parser::{Rule, ShellParser};
+use crate::shell::struct_pipe::completion::column_context;
 use dsh_types::output_schema::ParseMode;
 use pest::Parser;
 
@@ -90,8 +91,15 @@ fn columns(
     let offset = cursor.checked_sub(start)?;
     let before = dsl.get(..offset)?;
     let after = dsl.get(offset..)?;
-    // The entire prefix must consist of the stage and plain identifiers.
-    // Quotes, operators and stage separators therefore cannot lead to a slot.
+    let spec = loader::cached_database()?.lookup(argv)?;
+    if spec
+        .prefer
+        .as_ref()
+        .is_some_and(|prefer| prefer.parse != ParseMode::Text)
+    {
+        return None;
+    }
+    let (before, available) = column_context(before, &spec.text.as_ref()?.columns)?;
     let split = before.rfind(char::is_whitespace)?;
     let mut words = before[..split].split_whitespace();
     let stage = words.next()?;
@@ -118,19 +126,8 @@ fn columns(
         start: source.get(prefix..from)?.chars().count(),
         end: source.get(prefix..to)?.chars().count(),
     };
-    let spec = loader::cached_database()?.lookup(argv)?;
-    if spec
-        .prefer
-        .as_ref()
-        .is_some_and(|prefer| prefer.parse != ParseMode::Text)
-    {
-        return None;
-    }
-    let items = spec
-        .text
-        .as_ref()?
-        .columns
-        .iter()
+    let items = available
+        .into_iter()
         .filter(|col| valid_name(&col.name) && col.name.starts_with(query))
         .map(|col| {
             Candidate::Item(

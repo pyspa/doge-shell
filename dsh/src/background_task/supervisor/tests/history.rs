@@ -67,7 +67,7 @@ fn current_once_and_session_local() {
 fn stale_arguments_never_change_current_approval() {
     let root = tempfile::tempdir().unwrap();
     let mut shell = Shell::new(Environment::new_isolated());
-    let task = handle(root.path());
+    let task = handle(&root.path().canonicalize().unwrap());
     let scope = task.shared.inner.lock().task.scope().clone();
     let (op, _) = crate::background_task::normalize_operation(
         "edit",

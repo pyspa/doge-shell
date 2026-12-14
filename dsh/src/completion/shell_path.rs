@@ -358,7 +358,7 @@ fn escape_double_quoted(path: &str) -> String {
 }
 
 /// Whether replacing a whole path word could remove shell expansion syntax.
-pub(super) fn is_literal_path_word(raw: &str, mut quote: Option<char>) -> bool {
+pub(crate) fn is_literal_path_word(raw: &str, mut quote: Option<char>) -> bool {
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch == '\\'

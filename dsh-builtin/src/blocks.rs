@@ -4,6 +4,7 @@ use dsh_types::{Context, ExitStatus};
 use serde_json::json;
 
 mod ai;
+mod diff;
 mod export;
 use ai::{explain_block_async, fix_block, fix_block_ai};
 use export::{export_blocks, export_blocks_ai};
@@ -32,6 +33,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             json,
             scope,
         } => list_blocks(ctx, proxy, limit, failed, watched, json, scope),
+        BlocksMode::Diff { a, b, output } => diff::compare(ctx, proxy, a, b, output),
         BlocksMode::Show { index, output } => show_block(ctx, proxy, index, output),
         BlocksMode::Export {
             selection,
@@ -92,6 +94,7 @@ pub fn command_async<'a>(
                 json,
                 scope,
             } => list_blocks(ctx, proxy, limit, failed, watched, json, scope),
+            BlocksMode::Diff { a, b, output } => diff::compare(ctx, proxy, a, b, output),
             BlocksMode::Show { index, output } => show_block(ctx, proxy, index, output),
             BlocksMode::Export {
                 selection,
@@ -167,6 +170,11 @@ enum BlocksMode {
         ai: bool,
         title: Option<String>,
     },
+    Diff {
+        a: usize,
+        b: usize,
+        output: OutputSelection,
+    },
     Show {
         index: usize,
         output: OutputSelection,
@@ -211,6 +219,7 @@ fn parse_options(args: &[String]) -> Result<BlocksOptions, String> {
         }),
         "list" | "-l" | "--list" => parse_list_options(&args[1..]),
         "--scope" | "--json" => parse_list_options(args),
+        "diff" => diff::parse(&args[1..]),
         "show" => parse_show_options(&args[1..]),
         "export" => parse_export_options(&args[1..]),
         "command" => parse_index_mode(&args[1..], BlocksMode::Command),
@@ -716,6 +725,7 @@ fn help_text() -> &'static str {
         "  list [--limit N] [--failed] [--watched] [--json] [--scope session|persistent]\n",
         "    --watched is only available in session scope.\n",
         "  show <N> [--stdout|--stderr|--all]        Show a command block\n",
+        "  diff A B [--stdout|--stderr|--all]       Compare session display lines A to B (newest = 1)\n",
         "  export [--range N..M|--ids A,B|--last N] [-o FILE] [--title T] [--ai]\n",
         "                                            Export blocks as a Markdown runbook\n",
         "                                            (replayable with notebook-play; --ai adds step notes)\n",
@@ -731,6 +741,7 @@ fn help_text() -> &'static str {
         "  blocks\n",
         "  blocks list --failed\n",
         "  blocks show 2 --stderr\n",
+        "  blocks diff 4 1 --stderr\n",
         "  blocks command 1\n",
         "  blocks export --range 1..5 -o runbook.md\n",
         "  blocks tui\n",

@@ -1,4 +1,5 @@
 use super::*;
+mod history;
 fn handle(root: &Path) -> TaskHandle {
     let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
     let scope = TaskScope {

@@ -22,14 +22,14 @@ pub(super) fn safe_output(text: &str, limit: usize) -> String {
 }
 
 /// Escaping can expand even a fully retained log past the display budget.
-pub(super) fn display_tail(text: &str) -> String {
+pub(super) fn display_tail(text: &str) -> (String, bool) {
     const MARKER: &str = "[display truncated]\n";
     let clean = clean_output(text);
     if clean.len() <= OUTPUT_LIMIT {
-        return clean;
+        return (clean, false);
     }
     let start = clean.ceil_char_boundary(clean.len() - (OUTPUT_LIMIT - MARKER.len()));
-    format!("{MARKER}{}", &clean[start..])
+    (format!("{MARKER}{}", &clean[start..]), true)
 }
 
 pub(super) fn drain(mut file: File, shared: &Shared) {

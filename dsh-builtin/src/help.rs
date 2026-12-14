@@ -260,12 +260,14 @@ const HELP_TOPICS: &[HelpTopic] = &[
     HelpTopic {
         name: "chat_task",
         category: "ai",
-        summary: "Run one background AI task while continuing shell work.",
-        usage: "chat_task start --profile <read-only|workspace-edit> [--env NAME] -- <prompt> | status | output | cancel | approve <task-id> <request-id> | deny <task-id> <request-id> | restrict read-only",
+        summary: "Run one background AI task and review the last 10 completed results in this shell.",
+        usage: "chat_task start --profile <read-only|workspace-edit> [--env NAME] -- <prompt> | status | history | output [<full-task-id>] | cancel | approve <task-id> <request-id> | deny <task-id> <request-id> | restrict read-only",
         examples: &[
             "chat_task start --profile read-only -- explain this project",
             "chat_task status",
             "chat_task output",
+            "chat_task history",
+            "chat_task output chat-12345678-1234-1234-1234-123456789abc",
         ],
         related: &["chat_status", "chat_reset"],
     },

@@ -184,7 +184,7 @@ submission to fail rather than silently skipping those checks.
 
 ## Environment, conversation and lifetime
 
-- One interactive shell owns **one active AI task**. `status`, `output` and
+- One interactive shell owns **one active AI task**. `status` and
   `cancel` take no task ID; approval responses require both IDs.
 - Use the same shell throughout. `dogesh -c 'chat_task start ...'` exits its
   parent shell immediately, so it is not a way to keep a task running detached.
@@ -227,9 +227,29 @@ chat_task output
 
 Cancellation revokes pending approvals, stops this task's command jobs and
 reaps its worker. Previously written files remain; cancel is not rollback.
-Read or copy the result you need before starting the next task: only the most
-recent task is retained, and a new start replaces the previous output/status.
-There is no `chat_task cleanup`, history listing or task daemon. Closing the
+
+## Review completed tasks
+
+```sh
+chat_task history
+chat_task output chat-12345678-1234-1234-1234-123456789abc
+```
+
+Copy a full `task_id` from `history`. The JSON array lists up to ten finished
+tasks newest first, including failures and cancellations. The current task
+appears once its worker and both output readers finish. A terminal notice can
+arrive slightly earlier. Each entry includes `state`, `ok`, `usage`,
+`tokens_reported`, `output_truncated` (log retention) and `display_truncated`
+(display escaping). When `tokens_reported` is false, token usage is unknown.
+
+Without an ID, `output` still shows the current task. With a full ID it shows
+the current or saved masked tail, even while the next `!&` task runs. Partial,
+unknown and evicted IDs fail. A failed start leaves the previous result in
+place. Past IDs cannot authorize or control the active task.
+
+History lives only in the parent shell's memory. Each saved display is at most
+256 KiB. Starting another shell or restarting starts with an empty history.
+There is no `chat_task cleanup` or task daemon. Closing the
 parent shell normally cleans up its worker and owned commands. A host crash or
 SIGKILL cannot run that cleanup and does not guarantee child-process cleanup.
 

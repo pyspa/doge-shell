@@ -50,6 +50,7 @@ pub const SHELL_TERMINAL: c_int = STDIN_FILENO;
 pub struct Shell {
     pub(crate) background_context:
         Option<Arc<dyn dsh_builtin::shell_capabilities::BackgroundTaskContext>>,
+    pub(crate) task_history: crate::background_task::supervisor::History,
     pub(crate) background_task: Option<crate::background_task::supervisor::TaskHandle>,
     pub agent_runtime: Option<Arc<ParkingMutex<dsh_builtin::agent::AgentRuntime>>>,
     pub environment: Arc<RwLock<Environment>>,
@@ -140,6 +141,7 @@ impl Shell {
 
         Shell {
             background_context: None,
+            task_history: Default::default(),
             background_task: None,
             agent_runtime: None,
             environment,

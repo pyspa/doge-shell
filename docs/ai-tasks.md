@@ -91,12 +91,13 @@ existing task's roots.
 | `approval` | Pending request details, or `null` |
 | `ok` | Worker result when available; inspect this as well as `state` and output |
 | `error` | Masked supervisor failure reason when available, otherwise `null`; also retained in `output` |
+| `output_truncated` | Whether the task's 256 KiB log buffer has discarded any bytes |
 | `usage` | Elapsed time, parent tool requests, tokens and transferred output |
 | `tokens_reported` | Whether the worker reported token usage; `false` is not a measured zero |
 
-`completed` means the worker finished, not that every requested tool succeeded.
-Inspect `ok` and `chat_task output`; a denied tool or provider error may explain
-an incomplete result.
+`completed` means the worker finished. Its `ok` flag describes the task as a
+whole. An individual command can still have `status: "exited"` with a nonzero
+`exit_code`. Check `chat_task output` for diagnostics.
 
 A pending request might look like this **illustrative excerpt**:
 
@@ -206,9 +207,15 @@ submission to fail rather than silently skipping those checks.
   tokens and 8 MiB of transferred output. Waiting for approval counts toward the
   time budget. Limits are checked at tool/response boundaries; a single provider
   response can exceed the remaining token budget.
-- Output display retains at most a 256 KiB tail, with secret masking before
-  trimming. This is a bounded diagnostic view, not a permanent transcript or a
-  guarantee that every possible secret is recognized.
+- The log retains the newest 256 KiB after secret masking. An exact fill keeps
+  `output_truncated` false. Once any bytes are discarded, it stays true across
+  reads of `status` and `output`. A new task starts with an empty log and a
+  false flag.
+- Escaping control characters can expand the displayed text beyond 256 KiB.
+  In that case `chat_task output` and the menu's `o` action show
+  `[display truncated]` followed by the newest text that fits, including the
+  marker in the limit. This display cut leaves `output_truncated` unchanged.
+  Masking cannot guarantee that every possible secret is recognized.
 
 ## Cancel, collect output and clean up
 

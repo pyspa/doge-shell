@@ -404,24 +404,30 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         jobs.cancel(&id).unwrap();
-        assert_eq!(jobs.snapshot(&id, 0, 4096).unwrap()["status"], "cancelled");
+        let result = jobs.snapshot(&id, 0, 4096).unwrap();
+        assert_eq!(result["status"], "cancelled");
+        assert_eq!(result.get("exit_code"), Some(&Value::Null));
     }
     #[test]
     fn timeouts_and_exit_codes_are_distinct() {
         let mut jobs = AgentJobs::default();
-        let command = shell_command("sleep 5");
-        let id = jobs
-            .start(command, Duration::from_millis(50), None)
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        for (script, timeout, status, code) in [
+            ("exit 0", Duration::from_secs(20), "exited", json!(0)),
+            ("exit 7", Duration::from_secs(20), "exited", json!(7)),
+            (
+                "exec sleep 30",
+                Duration::from_millis(50),
+                "timed_out",
+                Value::Null,
+            ),
+        ] {
+            let id = jobs.start(shell_command(script), timeout, None).unwrap();
+            settle(&jobs, &id);
             let result = jobs.snapshot(&id, 0, 4096).unwrap();
-            if result["status"] != "running" {
-                assert_eq!(result["status"], "timed_out");
-                break;
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
+            assert_eq!(result["status"], status);
+            assert_eq!(result.get("exit_code"), Some(&code));
+            jobs.cancel(&id).unwrap();
+            assert_eq!(jobs.snapshot(&id, 0, 4096).unwrap(), result);
         }
         assert!(jobs.snapshot("not-owned", 0, 1).is_err());
     }

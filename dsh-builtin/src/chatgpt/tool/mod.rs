@@ -1,3 +1,4 @@
+//! Chat tool dispatch, result limits and outcome classification.
 use parking_lot::RwLock;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -187,7 +188,7 @@ pub fn execute_tool_call(
     let background = proxy.background_task_context();
     if let Some(context) = &background {
         if let Some(result) = context.remote_tool(name, arguments) {
-            let content = truncate_output(result?);
+            let content = truncate_output(name, result?);
             let outcome = if result_failed(&content) {
                 ToolOutcome::Failure
             } else {
@@ -268,7 +269,7 @@ pub fn execute_tool_call(
     let mut content = if (name == "tool_search" || name == mcp_bridge::DESCRIBE_NAME) && !failed {
         raw
     } else {
-        truncate_output(raw)
+        truncate_output(name, raw)
     };
     let mut outcome = match &dispatched {
         Ok(_) => {
@@ -591,26 +592,34 @@ const MAX_PRESERVED_FIELD_CHARS: usize = 256;
 /// something.
 const MIN_PREVIEW_CHARS: usize = 64;
 
-fn truncate_output(output: String) -> String {
+fn truncate_output(name: &str, output: String) -> String {
     if output.len() <= MAX_OUTPUT_LENGTH {
         return output;
     }
     if let Ok(mut value) = serde_json::from_str::<Value>(&output) {
         // Preserve handles and status fields; cutting serialized JSON makes
         // successful long-running commands impossible to poll reliably.
-        fn trim(value: &mut Value) {
+        fn trim(value: &mut Value, shortened: &mut bool) {
             match value {
                 Value::String(text) if text.len() > 2048 => {
                     *text = dsh_openai::turn::truncate_middle(text, 2048);
+                    *shortened = true;
                 }
-                Value::Object(values) => values.values_mut().for_each(trim),
-                Value::Array(values) => values.iter_mut().for_each(trim),
+                Value::Object(values) => values.values_mut().for_each(|v| trim(v, shortened)),
+                Value::Array(values) => values.iter_mut().for_each(|v| trim(v, shortened)),
                 _ => {}
             }
         }
-        trim(&mut value);
-        if value.to_string().len() <= MAX_OUTPUT_LENGTH {
-            return value.to_string();
+        let job = matches!(name, "execute" | "job_status" | "job_output" | "job_cancel")
+            && value["job_id"].is_string();
+        let mut shortened = false;
+        trim(&mut value, &mut shortened);
+        if job && shortened {
+            value["output_truncated"] = Value::Bool(true);
+        }
+        let rendered = value.to_string();
+        if rendered.len() <= MAX_OUTPUT_LENGTH {
+            return rendered;
         }
         // The trimmed value is still too big to fit; fall back to a preview.
         // `PRESERVED_STATUS_FIELDS` decide whether `result_failed` sees a
@@ -636,25 +645,74 @@ fn truncate_output(output: String) -> String {
                                 MAX_PRESERVED_FIELD_CHARS,
                             ))
                         }
+                        Value::Object(_) | Value::Array(_) if job => continue,
                         other => other.clone(),
                     };
                     target.insert((*key).to_string(), capped);
                 }
             }
         }
+        if job {
+            // A poller still needs the original cursors and EOF even if
+            // only a preview of the requested window fits.
+            for stream in ["stdout", "stderr"] {
+                for field in [
+                    "bytes",
+                    "start_offset",
+                    "next_offset",
+                    "truncated",
+                    "complete",
+                ] {
+                    let key = format!("{stream}_{field}");
+                    let scalar = &value[&key];
+                    if scalar.is_boolean() || scalar.is_u64() {
+                        fallback[key] = scalar.clone();
+                    }
+                }
+            }
+            if shortened {
+                // Compute each preview from the original stream so its
+                // omission count doesn't measure an earlier trim marker.
+                value = serde_json::from_str(&output).expect("already parsed tool result");
+            }
+        }
         // Give the preview whatever room is left after the fields above, so
         // the total stays bounded near MAX_OUTPUT_LENGTH instead of the two
         // budgets being sized independently and simply added together.
         let scaffold_len = fallback.to_string().len();
-        let preview_budget = (MAX_OUTPUT_LENGTH / 2)
+        let mut preview_budget = (MAX_OUTPUT_LENGTH / 2)
             .min(MAX_OUTPUT_LENGTH.saturating_sub(scaffold_len))
             .max(MIN_PREVIEW_CHARS);
-        if let Value::Object(target) = &mut fallback {
-            target.insert(
-                "preview".to_string(),
-                Value::String(dsh_openai::turn::truncate_middle(&output, preview_budget)),
-            );
+        // The end of serialized JSON can be all stdout, hiding the last
+        // stderr line. Give each nonempty job stream its own head and tail.
+        let streams: Vec<_> = ["stdout", "stderr", "error"]
+            .into_iter()
+            .filter_map(|key| Some((key, value[key].as_str()?)))
+            .filter(|(_, text)| job && !text.is_empty())
+            .collect();
+        while preview_budget >= MIN_PREVIEW_CHARS {
+            let preview = if streams.is_empty() {
+                dsh_openai::turn::truncate_middle(&output, preview_budget)
+            } else {
+                let budget = preview_budget / streams.len();
+                streams
+                    .iter()
+                    .map(|(key, text)| {
+                        format!("{key}: {}", dsh_openai::turn::truncate_middle(text, budget))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            fallback["preview"] = Value::String(preview);
+            let rendered = fallback.to_string();
+            // Escaping control characters can multiply the serialized size.
+            if !job || rendered.len() <= MAX_OUTPUT_LENGTH {
+                return rendered;
+            }
+            preview_budget /= 2;
         }
+        // Defensive floor if the budget ever shrinks below a usable preview.
+        fallback.as_object_mut().unwrap().remove("preview");
         return fallback.to_string();
     }
     dsh_openai::turn::truncate_middle(&output, MAX_OUTPUT_LENGTH)

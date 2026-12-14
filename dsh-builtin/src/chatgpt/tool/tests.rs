@@ -84,20 +84,20 @@ fn tool_roots_do_not_reach_above_the_project() {
 #[test]
 fn test_truncation_short() {
     let short = "Short output";
-    assert_eq!(truncate_output(short.to_string()), short);
+    assert_eq!(truncate_output("read_file", short.to_string()), short);
 }
 
 #[test]
 fn test_truncation_exact() {
     let exact = "a".repeat(MAX_OUTPUT_LENGTH);
-    assert_eq!(truncate_output(exact.clone()), exact);
+    assert_eq!(truncate_output("read_file", exact.clone()), exact);
 }
 
 #[test]
 fn truncate_output_keeps_the_tail() {
     // The tail carries the compiler error / test summary the model must see.
     let long = format!("{}{}", "H".repeat(MAX_OUTPUT_LENGTH), "TAIL-MARKER");
-    let truncated = truncate_output(long);
+    let truncated = truncate_output("read_file", long);
 
     assert!(truncated.starts_with("HHH"));
     assert!(truncated.ends_with("TAIL-MARKER"));
@@ -105,38 +105,96 @@ fn truncate_output_keeps_the_tail() {
     assert!(truncated.len() < MAX_OUTPUT_LENGTH + 64);
 }
 
-/// The trimmed JSON can still be too big for a chatty command (five 2048
-/// char streams comfortably clear the 8192 char cap on their own), and the
-/// final fallback used to drop `exit_code`/`status` along with everything
-/// else - `result_failed` then had nothing to read and reported a failed
-/// command as a Success.
+#[test]
+fn truncate_output_marks_only_shortened_job_results() {
+    let mut job = json!({
+        "job_id": "job-7", "status": "exited", "exit_code": 7,
+        "stderr": "最終エラー", "stderr_truncated": false,
+        "stderr_next_offset": 12000, "stderr_complete": true,
+    });
+    let short = job.to_string();
+    assert_eq!(truncate_output("job_status", short.clone()), short);
+    // Compacting whitespace alone loses no content.
+    assert_eq!(
+        truncate_output(
+            "job_status",
+            format!("{short}{}", " ".repeat(MAX_OUTPUT_LENGTH))
+        ),
+        short
+    );
+
+    job["stderr"] = json!(format!("{}最終エラー", "失敗\n".repeat(2000)));
+    let output = job.to_string();
+    let rendered = truncate_output("job_output", output.clone());
+    assert!(rendered.len() <= MAX_OUTPUT_LENGTH);
+    let result: Value = serde_json::from_str(&rendered).unwrap();
+    assert_eq!(result["output_truncated"], true);
+    assert!(result["stderr"].as_str().unwrap().ends_with("最終エラー"));
+    for key in [
+        "job_id",
+        "status",
+        "exit_code",
+        "stderr_truncated",
+        "stderr_next_offset",
+        "stderr_complete",
+    ] {
+        assert_eq!(result[key], job[key]);
+    }
+    assert!(result_failed(&rendered));
+    // A non-job tool can return the same keys as payload data.
+    let other: Value = serde_json::from_str(&truncate_output("read_file", output)).unwrap();
+    assert!(other.get("output_truncated").is_none());
+}
+
+#[test]
+fn truncate_output_counts_the_job_marker_against_the_limit() {
+    let mut job = json!({
+        "job_id": "job-7", "status": "exited", "exit_code": 7,
+        "stderr": format!("{}最終エラー", "e".repeat(MAX_OUTPUT_LENGTH)),
+        "extra": ["a".repeat(2000), "b".repeat(2000), "c".repeat(1800), ""],
+    });
+    let mut trimmed = job.clone();
+    trimmed["stderr"] = json!(dsh_openai::turn::truncate_middle(
+        job["stderr"].as_str().unwrap(),
+        2048
+    ));
+    let padding = MAX_OUTPUT_LENGTH - trimmed.to_string().len();
+    assert!(padding < 2048);
+    job["extra"][3] = json!("x".repeat(padding));
+    let rendered = truncate_output("execute", job.to_string());
+    assert!(rendered.len() <= MAX_OUTPUT_LENGTH);
+    let result: Value = serde_json::from_str(&rendered).unwrap();
+    assert_eq!(result["output_truncated"], true);
+    assert!(rendered.contains("最終エラー"));
+}
+
+/// JSON escaping can push even a trimmed stream past the cap. The model
+/// still needs both the outcome and the original stream cursors.
 #[test]
 fn truncate_output_final_fallback_keeps_exit_code_and_status() {
-    // Each field over 2048 chars is capped to ~2048 by `trim`, so enough
-    // large fields (not larger fields) are what pushes the *trimmed*
-    // value itself past `MAX_OUTPUT_LENGTH` and into the final fallback.
-    let huge = "E".repeat(4096);
-    let output = serde_json::json!({
-        "exit_code": 1,
-        "status": "failed",
+    let metadata = json!({
+        "exit_code": 7,
+        "status": "exited",
         "job_id": "job-1",
-        "stdout": huge.clone(),
-        "stderr": huge.clone(),
-        "note": huge.clone(),
-        "extra_a": huge.clone(),
-        "extra_b": huge,
-    })
-    .to_string();
-    assert!(output.len() > MAX_OUTPUT_LENGTH);
+        "stdout_complete": true, "stdout_truncated": false, "stdout_bytes": 4096,
+        "stdout_start_offset": 0, "stdout_next_offset": 4096,
+        "stderr_complete": false, "stderr_truncated": true, "stderr_bytes": 2000000,
+        "stderr_start_offset": 1000000, "stderr_next_offset": 1004096,
+    });
+    let mut output = metadata.clone();
+    output["stdout"] = json!("E".repeat(4096));
+    let error = "最終エラー";
+    output["stderr"] = json!(format!("{}{error}", "\u{1b}".repeat(4096 - error.len())));
 
-    let truncated = truncate_output(output);
-    assert!(truncated.len() <= MAX_OUTPUT_LENGTH + 512);
+    let truncated = truncate_output("job_status", output.to_string());
+    assert!(truncated.len() <= MAX_OUTPUT_LENGTH);
 
     let value: Value = serde_json::from_str(&truncated).expect("still valid JSON");
-    assert_eq!(value["exit_code"], Value::from(1));
-    assert_eq!(value["status"], Value::from("failed"));
-    assert_eq!(value["job_id"], Value::from("job-1"));
+    for (key, expected) in metadata.as_object().unwrap() {
+        assert_eq!(&value[key], expected, "{key}");
+    }
     assert_eq!(value["output_truncated"], Value::from(true));
+    assert!(value["preview"].as_str().unwrap().contains(error));
     assert!(
         result_failed(&truncated),
         "a truncated failing result must still read as a failure"
@@ -161,7 +219,7 @@ fn truncate_output_final_fallback_stays_bounded_even_with_oversized_status_field
     .to_string();
     assert!(output.len() > MAX_OUTPUT_LENGTH);
 
-    let truncated = truncate_output(output);
+    let truncated = truncate_output("job_status", output);
     assert!(
         truncated.len() <= MAX_OUTPUT_LENGTH + 512,
         "fallback grew unbounded: {} chars",

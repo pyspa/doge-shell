@@ -3,7 +3,12 @@ sp              = _{ " " | "\t" | "\r" }
 // in word_char so a#b, X=#value and adjacent quoted/expanded parts keep it.
 comment         = @{ "#" ~ (!NEWLINE ~ ANY)* }
 linebreak       = _{ (sp* ~ comment? ~ NEWLINE)+ ~ sp* }
+// Never absorb an expansion opener, even when its body is malformed.
+literal_dollar = _{ "$" ~ !("{" | "(" | var_name_char | special_var | invocation_special) }
+// Reserve unsupported shell forms ($-, $[...], $'...', $"...").
+word_dollar = _{ literal_dollar ~ !("-" | "[" | "'" | "\"") }
 word_char       = _{
+    word_dollar |
     !("|" | "&" | ";" | " " | "\t" | "\r" | "\n" | "`" | "{" | "}" | "<" | ">" | "(" | ")" | "$" | "\"" | "'" | "*" | "?" | "[" | "\\") ~ ANY
 }
 escape_sequence =  { "\\" ~ ANY }
@@ -38,9 +43,9 @@ quoted_parameter_expansion = { "${" ~ parameter_name ~ parameter_operator ~ quot
 // Operand text: any run that starts none of `$ " ' \` `}`. Spaces, `* ? [`,
 // `{`, `| & ; < > ( )` and newlines stay literal content here (they are only
 // separators at the top-level command layer). `\` starts an `escape_sequence`
-// and `$` starts a nested expansion/variable/substitution, so both terminate
-// the run and become their own part, preserving escape provenance.
-parameter_text      = ${ ( !("$" | "\"" | "'" | "\\" | "}") ~ ANY )+ }
+// and even a literal `$` ends the run. Keep it separate so parameter_word
+// can recognize a following process substitution outside double quotes.
+parameter_text      = ${ word_dollar | (!("$" | "\"" | "'" | "\\" | "}") ~ ANY)+ }
 parameter_word        = { (parameter_expansion | proc_subst | subshell | parameter_atom)+ }
 quoted_parameter_word = { (quoted_parameter_expansion | parameter_atom)+ }
 parameter_atom = _{
@@ -75,7 +80,7 @@ d_quoted_inner   = _{ arithmetic_expansion | command_subst | quoted_parameter_ex
 // excluding it made the whole line truncate instead.
 literal_d_quoted = ${
     ( "\\" ~ ANY
-    | "$" ~ !("{" | "(" | var_name_char | special_var | invocation_special)
+    | literal_dollar
     | !("\"" | "\\" | "$") ~ ANY
     )+
 }
@@ -112,7 +117,7 @@ arithmetic_inner   = _{
 }
 arithmetic_paren     = { "(" ~ arithmetic_inner* ~ ")" }
 arithmetic_text      = @{ (
-      "$" ~ !("(" | "{" | ASCII_ALPHANUMERIC | "_" | "?" | "$" | "!" | invocation_special)
+      literal_dollar
     | !("$" | "\"" | "'" | "\\" | "(" | ")") ~ ANY
 )+ }
 group_list              = _{

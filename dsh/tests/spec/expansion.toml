@@ -981,3 +981,92 @@ printf '[%s]\n' ~ ~"dir" ~'' ~"/dir" ~""/dir ~$X ~"$X" ~${X} ~$(printf dir) ~/"d
 status = 0
 stdout_exact = "[demo]\n[~dir]\n[~]\n[~/dir]\n[~/dir]\n[~tail]\n[~tail]\n[~tail]\n[~dir]\n[demo/dir]\n[demo/tail]\n[~dir]\n[demo/dir]\n"
 stderr_exact = ""
+
+[[case]]
+id = "expansion.literal-dollar-in-words"
+class = "bash"
+mode = "command"
+script = '''x=ok; amount=USD$; printf '<%s>\n' $ price$.txt $/kg "$amount" $x$'''
+
+[case.expect]
+status = 0
+stdout_exact = "<$>\n<price$.txt>\n<$/kg>\n<USD$>\n<ok$>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.literal-dollar-in-parameter-operands"
+class = "bash"
+mode = "command"
+script = '''x=ok; printf '<%s>\n' ${missing:-$} "${missing:-$x $/kg}" "${x:+${missing:-$((2+1))$}}" "${saved:=$}" "$saved"'''
+
+[case.expect]
+status = 0
+stdout_exact = "<$>\n<ok $/kg>\n<3$>\n<$>\n<$>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.literal-dollar-before-malformed-parameter"
+class = "dogesh"
+mode = "command"
+script = '''echo before > marker; echo cost$ ${bad:-${oops}'''
+
+[case.expect]
+status = 1
+stderr_contains = ["syntax error"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "expansion.literal-dollar-before-malformed-substitution"
+class = "dogesh"
+mode = "command"
+script = '''echo before > marker; echo cost$ $(echo unfinished'''
+
+[case.expect]
+status = 1
+stderr_contains = ["syntax error"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "expansion.arithmetic-minimum-signed-integer"
+class = "dogesh"
+mode = "command"
+script = '''v=-9223372036854775808; printf '%s\n' "$((-9223372036854775808))" "$((-0x8000000000000000 + 1))" "$((-01000000000000000000000))" "$(($v))" "$((v))"'''
+
+[case.expect]
+status = 0
+stdout_exact = "-9223372036854775808\n-9223372036854775807\n-9223372036854775808\n-9223372036854775808\n-9223372036854775808\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.arithmetic-minimum-negation-overflows"
+class = "dogesh"
+mode = "command"
+script = '''echo $((-(-9223372036854775808))) > marker'''
+
+[case.expect]
+status = 1
+stderr_contains = ["integer overflow"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "expansion.literal-dollar-before-process-substitution"
+class = "dogesh"
+mode = "command"
+script = '''printf '<%s>\n' ${DSH_MISSING:-$<(true)} ${DSH_MISSING:-prefix$>(true)}'''
+
+[case.expect]
+status = 0
+stdout_contains = ["<$/dev/fd/", "<prefix$/dev/fd/"]
+stdout_not_contains = ["<(true)", ">(true)"]
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-dollar-before-process-substitution-stays-literal"
+class = "dogesh"
+mode = "command"
+script = '''printf '<%s>\n' "${DSH_MISSING:-$<(true)}" "${DSH_MISSING:-prefix$>(true)}"'''
+
+[case.expect]
+status = 0
+stdout_exact = "<$<(true)>\n<prefix$>(true)>\n"
+stderr_exact = ""

@@ -82,6 +82,7 @@ pub(crate) struct TestShellProxy {
     pub direnv_allowed: bool,
     pub output_history: Vec<OutputEntry>,
     pub command_blocks: Vec<CommandBlock>,
+    pub full_block_reads: AtomicUsize,
     pub snippets: HashMap<String, Snippet>,
     pub bookmarks: HashMap<String, (String, i64)>,
     pub last_command: Option<String>,
@@ -184,6 +185,7 @@ impl Default for TestShellProxy {
             direnv_allowed: false,
             output_history: Vec::new(),
             command_blocks: Vec::new(),
+            full_block_reads: AtomicUsize::new(0),
             snippets: HashMap::new(),
             bookmarks: HashMap::new(),
             last_command: None,
@@ -239,6 +241,18 @@ impl crate::shell_capabilities::SavedEntryCapability for TestShellProxy {
     }
     fn try_remove_dir_alias(&mut self, name: &str) -> Result<bool> {
         Ok(self.remove_dir_alias(name))
+    }
+}
+
+impl crate::shell_capabilities::CommandBlockPairCapability for TestShellProxy {
+    fn command_block_pair(&self, a: usize, b: usize) -> Result<[CommandBlock; 2], (usize, usize)> {
+        let get = |index: usize| {
+            index
+                .checked_sub(1)
+                .and_then(|i| self.command_blocks.get(i))
+                .ok_or((index, self.command_blocks.len()))
+        };
+        Ok([get(a)?, get(b)?].map(Clone::clone))
     }
 }
 
@@ -406,6 +420,7 @@ impl ShellProxy for TestShellProxy {
     }
 
     fn get_command_blocks(&self) -> Vec<CommandBlock> {
+        self.full_block_reads.fetch_add(1, Ordering::Relaxed);
         self.command_blocks.clone()
     }
 

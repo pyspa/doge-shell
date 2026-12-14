@@ -7,6 +7,7 @@ mod builtin;
 mod external;
 
 mod agent_policy;
+mod command_blocks;
 mod effective_config;
 #[cfg(test)]
 mod effective_config_tests;

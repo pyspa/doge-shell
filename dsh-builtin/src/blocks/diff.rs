@@ -1,7 +1,8 @@
 use super::{
-    BlocksMode, BlocksOptions, CommandBlock, Context, ExitStatus, OutputSelection, ShellProxy,
+    BlocksMode, BlocksOptions, CommandBlock, Context, ExitStatus, OutputSelection,
     parse_positive_usize,
 };
+use crate::shell_capabilities::CommandBlockPairCapability;
 use dsh_types::ansi::display_lines;
 use std::fmt::Write;
 
@@ -37,25 +38,23 @@ pub(super) fn parse(args: &[String]) -> Result<BlocksOptions, String> {
 
 pub(super) fn compare(
     ctx: &Context,
-    proxy: &mut dyn ShellProxy,
+    proxy: &dyn CommandBlockPairCapability,
     a: usize,
     b: usize,
     output: OutputSelection,
 ) -> ExitStatus {
-    let blocks = proxy.get_command_blocks();
-    for index in [a, b] {
-        if index > blocks.len() {
+    let [left, right] = match proxy.command_block_pair(a, b) {
+        Ok(pair) => pair,
+        Err((index, count)) => {
             let _ = ctx.write_stderr(&format!(
-                "blocks: diff index {index} out of range ({} session blocks)",
-                blocks.len()
+                "blocks: diff index {index} out of range ({count} session blocks)"
             ));
             return ExitStatus::ExitedWith(1);
         }
-    }
-    let (left, right) = (&blocks[a - 1], &blocks[b - 1]);
+    };
     let mut report = String::new();
-    header(&mut report, "A", a, left);
-    header(&mut report, "B", b, right);
+    header(&mut report, "A", a, &left);
+    header(&mut report, "B", b, &right);
     if output != OutputSelection::Stderr {
         stream(&mut report, "stdout", &left.stdout, &right.stdout);
     }
@@ -103,6 +102,8 @@ fn sample(report: &mut String, label: &str, name: &str, raw: &str) -> (Vec<Strin
     (lines, limited || truncated || raw.is_empty())
 }
 
+const MAX_CHANGED_LINES: usize = 100;
+
 fn stream(report: &mut String, name: &str, left: &str, right: &str) {
     writeln!(report, "{name}").unwrap();
     let (a, partial_a) = sample(report, "A", name, left);
@@ -124,8 +125,8 @@ fn stream(report: &mut String, name: &str, left: &str, right: &str) {
             };
         }
     }
-    let (mut i, mut j, mut shown) = (0, 0, 0);
-    let start = report.len();
+    let (mut i, mut j) = (0, 0);
+    let mut changes = Vec::new();
     while i < a.len() || j < b.len() {
         if i < a.len() && j < b.len() && a[i] == b[j] {
             i += 1;
@@ -140,12 +141,45 @@ fn stream(report: &mut String, name: &str, left: &str, right: &str) {
                 j += 1;
                 ('+', &b[j - 1])
             };
-        if shown == 100 || report.len() - start + line.len() + 3 > 16384 {
-            report.push_str("Diff display limit reached (partial)\n");
+        changes.push((sign, line.as_str()));
+        if changes.len() > MAX_CHANGED_LINES {
             break;
         }
-        writeln!(report, "{sign} {line}").unwrap();
-        shown += 1;
+    }
+    write_changes(report, &changes);
+}
+
+fn write_changes(report: &mut String, changes: &[(char, &str)]) {
+    const LIMIT: usize = 16 * 1024;
+    const NOTICE: &str = "Diff display limit reached (partial)\n";
+    let shown = &changes[..changes.len().min(MAX_CHANGED_LINES)];
+    // Each row needs a sign, a space and a newline. Short rows keep their
+    // full text, leaving the rest of the budget for the longer rows.
+    let mut lengths: Vec<_> = shown.iter().map(|(_, line)| line.len()).collect();
+    let overhead = 3 * shown.len();
+    let limited = shown.len() < changes.len() || overhead + lengths.iter().sum::<usize>() > LIMIT;
+    let mut cap = LIMIT;
+    if limited {
+        let mut remaining = LIMIT - overhead - NOTICE.len();
+        lengths.sort_unstable();
+        for (i, &len) in lengths.iter().enumerate() {
+            cap = remaining / (lengths.len() - i);
+            if len > cap {
+                break;
+            }
+            remaining -= len;
+        }
+    }
+    for (sign, line) in shown {
+        if line.len() > cap {
+            let end = line.floor_char_boundary(cap - "…".len());
+            writeln!(report, "{sign} {}…", &line[..end]).unwrap();
+        } else {
+            writeln!(report, "{sign} {line}").unwrap();
+        }
+    }
+    if limited {
+        report.push_str(NOTICE);
     }
 }
 
@@ -167,6 +201,36 @@ mod tests {
                 raw.starts_with("example")
             );
         }
+    }
+
+    #[test]
+    fn display_limits_include_prefixes_and_only_mark_actual_omissions() {
+        let mut report = String::new();
+        let exact = "x".repeat(16384 - 3);
+        write_changes(&mut report, &[('+', &exact)]);
+        assert_eq!(report, format!("+ {exact}\n"));
+        let rows = [('-', "old"); 101];
+        report.clear();
+        write_changes(&mut report, &rows[..100]);
+        assert_eq!(report, "- old\n".repeat(100));
+        report.clear();
+        write_changes(&mut report, &rows);
+        assert_eq!(report.matches("- old\n").count(), 100);
+        assert!(report.contains("display limit"));
+    }
+
+    #[test]
+    fn oversized_lines_keep_both_directions_and_later_changes() {
+        let mut result = String::new();
+        let left = format!("古{}\n共通\n前", "日".repeat(8000));
+        let right = format!("新{}\n共通\n後", "本".repeat(8000));
+        stream(&mut result, "stdout", &left, &right);
+        assert!(result.contains("- 古日"));
+        assert!(result.contains("+ 新本"));
+        assert!(result.contains("- 前\n+ 後"));
+        assert_eq!(result.matches("…").count(), 2);
+        assert!(result.contains("display limit"));
+        assert!(result.strip_prefix("stdout\n").unwrap().len() <= 16384);
     }
 
     #[test]

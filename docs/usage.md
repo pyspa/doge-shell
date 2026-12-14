@@ -134,7 +134,9 @@ so matching lines do not imply identical bytes.
 An empty stream may be empty or uncaptured. A PTY can merge stderr into stdout.
 Treat changes as partial when data is missing or truncated. Each stream compares
 up to 64 KiB and 400 display lines per block and shows up to 100 changed lines
-and 16 KiB. Command headings are shortened after 512 bytes.
+and 16 KiB. If the changes exceed the byte limit, long lines are shortened
+with `…` to leave room for later changes. Command headings are shortened
+after 512 bytes.
 
 `blocks export` turns recorded blocks into a Markdown runbook: each command is
 a ```` ```sh ```` block, output excerpts are quoted (never re-executed), and

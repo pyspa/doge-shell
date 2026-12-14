@@ -104,8 +104,6 @@ blocks
 blocks list --failed
 blocks show 1 --stderr
 blocks diff 4 1 --stderr
-blocks diff --previous
-blocks diff --previous 3 --stdout
 
 # Reuse or explain a block
 blocks command 1
@@ -134,15 +132,6 @@ durations. Lines marked `-` come from A and `+` from B. Choose one of `--stdout`
 `--stderr`, or `--all` (default, separate streams). A successful comparison exits 0
 even when lines differ. Display lines normalize terminal escapes and overwrites,
 so matching lines do not imply identical bytes.
-
-`blocks diff --previous [A]` uses A (default 1) as the **newer** block.
-It searches older blocks in this session for the first exact match of the
-full command (including spaces and quotes) and known working directory.
-For example, with `cargo test` in `/a`, `/b`, and `/a` at indices 1, 2, and 3,
-`--previous` compares 3 to 1, just like `blocks diff 3 1`. The older block
-appears first with `-` lines. The same stream options apply. A failed run
-or partial capture still counts. An invalid index, unknown base directory,
-or no retained match writes an error to stderr and exits nonzero.
 
 An empty stream may be empty or uncaptured. A PTY can merge stderr into stdout.
 Treat changes as partial when data is missing or truncated. Each stream compares

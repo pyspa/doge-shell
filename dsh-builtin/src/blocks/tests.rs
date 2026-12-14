@@ -544,11 +544,6 @@ fn diff_rejects_invalid_indices_and_options() {
         "diff 1 2 --all --stderr",
         "diff 1 2 --stdout --stderr",
         "diff 1 2 --bad",
-        "diff --previous 1 2",
-        "diff --previous --previous",
-        "diff --previous 0",
-        "diff --previous --all --all",
-        "diff --previous --stdout --stderr",
     ] {
         assert!(
             parse_options(&args(&input.split_whitespace().collect::<Vec<_>>())).is_err(),
@@ -584,70 +579,4 @@ fn diff_streams_report_missing_and_truncated_data() {
             assert!(result.stdout.contains("PTY"));
         }
     }
-}
-
-#[tokio::test]
-async fn diff_previous_uses_nearest_exact_match_in_both_entries() {
-    let make = |cwd: &str, out: &str| {
-        let mut b = block_with_streams("cargo test", out, "");
-        b.cwd = Some(cwd.into());
-        b
-    };
-    let mut failed = make("/a", "... (truncated)\nold");
-    failed.exit_code = 1;
-    let mut proxy = blocks_proxy(vec![
-        make("/a", "new"),
-        make("/b", "other"),
-        failed,
-        make("/a", "earliest"),
-    ]);
-    let argv = args(&["blocks", "diff", "--previous"]);
-    let (status, result) = run_with_observer(argv.clone(), &mut proxy);
-    assert_eq!(status, ExitStatus::ExitedWith(0));
-    for expected in [
-        "A [3] cargo test (exit 1",
-        "B [1]",
-        "- old",
-        "+ new",
-        "captured output truncated",
-        "empty or not captured",
-    ] {
-        assert!(result.stdout.contains(expected), "{}", result.stdout);
-    }
-    assert!(!result.stdout.contains("No display-line changes"));
-    let mut ctx = Context::new_safe(nix::unistd::getpid(), nix::unistd::getpid(), true);
-    let observer = ObservedOutput::shared(4096);
-    ctx.output_observer = Some(observer.clone());
-    assert_eq!(command_async(&ctx, argv, &mut proxy).await, status);
-    assert_eq!(observer.lock().unwrap().snapshot().stdout, result.stdout);
-    let (status, result) = run_with_observer(
-        args(&["blocks", "diff", "--previous", "3", "--stdout"]),
-        &mut proxy,
-    );
-    assert_eq!(status, ExitStatus::ExitedWith(0));
-    assert!(result.stdout.contains("A [4]"));
-    assert!(result.stdout.contains("B [3]"));
-    assert!(!result.stdout.contains("stderr"));
-    assert!(proxy.requested_eval.is_empty());
-    assert_eq!(
-        proxy
-            .full_block_reads
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0
-    );
-}
-
-#[test]
-fn diff_previous_errors() {
-    let mut proxy = blocks_proxy(vec![block("cmd", 0, false), block("cmd", 0, false)]);
-    for (index, message) in [("1", "cwd"), ("3", "out of range")] {
-        let (status, result) =
-            run_with_observer(args(&["blocks", "diff", "--previous", index]), &mut proxy);
-        assert_eq!(status, ExitStatus::ExitedWith(1));
-        assert!(result.stderr.contains(message));
-    }
-    proxy.command_blocks[0].cwd = Some("/a".into());
-    let (status, result) = run_with_observer(args(&["blocks", "diff", "--previous"]), &mut proxy);
-    assert_eq!(status, ExitStatus::ExitedWith(1));
-    assert!(result.stderr.contains("no previous"));
 }

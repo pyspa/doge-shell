@@ -1,3 +1,5 @@
+//! Session block inspection, comparison and export.
+
 use super::{BuiltinFuture, ShellProxy};
 use dsh_types::command_block::CommandBlock;
 use dsh_types::{Context, ExitStatus};
@@ -33,7 +35,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             json,
             scope,
         } => list_blocks(ctx, proxy, limit, failed, watched, json, scope),
-        BlocksMode::Diff { a, b, output } => diff::compare(ctx, proxy, a, b, output),
+        BlocksMode::Diff { selection, output } => diff::compare(ctx, proxy, selection, output),
         BlocksMode::Show { index, output } => show_block(ctx, proxy, index, output),
         BlocksMode::Export {
             selection,
@@ -94,7 +96,7 @@ pub fn command_async<'a>(
                 json,
                 scope,
             } => list_blocks(ctx, proxy, limit, failed, watched, json, scope),
-            BlocksMode::Diff { a, b, output } => diff::compare(ctx, proxy, a, b, output),
+            BlocksMode::Diff { selection, output } => diff::compare(ctx, proxy, selection, output),
             BlocksMode::Show { index, output } => show_block(ctx, proxy, index, output),
             BlocksMode::Export {
                 selection,
@@ -171,8 +173,7 @@ enum BlocksMode {
         title: Option<String>,
     },
     Diff {
-        a: usize,
-        b: usize,
+        selection: diff::Selection,
         output: OutputSelection,
     },
     Show {
@@ -725,6 +726,7 @@ fn help_text() -> &'static str {
         "  list [--limit N] [--failed] [--watched] [--json] [--scope session|persistent]\n",
         "    --watched is only available in session scope.\n",
         "  show <N> [--stdout|--stderr|--all]        Show a command block\n",
+        "  diff --previous [A] [--stdout|--stderr|--all]  Compare previous identical command in same cwd to A (default 1)\n",
         "  diff A B [--stdout|--stderr|--all]       Compare session display lines A to B (newest = 1)\n",
         "  export [--range N..M|--ids A,B|--last N] [-o FILE] [--title T] [--ai]\n",
         "                                            Export blocks as a Markdown runbook\n",

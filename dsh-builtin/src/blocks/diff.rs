@@ -6,11 +6,23 @@ use crate::shell_capabilities::CommandBlockPairCapability;
 use dsh_types::ansi::display_lines;
 use std::fmt::Write;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Selection {
+    Pair(usize, usize),
+    Previous(usize),
+}
+
 pub(super) fn parse(args: &[String]) -> Result<BlocksOptions, String> {
+    let mut previous = false;
     let mut indices = Vec::new();
     let mut output = None;
     for arg in args {
         let stream = match arg.as_str() {
+            "--previous" if !previous && indices.is_empty() => {
+                previous = true;
+                continue;
+            }
+            "--previous" => return Err("use --previous once before the optional index".into()),
             "--stdout" => OutputSelection::Stdout,
             "--stderr" => OutputSelection::Stderr,
             "--all" => OutputSelection::All,
@@ -24,13 +36,16 @@ pub(super) fn parse(args: &[String]) -> Result<BlocksOptions, String> {
             return Err("diff accepts only one of --stdout, --stderr, --all".into());
         }
     }
-    let [a, b] = indices[..] else {
-        return Err("diff requires two display indices A B".into());
+    let selection = match (previous, indices.as_slice()) {
+        (true, []) => Selection::Previous(1),
+        (true, [a]) => Selection::Previous(*a),
+        (true, _) => return Err("--previous accepts at most one display index".into()),
+        (false, [a, b]) => Selection::Pair(*a, *b),
+        (false, _) => return Err("diff requires two display indices A B".into()),
     };
     Ok(BlocksOptions {
         mode: BlocksMode::Diff {
-            a,
-            b,
+            selection,
             output: output.unwrap_or(OutputSelection::All),
         },
     })
@@ -39,16 +54,24 @@ pub(super) fn parse(args: &[String]) -> Result<BlocksOptions, String> {
 pub(super) fn compare(
     ctx: &Context,
     proxy: &dyn CommandBlockPairCapability,
-    a: usize,
-    b: usize,
+    selection: Selection,
     output: OutputSelection,
 ) -> ExitStatus {
-    let [left, right] = match proxy.command_block_pair(a, b) {
+    let pair = match selection {
+        Selection::Pair(a, b) => proxy
+            .command_block_pair(a, b)
+            .map(|blocks| (a, b, blocks))
+            .map_err(|(index, count)| {
+                format!("index {index} out of range ({count} session blocks)")
+            }),
+        Selection::Previous(base) => proxy
+            .previous_command_block_pair(base)
+            .map(|(older, blocks)| (older, base, blocks)),
+    };
+    let (a, b, [left, right]) = match pair {
         Ok(pair) => pair,
-        Err((index, count)) => {
-            let _ = ctx.write_stderr(&format!(
-                "blocks: diff index {index} out of range ({count} session blocks)"
-            ));
+        Err(message) => {
+            let _ = ctx.write_stderr(&format!("blocks: diff {message}"));
             return ExitStatus::ExitedWith(1);
         }
     };

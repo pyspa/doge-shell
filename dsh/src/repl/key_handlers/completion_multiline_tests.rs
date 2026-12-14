@@ -1535,3 +1535,99 @@ async fn tab_completes_local_paths_inside_command_substitutions() {
         }
     }
 }
+
+#[tokio::test]
+async fn structured_columns_replace_only_the_current_column() {
+    for (prefix, marked, expected) in [
+        ("", "ps aux |: where cp§", "ps aux |: where cpu"),
+        ("", "ls -l |: sort -si§", "ls -l |: sort -size"),
+        ("", "ls -l |: select name si§", "ls -l |: select name size"),
+        (
+            "",
+            "ls -l '日本 |: 語' |: select si§誤 name",
+            "ls -l '日本 |: 語' |: select size name",
+        ),
+        (
+            "ps aux |:\n",
+            "  where cp§old >= 5 | select pid",
+            "  where cpu >= 5 | select pid",
+        ),
+        (
+            "ls -l \"日\n",
+            "本 語\" |: sort -si§wrong",
+            "本 語\" |: sort -size",
+        ),
+    ] {
+        let mut shell = fixture_shell();
+        let mut repl = Repl::new(&mut shell);
+        repl.state.multiline_buffer = prefix.into();
+        let before = marked.replace('§', "");
+        repl.input.reset(before.clone());
+        repl.input
+            .move_to(marked.split_once('§').unwrap().0.chars().count());
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), expected);
+        assert_eq!(repl.state.multiline_buffer, prefix);
+        assert!(repl.input.undo());
+        assert_eq!(repl.input.as_str(), before);
+    }
+}
+
+#[tokio::test]
+async fn structured_columns_never_fall_back() {
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    for before in [
+        "ps -ef |: where cp",
+        "echo |: select ",
+        "ps aux |: where pid > cp",
+        "ps aux |: select pid | sort cp",
+        "ps aux |: where pid > 0 |: select cp",
+        "ps aux |: select 'cp",
+        "ps aux |: (select cp",
+        "ps aux |: select # cp",
+        "echo x | ps aux |: select cp",
+        "ls -l $dir |: select si",
+        "docker ps |: select na",
+        "ps aux |: select zzz",
+    ] {
+        repl.input.reset(before.into());
+        let result = handle_trigger_completion(&mut repl).await.unwrap();
+        assert!(
+            matches!(result, Some(ReplControlFlow::Continue)),
+            "{before}"
+        );
+        assert_eq!(repl.input.as_str(), before);
+    }
+}
+
+#[tokio::test]
+async fn structured_columns_show_types_and_cancel_without_editing() {
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    let input = "ps aux |: where c";
+    repl.input.reset(input.into());
+    let cursor = repl.input.cursor();
+    let Some(columns::Request::Columns { items, range, .. }) =
+        columns::request(input, cursor, 0, &repl)
+    else {
+        panic!("expected column menu")
+    };
+    assert!(items.len() > 1);
+    assert!(
+        items
+            .iter()
+            .any(|item| item.get_display_name() == "cpu"
+                && item.get_description() == Some("percent"))
+    );
+    let result = apply_selection(
+        &mut repl,
+        input,
+        cursor,
+        completion::CompletionSelection::Cancelled,
+        move |text| (range, text),
+    );
+    assert!(matches!(result, Some(ReplControlFlow::Continue)));
+    assert_eq!(repl.input.as_str(), input);
+    assert_eq!(repl.input.cursor(), cursor);
+}

@@ -10,6 +10,9 @@ pub(super) fn history_picker_backend_is_skim() -> bool {
 
 impl<'a> Repl<'a> {
     pub fn new(shell: &'a mut Shell) -> Self {
+        // Load overrides before the first interactive Tab. Column completion only reads the cache.
+        crate::output_schema::loader::database();
+
         // Initialize Command Palette actions
         crate::command_palette::register_builtin_actions();
 

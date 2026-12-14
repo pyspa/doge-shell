@@ -323,16 +323,18 @@ mod tests {
     }
 
     #[test]
-    fn cancels_on_ctrl_c() {
-        let mut ui = MockUi::default();
-        let events = vec![ctrl('c')];
-        let mut controller = CompletionInteraction::new(TestEventSource::new(events));
+    fn cancels_on_ctrl_c_or_escape() {
+        for event in [ctrl('c'), key(KeyCode::Esc)] {
+            let mut ui = MockUi::default();
+            let events = vec![event];
+            let mut controller = CompletionInteraction::new(TestEventSource::new(events));
 
-        let outcome = controller.run(&mut ui).expect("controller run succeeds");
+            let outcome = controller.run(&mut ui).expect("controller run succeeds");
 
-        assert_eq!(outcome, CompletionOutcome::Cancelled);
-        assert_eq!(ui.clear_calls, 1);
-        assert_eq!(ui.refresh_calls, 0);
+            assert_eq!(outcome, CompletionOutcome::Cancelled);
+            assert_eq!(ui.clear_calls, 1);
+            assert_eq!(ui.refresh_calls, 0);
+        }
     }
 
     #[test]

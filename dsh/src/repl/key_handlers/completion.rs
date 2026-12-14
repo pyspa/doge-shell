@@ -11,6 +11,8 @@ use crate::terminal::renderer::TerminalRenderer;
 use anyhow::Result;
 use tracing::debug;
 
+mod columns;
+
 #[cfg(test)]
 #[path = "completion_ai_tests.rs"]
 mod ai_tests;
@@ -122,6 +124,12 @@ pub(crate) async fn handle_trigger_completion(
     let cursor = prefix_chars + repl.input.cursor();
     let (expanded, marker, label) = match tab_action(&source, cursor) {
         TabAction::Shell => {
+            if let Some(request) = columns::request(&source, cursor, prefix_bytes, repl) {
+                if prefix_bytes != 0 && matches!(request, columns::Request::Suppressed) {
+                    return Ok(None);
+                }
+                return Ok(Some(columns::complete(repl, request)));
+            }
             let Some(lexical_range) = completion::integrated::editable_token_range_at_cursor(
                 &source,
                 cursor,
@@ -287,54 +295,11 @@ async fn complete_shell_input(
             completion_framework,
         );
 
-        match res {
-            completion::CompletionSelection::Cancelled => {
-                repl.completion_ui.start_completion = true;
-                return Ok(ReplControlFlow::Continue);
-            }
-            completion::CompletionSelection::Event(event) => {
-                repl.completion_ui.start_completion = true;
-                return Ok(ReplControlFlow::ReplayInput(event));
-            }
-            completion::CompletionSelection::Selected(val) => {
-                debug!("Completion selected: '{}'", val);
-                let (range, val) = resolve(val);
-                crate::repl::state::apply_completion_range(
-                    &mut repl.input,
-                    input_text,
-                    expected_cursor,
-                    range.start,
-                    range.end,
-                    &val,
-                );
-                repl.completion_ui.start_completion = true;
-                return Ok(ReplControlFlow::Continue);
-            }
-            completion::CompletionSelection::Interactive(items, query) => {
-                // Return control flow to run interactive completion (Skim)
-                let query = query.unwrap_or_default();
-                let candidates = items;
-                let expected_input = input_text.to_owned();
-                return Ok(ReplControlFlow::RunInteractive(Box::new(move || {
-                    use crate::completion::framework::SkimCompletionFramework;
-                    let result = SkimCompletionFramework::run_with_skim(candidates, Some(query));
-                    Ok(result.map(|text| {
-                        let (range, text) = resolve(text);
-                        completion_action(text, range, expected_input, expected_cursor)
-                    }))
-                })));
-            }
-            completion::CompletionSelection::Input(text) => {
-                apply_inline_input(&mut repl.input, input_text, expected_cursor, &text);
-                repl.completion_ui.start_completion = true;
-                return Ok(ReplControlFlow::Continue);
-            }
-            completion::CompletionSelection::None if path_component.is_some() => {
-                return Ok(ReplControlFlow::Continue);
-            }
-            completion::CompletionSelection::None => {
-                // Fallthrough to legacy completion below
-            }
+        if let Some(flow) = apply_selection(repl, input_text, expected_cursor, res, resolve) {
+            return Ok(flow);
+        }
+        if path_component.is_some() {
+            return Ok(ReplControlFlow::Continue);
         }
     }
 
@@ -438,6 +403,59 @@ async fn complete_shell_input(
     // Force a redraw after completion to update the display
     repl.completion_ui.start_completion = true;
     Ok(ReplControlFlow::Continue)
+}
+
+fn apply_selection(
+    repl: &mut Repl<'_>,
+    input_text: &str,
+    expected_cursor: usize,
+    res: completion::CompletionSelection,
+    resolve: impl FnOnce(String) -> (CompletionReplacementRange, String) + Send + 'static,
+) -> Option<ReplControlFlow> {
+    match res {
+        completion::CompletionSelection::Cancelled => {
+            repl.completion_ui.start_completion = true;
+            Some(ReplControlFlow::Continue)
+        }
+        completion::CompletionSelection::Event(event) => {
+            repl.completion_ui.start_completion = true;
+            Some(ReplControlFlow::ReplayInput(event))
+        }
+        completion::CompletionSelection::Selected(val) => {
+            debug!("Completion selected: '{}'", val);
+            let (range, val) = resolve(val);
+            crate::repl::state::apply_completion_range(
+                &mut repl.input,
+                input_text,
+                expected_cursor,
+                range.start,
+                range.end,
+                &val,
+            );
+            repl.completion_ui.start_completion = true;
+            Some(ReplControlFlow::Continue)
+        }
+        completion::CompletionSelection::Interactive(items, query) => {
+            // Return control flow to run interactive completion (Skim)
+            let query = query.unwrap_or_default();
+            let candidates = items;
+            let expected_input = input_text.to_owned();
+            Some(ReplControlFlow::RunInteractive(Box::new(move || {
+                use crate::completion::framework::SkimCompletionFramework;
+                let result = SkimCompletionFramework::run_with_skim(candidates, Some(query));
+                Ok(result.map(|text| {
+                    let (range, text) = resolve(text);
+                    completion_action(text, range, expected_input, expected_cursor)
+                }))
+            })))
+        }
+        completion::CompletionSelection::Input(text) => {
+            apply_inline_input(&mut repl.input, input_text, expected_cursor, &text);
+            repl.completion_ui.start_completion = true;
+            Some(ReplControlFlow::Continue)
+        }
+        completion::CompletionSelection::None => None,
+    }
 }
 
 fn apply_inline_input(input: &mut Input, expected_input: &str, expected_cursor: usize, text: &str) {

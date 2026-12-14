@@ -245,15 +245,6 @@ impl crate::shell_capabilities::SavedEntryCapability for TestShellProxy {
 }
 
 impl crate::shell_capabilities::CommandBlockPairCapability for TestShellProxy {
-    fn previous_command_block_pair(
-        &self,
-        index: usize,
-    ) -> Result<(usize, [CommandBlock; 2]), String> {
-        crate::shell_capabilities::previous_block_pair(index, self.command_blocks.len(), |i| {
-            self.command_blocks.get(i.checked_sub(1)?)
-        })
-    }
-
     fn command_block_pair(&self, a: usize, b: usize) -> Result<[CommandBlock; 2], (usize, usize)> {
         let get = |index: usize| {
             index

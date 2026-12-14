@@ -40,6 +40,22 @@ Prefix a sort column with `-` for descending order.
 
 Use `table-to-ai-context` to format a table for a language model.
 
+## Complete column names with Tab
+
+Tab completes the left side of `where`, a `sort` column (including after `-`),
+or a column in `select`. It uses cached text schemas without running the
+command. Esc cancels the chooser without changing the input.
+
+- `where`, `sort`, `head` and `tail` keep the available columns. A pipe inside
+  a quoted value such as `where command contains "a|b"` stays in the value.
+- `select` keeps the requested columns in order, including their type hints.
+  In `ls -l |: select name size | sort -si`, Tab completes `-size`.
+  In `ps aux |: select pid user | sort c`, Tab cannot suggest `cpu`.
+
+An empty, incomplete or unsupported earlier stage (including `rename`) or
+an ambiguous column stops completion. Tab offers neither the original
+columns nor file paths in that case.
+
 ## JSON and CSV
 
 Parse text with `json-parse` or `csv-parse` and serialize it with

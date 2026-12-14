@@ -1539,26 +1539,6 @@ async fn tab_completes_local_paths_inside_command_substitutions() {
 #[tokio::test]
 async fn structured_columns_replace_only_the_current_column() {
     for (prefix, marked, expected) in [
-        (
-            "",
-            "ps aux |: where cpu > 5 | sort -cp§",
-            "ps aux |: where cpu > 5 | sort -cpu",
-        ),
-        (
-            "",
-            "ls -l |: select name size | sort -si§",
-            "ls -l |: select name size | sort -size",
-        ),
-        (
-            "ps aux |:\n",
-            "  where command contains '日本|語' | sort -cp§誤| select pid",
-            "  where command contains '日本|語' | sort -cpu| select pid",
-        ),
-        (
-            "",
-            "ps aux |: head | where cp§old > 1 | tail",
-            "ps aux |: head | where cpu > 1 | tail",
-        ),
         ("", "ps aux |: where cp§", "ps aux |: where cpu"),
         ("", "ls -l |: sort -si§", "ls -l |: sort -size"),
         ("", "ls -l |: select name si§", "ls -l |: select name size"),
@@ -1602,15 +1582,6 @@ async fn structured_columns_never_fall_back() {
         "echo |: select ",
         "ps aux |: where pid > cp",
         "ps aux |: select pid | sort cp",
-        "ps aux |: select pid user | sort c",
-        "ps aux |: select cpu cpu | sort cp",
-        "ps aux |: select pid | select cpu | sort cp",
-        "ps aux |: where cpu > | sort cp",
-        "ps aux |: unknown | sort cp",
-        "ps aux |: head | | sort cp",
-        "ps aux |: tail | where pid > cp",
-        "docker ps |: head | select na",
-        "ls -l $dir |: head | sort -si",
         "ps aux |: where pid > 0 |: select cp",
         "ps aux |: select 'cp",
         "ps aux |: (select cp",
@@ -1634,7 +1605,7 @@ async fn structured_columns_never_fall_back() {
 async fn structured_columns_show_types_and_cancel_without_editing() {
     let mut shell = fixture_shell();
     let mut repl = Repl::new(&mut shell);
-    let input = "ps aux |: select command cpu | where c";
+    let input = "ps aux |: where c";
     repl.input.reset(input.into());
     let cursor = repl.input.cursor();
     let Some(columns::Request::Columns { items, range, .. }) =
@@ -1659,37 +1630,4 @@ async fn structured_columns_show_types_and_cancel_without_editing() {
     assert!(matches!(result, Some(ReplControlFlow::Continue)));
     assert_eq!(repl.input.as_str(), input);
     assert_eq!(repl.input.cursor(), cursor);
-}
-
-#[tokio::test]
-async fn structured_columns_preserve_projection_order_and_types() {
-    let mut shell = fixture_shell();
-    let repl = Repl::new(&mut shell);
-    let input = "ps aux |: select command cpu | sort -cpu | head 3 | tail | select ";
-    let Some(columns::Request::Columns { items, .. }) =
-        columns::request(input, input.chars().count(), 0, &repl)
-    else {
-        panic!("expected projected columns")
-    };
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[0].get_display_name(), "command");
-    assert_eq!(items[1].get_display_name(), "cpu");
-    assert_eq!(items[1].get_description(), Some("percent"));
-}
-
-#[tokio::test]
-async fn structured_columns_suppress_aliases_in_later_stages() {
-    let mut shell = fixture_shell();
-    shell
-        .environment
-        .write()
-        .variable_state
-        .alias
-        .insert("ps".into(), "echo".into());
-    let repl = Repl::new(&mut shell);
-    let input = "ps aux |: head | sort -cp";
-    assert!(matches!(
-        columns::request(input, input.len(), 0, &repl),
-        Some(columns::Request::Suppressed)
-    ));
 }

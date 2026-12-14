@@ -19,8 +19,6 @@
 
 use std::fmt;
 
-pub(crate) mod completion;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesugarError {
     /// The DSL text starts with `(` but pest's `lisp_expr` arm didn't match
@@ -112,7 +110,7 @@ pub fn desugar(expr: &str) -> Result<String, DesugarError> {
 
     let mut acc = "$_".to_string();
     for stage_text in split_stages(trimmed)? {
-        let tokens = tokenize(stage_text)?;
+        let tokens = tokenize(&stage_text)?;
         acc = desugar_stage(&tokens, &acc)?;
     }
     Ok(acc)
@@ -148,27 +146,38 @@ pub fn desugar_or_error_call(expr: &str) -> String {
 /// Splits DSL text on unquoted `|` (the DSL's own stage separator -- distinct
 /// from the shell's `|:`/`|` operators, which the grammar has already
 /// stopped at before this text is handed over).
-/// Keep whitespace intact so completion can distinguish a trailing space.
-fn split_stages(s: &str) -> Result<Vec<&str>, DesugarError> {
+fn split_stages(s: &str) -> Result<Vec<String>, DesugarError> {
     let mut stages = Vec::new();
-    let mut start = 0;
-    let mut quote = None;
-    for (i, c) in s.char_indices() {
-        match (quote, c) {
-            (Some(q), _) if q == c => quote = None,
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '|') => {
-                stages.push(&s[start..i]);
-                start = i + 1;
+    let mut current = String::new();
+    let mut chars = s.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '"' | '\'' => {
+                current.push(c);
+                let quote = c;
+                loop {
+                    match chars.next() {
+                        Some(c2) => {
+                            current.push(c2);
+                            if c2 == quote {
+                                break;
+                            }
+                        }
+                        None => return Err(DesugarError::UnterminatedQuote),
+                    }
+                }
             }
-            _ => {}
+            '|' => {
+                stages.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => current.push(c),
         }
     }
-    if quote.is_some() {
-        return Err(DesugarError::UnterminatedQuote);
-    }
-    stages.push(&s[start..]);
-    if stages.iter().any(|stage| stage.trim().is_empty()) {
+    stages.push(current.trim().to_string());
+
+    if stages.iter().any(|stage| stage.is_empty()) {
         return Err(DesugarError::EmptyStage);
     }
     Ok(stages)

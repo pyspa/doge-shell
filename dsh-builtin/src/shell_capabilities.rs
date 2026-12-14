@@ -252,10 +252,40 @@ pub trait SavedEntryCapability {
     fn try_remove_dir_alias(&mut self, name: &str) -> Result<bool>;
 }
 
+/// Find the nearest older match using borrowed, newest-first session blocks.
+/// Return the older display index and both blocks in diff order.
+pub fn previous_block_pair<'a>(
+    index: usize,
+    count: usize,
+    get: impl Fn(usize) -> Option<&'a CommandBlock>,
+) -> Result<(usize, [CommandBlock; 2]), String> {
+    let base =
+        get(index).ok_or_else(|| format!("index {index} out of range ({count} session blocks)"))?;
+    let cwd = base
+        .cwd
+        .as_deref()
+        .filter(|cwd| !cwd.is_empty())
+        .ok_or_else(|| format!("unknown cwd for block {index}"))?;
+    for older in index + 1..=count {
+        if let Some(candidate) = get(older)
+            && candidate.cwd.as_deref() == Some(cwd)
+            && candidate.command == base.command
+        {
+            return Ok((older, [candidate.clone(), base.clone()]));
+        }
+    }
+    Err(format!("no previous matching session block for {index}"))
+}
+
 /// Read two newest-first display indices from the same session snapshot.
 pub trait CommandBlockPairCapability {
     /// On an invalid index return the index and the snapshot's block count.
     fn command_block_pair(&self, a: usize, b: usize) -> Result<[CommandBlock; 2], (usize, usize)>;
+    /// Resolve the older display index and both blocks in one session snapshot.
+    fn previous_command_block_pair(
+        &self,
+        index: usize,
+    ) -> Result<(usize, [CommandBlock; 2]), String>;
 }
 
 /// Output history, command blocks, snippets, bookmarks, and session history.

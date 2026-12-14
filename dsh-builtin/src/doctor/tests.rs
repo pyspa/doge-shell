@@ -121,6 +121,36 @@ fn show_section_matches_new_aliases() {
 }
 
 #[test]
+fn setup_preserves_dangling_config_link_and_does_not_create_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.lisp");
+    let target = dir.path().join("elsewhere");
+    std::os::unix::fs::symlink(&target, &config).unwrap();
+    let (ctx, observer) = observed_context();
+    ensure_config_file(&ctx, &config, true);
+    assert!(!target.exists());
+    assert_eq!(config.read_link().unwrap(), target);
+    assert!(observed_stdout(&observer).contains("warn config"));
+}
+
+#[test]
+fn setup_creates_missing_config_only_on_fix_and_preserves_custom_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("new/config.lisp");
+    let (ctx, _) = observed_context();
+    ensure_config_file(&ctx, &config, false);
+    assert!(!config.exists());
+    ensure_config_file(&ctx, &config, true);
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        default_config_lisp()
+    );
+    std::fs::write(&config, "custom").unwrap();
+    ensure_config_file(&ctx, &config, true);
+    assert_eq!(std::fs::read_to_string(config).unwrap(), "custom");
+}
+
+#[test]
 fn default_config_lisp_contains_safe_setup_defaults() {
     let config = default_config_lisp();
     assert!(config.contains("chat-execute-clear"));

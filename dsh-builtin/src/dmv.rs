@@ -14,7 +14,7 @@ use pattern::parse_pattern;
 
 /// Built-in dmv command description
 pub fn description() -> &'static str {
-    "Rename files with your editor"
+    "Batch rename files using glob captures"
 }
 
 /// Built-in dmv command implementation
@@ -114,8 +114,9 @@ Examples:
   dmv -n '**/(*).log' 'old_$1.log'  # Preview changes in each original directory
   dmv '(**/)(*).jpg' '$1new-$2.jpg' # Captured paths are relative to the working directory
 
-For safety, targets cannot be parents of other targets. Even with -f, a
-hard link to another source is treated as that source and cannot be replaced.
+For safety, targets cannot be inside a source or another target.
+Even with -f, a hard link to another source cannot be replaced. A directory
+can only replace an empty directory or move to a new name.
 
 Note: A replacement without a $N reference is a literal name, so every match
 would rename to the same file. Use capture groups to keep names distinct.
@@ -282,12 +283,18 @@ fn find_matches_in_dir(
     let entries = fs::read_dir(dir)
         .map_err(|e| format!("Failed to read directory {}: {}", dir.display(), e))?;
 
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Cannot read entry in {}: {e}", dir.display()))?;
         // Use the same compiled pattern for selection and capture extraction.
         if matcher.is_match(&entry.file_name().to_string_lossy()) {
             matches.push(entry.path());
         }
-        if recursive && entry.file_type().is_ok_and(|ty| ty.is_dir()) {
+        if recursive
+            && entry
+                .file_type()
+                .map_err(|e| format!("Cannot inspect {}: {e}", entry.path().display()))?
+                .is_dir()
+        {
             find_matches_in_dir(&entry.path(), matcher, true, matches)?;
         }
     }
@@ -378,7 +385,7 @@ fn check_rename_conflicts(
         }
     }
 
-    destinations::check_ancestors(&target_files)?;
+    destinations::check_ancestors(&target_files, &sources)?;
     Ok(sources)
 }
 
@@ -405,7 +412,31 @@ fn check_target(
                 target.display()
             ));
         }
-        Ok(_) => {}
+        Ok(meta) => {
+            let source_meta = fs::symlink_metadata(source)
+                .map_err(|e| format!("Cannot inspect source {}: {e}", source.display()))?;
+            if source_meta.is_dir() != meta.is_dir() {
+                return Err(format!(
+                    "Cannot rename between directory and non-directory: {}",
+                    target.display()
+                ));
+            }
+            // A case-only rename can refer to the same directory on macOS.
+            if meta.is_dir()
+                && (meta.dev(), meta.ino()) != (source_meta.dev(), source_meta.ino())
+                && fs::read_dir(target)
+                    .map_err(|e| format!("Cannot read {}: {e}", target.display()))?
+                    .next()
+                    .transpose()
+                    .map_err(|e| format!("Cannot inspect {}: {e}", target.display()))?
+                    .is_some()
+            {
+                return Err(format!(
+                    "Target directory is not empty: {}",
+                    target.display()
+                ));
+            }
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             // Creating a missing parent can make a later ".." resolve to a source.
             if target.ancestors().any(|p| {
@@ -443,6 +474,14 @@ mod tests {
 
     fn pattern_match(text: &str, pattern: &str) -> bool {
         parse_pattern(pattern).unwrap().1.is_match(text)
+    }
+
+    #[test]
+    fn double_star_matches_newlines_in_filenames() {
+        let name = "first\nsecond.txt";
+        assert!(pattern_match(name, "**.txt"));
+        let (_, matcher) = parse_pattern("(**).txt").unwrap();
+        assert_eq!(&matcher.captures(name).unwrap()[1], "first\nsecond");
     }
 
     #[test]

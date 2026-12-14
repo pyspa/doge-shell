@@ -1,5 +1,6 @@
 //! Destination identities for batch renames, including not-yet-created parents.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Resolve the longest existing directory prefix, leaving the final entry
@@ -33,6 +34,7 @@ pub(super) fn resolve_parent(target: &Path) -> Result<PathBuf, String> {
 
 pub(super) fn check_ancestors(
     targets: &std::collections::HashMap<PathBuf, PathBuf>,
+    sources: &super::Sources<'_>,
 ) -> Result<(), String> {
     let mut pending: Vec<_> = targets
         .keys()
@@ -59,7 +61,18 @@ pub(super) fn check_ancestors(
             }
             // canonicalize skips intermediate links. Include each link's
             // own target and all its parents in the dependency check.
-            if entry.is_symlink() {
+            let metadata = match entry.symlink_metadata() {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("Cannot inspect {}: {e}", entry.display())),
+            };
+            if sources.contains_key(&(metadata.dev(), metadata.ino())) {
+                return Err(format!(
+                    "Source is a parent of a target: {}",
+                    entry.display()
+                ));
+            }
+            if metadata.is_symlink() {
                 let link = entry
                     .read_link()
                     .map_err(|e| format!("Cannot read {}: {e}", entry.display()))?;
@@ -74,6 +87,53 @@ pub(super) fn check_ancestors(
 mod tests {
     use super::super::check_rename_conflicts;
     use std::fs;
+
+    #[test]
+    fn targets_cannot_depend_on_a_directory_or_link_moved_in_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::create_dir(at("folder")).unwrap();
+        std::os::unix::fs::symlink("folder", at("link")).unwrap();
+        fs::write(at("file"), "").unwrap();
+        for force in [false, true] {
+            for source in ["folder", "link"] {
+                let ops = [
+                    (at(source), at("moved")),
+                    (at("file"), at("link/new/result")),
+                ];
+                assert!(check_rename_conflicts(&ops, force).is_err(), "{source}");
+            }
+            assert!(
+                check_rename_conflicts(&[(at("folder"), at("folder/sub/new"))], force).is_err()
+            );
+            assert!(check_rename_conflicts(&[(at("folder"), at("other/new"))], force).is_ok());
+        }
+    }
+
+    #[test]
+    fn force_cannot_replace_a_directory_with_a_file_or_the_reverse() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        let file = dir.path().join("file");
+        fs::create_dir(&folder).unwrap();
+        fs::write(&file, "").unwrap();
+        for (from, to) in [(&folder, &file), (&file, &folder)] {
+            assert!(check_rename_conflicts(&[(from.clone(), to.clone())], true).is_err());
+        }
+    }
+
+    #[test]
+    fn force_can_only_replace_an_empty_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("from");
+        let target = dir.path().join("to");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&target).unwrap();
+        let ops = [(source, target.clone())];
+        assert!(check_rename_conflicts(&ops, true).is_ok());
+        fs::write(target.join("child"), "").unwrap();
+        assert!(check_rename_conflicts(&ops, true).is_err());
+    }
 
     #[test]
     fn aliases_of_the_same_target_are_rejected_before_any_move() {

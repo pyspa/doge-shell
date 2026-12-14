@@ -145,19 +145,14 @@ pub(super) fn ensure_config_file(ctx: &Context, path: &Path, fix: bool) {
         return;
     }
 
-    if let Some(parent) = path.parent()
-        && let Err(err) = fs::create_dir_all(parent)
-    {
-        let _ = ctx.write_stdout(&format!("warn config parent-create-failed {err}"));
-        return;
-    }
-
-    match fs::write(path, default_config_lisp()) {
+    // Publish only a complete config, without following a dangling link or
+    // overwriting a config created since the initial check.
+    match crate::atomic_write::write_atomic(path, default_config_lisp(), false, "config") {
         Ok(()) => {
             let _ = ctx.write_stdout(&format!("fixed config created {}", path.display()));
         }
         Err(err) => {
-            let _ = ctx.write_stdout(&format!("warn config create-failed {err}"));
+            let _ = ctx.write_stdout(&format!("warn config create-failed {}", err.root_cause()));
         }
     }
 }

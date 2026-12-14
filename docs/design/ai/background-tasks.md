@@ -11,7 +11,9 @@ task runs or waits for approval. `status`, `output`, `cancel`, `approve <task-id
 `deny <task-id> <request-id>` operate on that task. `restrict read-only` revokes pending grants.
 The initial roots are the canonical cwd at submission; there is no root-widening
 command. `--env NAME` explicitly adds an exported command environment name.
-Only one task is retained; starting another finished task replaces its output.
+The parent keeps up to ten finished summaries and masked display tails (256 KiB each)
+in session memory. `history` lists them newest first. `output <full-task-id>`
+reads the current or a saved tail. Only the current task has a live handle.
 
 The task has a branch of the conversation and frozen cwd/config/exported
 environment. It neither consumes nor updates the foreground conversation's

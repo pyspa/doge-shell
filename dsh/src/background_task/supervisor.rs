@@ -35,6 +35,8 @@ use std::{
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
 mod approval;
+mod history;
+pub(crate) use history::History;
 mod lifecycle;
 mod notices;
 mod output;
@@ -447,6 +449,9 @@ impl TaskHandle {
             "output_truncated": self.shared.output.lock().truncated})
     }
     pub(super) fn output(&self) -> String {
+        self.display_output().0
+    }
+    fn display_output(&self) -> (String, bool) {
         let text = String::from_utf8_lossy(&self.shared.output.lock().bytes).into_owned();
         output::display_tail(&self.shared.redact(&text).text)
     }

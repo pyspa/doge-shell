@@ -214,28 +214,44 @@ pub(crate) fn command(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Re
                 scope: scope.clone(),
                 conversation: dsh_builtin::background_session_snapshot(),
             };
-            let worker = spawn(snapshot.clone(), request)?;
-            let task = supervisor::TaskHandle::launch(task_id.clone(), snapshot, scope, worker)?;
-            if let Some(previous) = &shell.background_task {
-                task.inherit_notices(previous);
-            }
-            shell.background_task = Some(task);
+            replace_task(shell, || {
+                let worker = spawn(snapshot.clone(), request)?;
+                supervisor::TaskHandle::launch(task_id.clone(), snapshot, scope, worker)
+            })?;
             ctx.write_stdout(&format!(
                 "{task_id} started; chat_task status/output/cancel\n"
             ))?;
         }
-        "status" => ctx.write_stdout(&match &shell.background_task {
+        "status" if argv.len() <= 2 => ctx.write_stdout(&match &shell.background_task {
             Some(task) => serde_json::to_string_pretty(&task.status())?,
             None => "no background task".into(),
         })?,
-        "output" => ctx.write_stdout(
-            &shell
-                .background_task
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("no background task"))?
-                .output(),
-        )?,
-        "cancel" => {
+        "history" if argv.len() == 2 => {
+            shell
+                .task_history
+                .collect_finished(shell.background_task.as_ref());
+            ctx.write_stdout(&serde_json::to_string_pretty(&shell.task_history)?)?;
+        }
+        "output" if argv.len() <= 3 => {
+            let current = shell.background_task.as_ref();
+            if let Some(id) = argv.get(2) {
+                shell.task_history.collect_finished(current);
+                if let Some(output) = shell.task_history.output(id) {
+                    ctx.write_stdout(output)?;
+                } else if let Some(task) = current.filter(|task| task.matches_id(id)) {
+                    ctx.write_stdout(&task.output())?;
+                } else {
+                    bail!("unknown task id");
+                }
+            } else {
+                ctx.write_stdout(
+                    &current
+                        .ok_or_else(|| anyhow::anyhow!("no background task"))?
+                        .output(),
+                )?;
+            }
+        }
+        "cancel" if argv.len() == 2 => {
             shell
                 .background_task
                 .as_mut()
@@ -243,7 +259,7 @@ pub(crate) fn command(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Re
                 .cancel();
             ctx.write_stdout("task cancelled\n")?;
         }
-        "approve" | "deny" => {
+        "approve" | "deny" if argv.len() == 4 => {
             let expected_task = argv
                 .get(2)
                 .ok_or_else(|| anyhow::anyhow!("task id required"))?;
@@ -258,7 +274,7 @@ pub(crate) fn command(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Re
                 .approve(expected_task, id, argv[1] == "approve")?;
             ctx.write_stdout("approval response recorded\n")?;
         }
-        "restrict" if argv.get(2).is_some_and(|s| s == "read-only") => {
+        "restrict" if argv.len() == 3 && argv.get(2).is_some_and(|s| s == "read-only") => {
             shell
                 .background_task
                 .as_ref()
@@ -268,10 +284,28 @@ pub(crate) fn command(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Re
         }
         _ => {
             bail!(
-                "chat_task: start/status/output/cancel/approve <task-id> <request-id>/deny <task-id> <request-id>/restrict read-only"
+                "chat_task: start/status/history/output [<task-id>]/cancel/approve <task-id> <request-id>/deny <task-id> <request-id>/restrict read-only"
             )
         }
     }
+    Ok(())
+}
+
+fn replace_task(
+    shell: &mut Shell,
+    launch: impl FnOnce() -> Result<supervisor::TaskHandle>,
+) -> Result<()> {
+    // Start has already checked inactivity. Finish cleanup before spawning,
+    // retaining the current handle and its notices if launch fails.
+    if let Some(previous) = shell.background_task.as_mut() {
+        previous.cancel();
+        shell.task_history.collect_finished(Some(previous));
+    }
+    let task = launch()?;
+    if let Some(previous) = &shell.background_task {
+        task.inherit_notices(previous);
+    }
+    shell.background_task = Some(task);
     Ok(())
 }
 

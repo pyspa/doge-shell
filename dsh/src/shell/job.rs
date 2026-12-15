@@ -324,6 +324,15 @@ pub(crate) async fn finalize_completed_job(
         );
     }
     let status = final_exit_status(&job);
+    if let (Some(exit_code), Some(cwd)) = (status, job.async_cwd.take()) {
+        shell.recent_jobs.push_front(RecentJob {
+            command: job.cmd.clone(),
+            cwd,
+            exit_code,
+            duration_ms: job.started_at.elapsed().as_millis() as u64,
+        });
+        shell.recent_jobs.truncate(20);
+    }
     let drain_result = match drain {
         FinalizeDrain::ToEof => drain_completed_output(&mut job).await,
         FinalizeDrain::ReadyNow => finalize_ready_output(&mut job),
@@ -550,4 +559,12 @@ mod tests {
         assert_eq!(finalized.monitors[0].captured_output.as_slice(), payload);
         drop(writer);
     }
+}
+
+#[derive(serde::Serialize, tabled::Tabled)]
+pub(crate) struct RecentJob {
+    command: String,
+    cwd: String,
+    pub(crate) exit_code: i32,
+    duration_ms: u64,
 }

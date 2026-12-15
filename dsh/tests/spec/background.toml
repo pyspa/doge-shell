@@ -339,3 +339,13 @@ script = "sleep 0.2 && echo late &\nexit 7"
 [case.expect]
 status = 7
 stdout_exact = "late\n"
+
+[[case]]
+id = "background.recent-does-not-consume-wait"
+class = "dogesh"
+mode = "command"
+script = '{{FALSE}} & p=$!; jobs --recent --json; wait $p; echo STATUS:$?; jobs --recent --failed --json'
+
+[case.expect]
+status = 0
+stdout_contains = ["STATUS:1", '"exit_code":1']

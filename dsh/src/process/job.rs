@@ -87,6 +87,8 @@ pub struct Job {
     defer_abort_reap: bool,
     /// Lisp expressions to evaluate after command output (from |: operator)
     pub struct_pipe_exprs: Vec<String>,
+    /// Taken once when the parent finalizes an async launch.
+    pub(crate) async_cwd: Option<String>,
     /// When the job was created, used to decide whether a finished background
     /// job ran long enough to warrant a desktop notification.
     pub started_at: std::time::Instant,
@@ -150,6 +152,7 @@ impl Job {
             #[cfg(test)]
             defer_abort_reap: false,
             struct_pipe_exprs: Vec::new(),
+            async_cwd: None,
             started_at: std::time::Instant::now(),
             resources: crate::shell::process_substitution::ExecutionResources::new(),
         }
@@ -190,6 +193,7 @@ impl Job {
             #[cfg(test)]
             defer_abort_reap: false,
             struct_pipe_exprs: Vec::new(),
+            async_cwd: None,
             started_at: std::time::Instant::now(),
             resources: crate::shell::process_substitution::ExecutionResources::new(),
         }

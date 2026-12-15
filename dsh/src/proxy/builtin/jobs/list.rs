@@ -25,6 +25,10 @@ pub(crate) enum JobsOutputMode {
     Long,
     /// Raw numeric process-group IDs, one per line, no header.
     PgidOnly,
+    Recent {
+        failed: bool,
+        json: bool,
+    },
 }
 
 /// A validated `jobs` invocation: output mode plus optional jobspec filter.
@@ -44,6 +48,26 @@ pub(crate) struct JobsInvocation {
 ///
 /// Errors are prefixless; the builtin wrapper owns the final `jobs: ` prefix.
 pub(crate) fn parse_jobs_invocation(argv: &[String]) -> Result<JobsInvocation> {
+    let args = &argv[1.min(argv.len())..];
+    if args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--recent")
+    {
+        if args
+            .iter()
+            .any(|arg| !matches!(arg.as_str(), "--recent" | "--failed" | "--json"))
+        {
+            anyhow::bail!("usage: jobs --recent [--failed] [--json]");
+        }
+        return Ok(JobsInvocation {
+            mode: JobsOutputMode::Recent {
+                failed: args.iter().any(|arg| arg == "--failed"),
+                json: args.iter().any(|arg| arg == "--json"),
+            },
+            jobspec: None,
+        });
+    }
     let mut mode = JobsOutputMode::Default;
     let mut mode_seen = false;
     let mut jobspec: Option<String> = None;
@@ -260,6 +284,21 @@ pub fn execute_jobs(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Resu
     // `jobs -p` stays marker-free machine-readable output.
     let selected_jobs: Vec<&crate::process::Job> = entries.iter().map(|entry| entry.job).collect();
     match invocation.mode {
+        JobsOutputMode::Recent { failed, json } => {
+            let rows = shell
+                .recent_jobs
+                .iter()
+                .filter(|row| !failed || row.exit_code != 0)
+                .collect::<Vec<_>>();
+            let output = if json {
+                serde_json::to_string(&rows)?
+            } else if rows.is_empty() {
+                "jobs: no recent jobs".to_string()
+            } else {
+                Table::new(rows).to_string()
+            };
+            ctx.write_stdout(&output)?;
+        }
         JobsOutputMode::PgidOnly => {
             let output = render_jobs_pgids(&selected_jobs)?;
             if !output.is_empty() {

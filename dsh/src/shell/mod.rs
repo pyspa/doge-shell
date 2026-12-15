@@ -62,6 +62,7 @@ pub struct Shell {
     pub(crate) allow_saved_history_query: bool,
     pub path_history: Option<Arc<ParkingMutex<FrecencyHistory>>>,
     pub(crate) wait_jobs: Vec<Job>,
+    pub(crate) recent_jobs: std::collections::VecDeque<job::RecentJob>,
     /// Wait ownership for async launches: `Active` while the job runs,
     /// retained `Completed(status)` after finalization until `wait`
     /// consumes it. Never snapshotted into helpers — per-`Shell` only.
@@ -152,6 +153,7 @@ impl Shell {
             allow_saved_history_query: false,
             path_history: None,
             wait_jobs: Vec::new(),
+            recent_jobs: Default::default(),
             known_async: job_ledger::KnownAsyncLedger::default(),
             lisp_engine,
             next_job_id: 1,
@@ -334,10 +336,15 @@ impl Shell {
     /// as `Active`, publishes it as `$!`, and owns the `Job` in
     /// `wait_jobs`. Call only after the spawn succeeded: a spawn-level
     /// failure must leave `$!` and the ledger untouched.
-    pub(crate) fn track_async_job(&mut self, job: Job) -> Result<Pid> {
+    pub(crate) fn track_async_job(&mut self, mut job: Job) -> Result<Pid> {
         let pid = job
             .pid
             .ok_or_else(|| anyhow::anyhow!("async job '{}' has no associated PID", job.cmd))?;
+        job.async_cwd = Some(
+            std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+        );
         self.known_async.register(pid, job.job_id);
         self.environment.write().last_async_pid = Some(pid.as_raw());
         self.wait_jobs.push(job);

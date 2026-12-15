@@ -135,12 +135,19 @@ pub(super) fn run(
     ctx.save_history = false;
     let result = dsh_builtin::execute_chat_message(&ctx, shell, &request.prompt, None);
     let ok = matches!(result, dsh_types::ExitStatus::ExitedWith(0));
-    let _ = remote.channel.lock().send(
-        &WorkerMessage::Complete {
-            ok,
-            tokens_used: dsh_openai::usage::session_total().total_tokens(),
-        },
-        Duration::from_secs(1),
-    );
+    let usage = dsh_openai::usage::session_total();
+    let _ = remote
+        .channel
+        .lock()
+        .send(&completion_report(ok, usage), Duration::from_secs(1));
     Ok(if ok { 0 } else { 1 })
+}
+
+pub(super) fn completion_report(ok: bool, usage: dsh_openai::usage::TokenUsage) -> WorkerMessage {
+    WorkerMessage::Complete {
+        ok,
+        tokens_used: usage.total_tokens(),
+        requests: usage.requests,
+        unknown_usage_requests: usage.unknown_usage_requests,
+    }
 }

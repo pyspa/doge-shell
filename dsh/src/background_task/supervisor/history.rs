@@ -16,6 +16,9 @@ struct ResultEntry {
     ok: bool,
     usage: BudgetUsage,
     tokens_reported: bool,
+    requests: u64,
+    unknown_usage_requests: u64,
+    token_measurement: &'static str,
     output_truncated: bool,
     display_truncated: bool,
     #[serde(skip)]
@@ -53,6 +56,9 @@ impl History {
         let ok = state == TaskStatus::Completed && inner.completed_ok == Some(true);
         let usage = inner.task.usage();
         let tokens_reported = inner.tokens_reported;
+        let requests = inner.requests;
+        let unknown_usage_requests = inner.unknown_usage_requests;
+        let token_measurement = inner.token_measurement();
         drop(inner);
         let (output, display_truncated) = task.display_output();
         if self.0.len() == LIMIT {
@@ -64,6 +70,9 @@ impl History {
             ok,
             usage,
             tokens_reported,
+            requests,
+            unknown_usage_requests,
+            token_measurement,
             output_truncated: task.shared.output.lock().truncated,
             display_truncated,
             output,

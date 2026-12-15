@@ -64,6 +64,8 @@ struct Inner {
     user_cancelled: bool,
     failure_reason: Option<String>,
     tokens_reported: bool,
+    requests: u64,
+    unknown_usage_requests: u64,
     notices: notices::Notices,
 }
 #[derive(Default)]
@@ -84,6 +86,8 @@ struct Shared {
     secrets: Vec<String>,
 }
 
+mod measurement;
+
 fn active(status: TaskStatus) -> bool {
     matches!(status, TaskStatus::Running | TaskStatus::InputRequired)
 }
@@ -103,6 +107,8 @@ impl Shared {
                 user_cancelled: false,
                 failure_reason: None,
                 tokens_reported: false,
+                requests: 0,
+                unknown_usage_requests: 0,
                 notices: notices::Notices::default(),
             }),
             changed: Condvar::new(),
@@ -445,6 +451,8 @@ impl TaskHandle {
             .map(|pending| approval::display(&self.shared, &inner, pending).0);
         json!({"task_id": inner.task.task_id(), "state": inner.task.status(), "epoch": inner.task.generation(),
             "profile": inner.task.scope().profile, "usage": inner.task.usage(), "tokens_reported": inner.tokens_reported,
+            "requests":inner.requests, "unknown_usage_requests":inner.unknown_usage_requests,
+            "token_measurement":inner.token_measurement(),
             "approval": pending, "ok": inner.completed_ok, "error": inner.failure_reason,
             "output_truncated": self.shared.output.lock().truncated})
     }
@@ -582,10 +590,19 @@ fn run(mut channel: Channel, snapshot: ChildShellSnapshot, shared: &Arc<Shared>)
     loop {
         let message = channel.receive::<WorkerMessage>(shared.time_left())?;
         match message {
-            WorkerMessage::Complete { ok, tokens_used } => {
+            WorkerMessage::Complete {
+                ok,
+                tokens_used,
+                requests,
+                unknown_usage_requests,
+            } => {
                 let mut inner = shared.inner.lock();
-                inner.tokens_reported = true;
-                inner.task.record_usage(0, tokens_used, 0, shared.elapsed());
+                inner.record_tokens(
+                    tokens_used,
+                    requests,
+                    unknown_usage_requests,
+                    shared.elapsed(),
+                );
                 return Ok(ok && active(inner.task.status()));
             }
             WorkerMessage::Tool {

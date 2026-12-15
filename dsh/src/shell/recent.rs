@@ -1,12 +1,12 @@
 //! Non-consuming timestamps for asynchronous jobs. The canonical finalizer
 //! alone decides whether the process tree completed and what status to use.
 
+use crate::process::job_wait::WaitBackoff;
 use nix::unistd::Pid;
 use std::{
     sync::{Arc, OnceLock},
     time::Instant,
 };
-use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Debug)]
 pub(crate) struct Launch {
@@ -19,24 +19,20 @@ impl Launch {
     pub fn new(pid: Pid) -> Self {
         let finished = Arc::new(OnceLock::new());
         let stamp = finished.clone();
-        let observer = tokio::runtime::Handle::try_current()
-            .ok()
-            .and_then(|runtime| {
-                let mut events = signal(SignalKind::child()).ok()?;
-                Some(runtime.spawn(async move {
-                    // Subscribe before probing: a short-lived helper may have
-                    // already exited. Never consume status or infer it from ECHILD.
-                    while let Ok(exited) = observed_exit(pid) {
-                        if exited {
-                            let _ = stamp.set(Instant::now());
-                            break;
-                        }
-                        if events.recv().await.is_none() {
-                            break;
-                        }
+        let observer = tokio::runtime::Handle::try_current().ok().map(|runtime| {
+            let mut events = WaitBackoff::new();
+            runtime.spawn(async move {
+                // Subscribe before probing: a short-lived helper may have
+                // already exited. Never consume status or infer it from ECHILD.
+                while let Ok(exited) = observed_exit(pid) {
+                    if exited {
+                        let _ = stamp.set(Instant::now());
+                        break;
                     }
-                }))
-            });
+                    events.wait().await;
+                }
+            })
+        });
         Self {
             cwd: std::env::current_dir()
                 .map(|p| p.display().to_string())

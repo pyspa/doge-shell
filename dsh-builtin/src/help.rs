@@ -73,10 +73,11 @@ const HELP_TOPICS: &[HelpTopic] = &[
     HelpTopic {
         name: "doctor",
         category: "setup",
-        summary: "Diagnose shell setup, AI, hooks, MCP, project, runtime, skills, safety, and validation state.",
-        usage: "doctor [config|ai|hooks|mcp|project|runtime|performance|skills|safety|setup|fix|dev|validate]",
+        summary: "Diagnose shell setup, display, AI, hooks, MCP, project, runtime, skills, safety, and validation state.",
+        usage: "doctor [config|display|ai|hooks|mcp|project|runtime|performance|skills|safety|setup|fix|dev|validate]",
         examples: &[
             "doctor setup",
+            "doctor display",
             "doctor safety",
             "doctor fix",
             "doctor validate",
@@ -527,7 +528,7 @@ mod tests {
         assert!(commands.iter().any(|(name, desc)| {
             *name == "doctor"
                 && *desc
-                    == "Diagnose config, AI, MCP, project, runtime, skills, safety, setup, and dev validation state"
+                    == "Diagnose config, display, AI, hooks, MCP, project, runtime, skills, safety, setup, and dev validation state"
         }));
         assert!(commands.iter().any(|(name, desc)| {
             *name == "safe-run"

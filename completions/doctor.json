@@ -18,6 +18,10 @@
       "description": "Check config"
     },
     {
+      "name": "display",
+      "description": "Check exported display variables and local Wayland sockets"
+    },
+    {
       "name": "ai",
       "description": "Check AI configuration",
       "options": [

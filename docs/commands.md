@@ -11,7 +11,7 @@ Run `help` to browse built-ins, `help project` to inspect a command, or
 | --- | --- |
 | `exit` | Exit the shell |
 | `help` | Show command details and search built-in commands |
-| `doctor` | Diagnose config, AI, hooks, MCP, project, runtime, skills, safety, setup, and dev validation state |
+| `doctor` | Diagnose config, display, AI, hooks, MCP, project, runtime, skills, safety, setup, and dev validation state |
 | `reload` | Reload shell configuration |
 | `include` | Execute a bash script and import environment variables |
 | `lisp` | Execute Lisp expressions |

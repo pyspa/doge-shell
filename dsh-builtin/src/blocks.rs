@@ -177,13 +177,13 @@ enum BlocksMode {
         output: OutputSelection,
     },
     Show {
-        index: usize,
+        index: Selector,
         output: OutputSelection,
     },
     Command(usize),
     Rerun(usize),
     Fix {
-        index: usize,
+        index: Selector,
         json: bool,
         ai: bool,
     },
@@ -248,7 +248,7 @@ fn parse_options(args: &[String]) -> Result<BlocksOptions, String> {
             let index = parse_positive_usize(index, "index")?;
             Ok(BlocksOptions {
                 mode: BlocksMode::Show {
-                    index,
+                    index: Selector::Position(index),
                     output: OutputSelection::All,
                 },
             })
@@ -361,10 +361,7 @@ fn parse_fix_options(args: &[String]) -> Result<BlocksOptions, String> {
             "--ai" => ai = true,
             value if value.starts_with('-') => return Err(format!("unknown fix option: {value}")),
             value => {
-                if index_value
-                    .replace(parse_positive_usize(value, "index")?)
-                    .is_some()
-                {
+                if index_value.replace(Selector::parse(value)?).is_some() {
                     return Err("fix accepts only one index".to_string());
                 }
             }
@@ -444,10 +441,7 @@ fn parse_show_options(args: &[String]) -> Result<BlocksOptions, String> {
             "--all" => output = OutputSelection::All,
             value if value.starts_with('-') => return Err(format!("unknown show option: {value}")),
             value => {
-                if index_value
-                    .replace(parse_positive_usize(value, "index")?)
-                    .is_some()
-                {
+                if index_value.replace(Selector::parse(value)?).is_some() {
                     return Err("show accepts only one index".to_string());
                 }
             }
@@ -551,8 +545,8 @@ fn list_blocks(
 
     let mut lines = vec![
         "Command Blocks:".to_string(),
-        "Index  Exit  Time(ms)  Watch  Command / Preview".to_string(),
-        "-----  ----  --------  -----  -----------------".to_string(),
+        "Index      ID  Exit  Time(ms)  Watch  Command / Preview".to_string(),
+        "-----  ------  ----  --------  -----  -----------------".to_string(),
     ];
 
     for (offset, block) in blocks
@@ -569,8 +563,9 @@ fn list_blocks(
             format!(" -- {preview}")
         };
         lines.push(format!(
-            "{:>5}  {:>4}  {:>8}  {:>5}  {}{}",
+            "{:>5}  {:>6}  {:>4}  {:>8}  {:>5}  {}{}",
             offset + 1,
+            format!("@{}", block.id),
             block.exit_code,
             block.duration_ms,
             if block.watched { "yes" } else { "no" },
@@ -583,14 +578,49 @@ fn list_blocks(
     ExitStatus::ExitedWith(0)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Selector {
+    Position(usize),
+    Id(u64),
+}
+
+impl Selector {
+    fn parse(value: &str) -> Result<Self, String> {
+        if let Some(raw) = value.strip_prefix('@') {
+            return raw
+                .parse::<u64>()
+                .ok()
+                .filter(|id| *id != 0 && raw.bytes().all(|c| c.is_ascii_digit()))
+                .map(Self::Id)
+                .ok_or_else(|| format!("invalid block id: {value}"));
+        }
+        parse_positive_usize(value, "index").map(Self::Position)
+    }
+
+    fn resolve(self, ctx: &Context, proxy: &dyn ShellProxy) -> Option<(usize, CommandBlock)> {
+        let mut blocks = proxy.get_command_blocks().into_iter().enumerate();
+        let found = match self {
+            Self::Position(n) => blocks.nth(n - 1),
+            Self::Id(id) => blocks.find(|(_, block)| block.id == id),
+        };
+        if found.is_none() {
+            let reason = match self {
+                Self::Position(n) => format!("no block at index {n}"),
+                Self::Id(id) => format!("no session block @{id}"),
+            };
+            let _ = ctx.write_stderr(&format!("blocks: {reason}"));
+        }
+        found.map(|(i, block)| (i + 1, block))
+    }
+}
+
 fn show_block(
     ctx: &Context,
     proxy: &mut dyn ShellProxy,
-    index: usize,
+    selector: Selector,
     output: OutputSelection,
 ) -> ExitStatus {
-    let Some(block) = get_block(proxy, index) else {
-        let _ = ctx.write_stderr(&format!("blocks: no block at index {index}"));
+    let Some((index, block)) = selector.resolve(ctx, proxy) else {
         return ExitStatus::ExitedWith(1);
     };
 

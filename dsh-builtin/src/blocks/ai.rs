@@ -16,11 +16,10 @@ fn deterministic_fixes(block: &CommandBlock) -> Vec<QuickFix> {
 pub(super) fn fix_block(
     ctx: &Context,
     proxy: &mut dyn ShellProxy,
-    index: usize,
+    selector: Selector,
     json_output: bool,
 ) -> ExitStatus {
-    let Some(block) = get_block(proxy, index) else {
-        let _ = ctx.write_stderr(&format!("blocks: no block at index {index}"));
+    let Some((index, block)) = selector.resolve(ctx, proxy) else {
         return ExitStatus::ExitedWith(1);
     };
     let fixes = deterministic_fixes(&block);
@@ -50,17 +49,16 @@ pub(super) fn fix_block(
 pub(super) async fn fix_block_ai(
     ctx: &Context,
     proxy: &mut dyn ShellProxy,
-    index: usize,
+    selector: Selector,
     json_output: bool,
 ) -> ExitStatus {
-    let Some(block) = get_block(proxy, index) else {
-        let _ = ctx.write_stderr(&format!("blocks: no block at index {index}"));
+    let Some((index, block)) = selector.resolve(ctx, proxy) else {
         return ExitStatus::ExitedWith(1);
     };
 
     let deterministic = deterministic_fixes(&block);
     if !deterministic.is_empty() {
-        return fix_block(ctx, proxy, index, json_output);
+        return fix_block(ctx, proxy, selector, json_output);
     }
 
     let output = if block.stderr.is_empty() {

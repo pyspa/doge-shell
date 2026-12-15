@@ -214,17 +214,7 @@ pub(crate) fn render_jobs_default(entries: &[JobListEntry<'_>]) -> String {
             command: entry.job.cmd.clone(),
         })
         .collect();
-    let mut table = tabled::builder::Builder::default();
-    table.push_record(["command", "cwd", "exit_code", "duration_ms"]);
-    for row in rows {
-        table.push_record([
-            row.command.clone(),
-            row.cwd.clone(),
-            row.exit_code.to_string(),
-            row.duration_ms.to_string(),
-        ]);
-    }
-    table.build().to_string()
+    Table::new(rows).to_string()
 }
 
 /// Render the long `jobs -l` table (`job` / `pid` / `state` / `command`).
@@ -238,17 +228,7 @@ pub(crate) fn render_jobs_long(entries: &[JobListEntry<'_>]) -> String {
             command: entry.job.cmd.clone(),
         })
         .collect();
-    let mut table = tabled::builder::Builder::default();
-    table.push_record(["command", "cwd", "exit_code", "duration_ms"]);
-    for row in rows {
-        table.push_record([
-            row.command.clone(),
-            row.cwd.clone(),
-            row.exit_code.to_string(),
-            row.duration_ms.to_string(),
-        ]);
-    }
-    table.build().to_string()
+    Table::new(rows).to_string()
 }
 
 /// Render `jobs -p`: raw process-group leader IDs, one per line, no header.

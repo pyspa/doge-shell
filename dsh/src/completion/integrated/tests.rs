@@ -2103,6 +2103,17 @@ async fn make_completes_project_targets() {
             "unexpected make candidate {junk} on the first completion pass: {texts:?}"
         );
     }
+
+    // Exercise the real Make database with the same prefix as the scoped task test.
+    let input = "make -s bu";
+    let result = engine
+        .complete(input, input.len(), dir.path(), 50, None)
+        .await;
+    assert!(
+        result.candidates.iter().any(|c| c.text == "build-target"),
+        "{input}: {:?}",
+        result.candidates
+    );
 }
 
 #[tokio::test]
@@ -3639,8 +3650,18 @@ async fn go_task_completion_respects_source_and_make_silent() {
         r#"{"scripts":{"test-npm":"echo ok"}}"#,
     )
     .unwrap();
-    let mut engine = IntegratedCompletionEngine::new(Environment::new());
-    engine.initialize_command_completion().unwrap();
+    // Keep the option-scoping check independent of the host's make and fish.
+    // Discovery reads the database even when the sentinel goal fails.
+    let bin = tempdir().unwrap();
+    write_executable_script(
+        &bin.path().join("make"),
+        r#"#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = -pRrq ] && [ "$2" = : ] && [ -f Makefile ] || exit 1
+printf 'build-make:\n'
+exit 2
+"#,
+    );
+    let engine = engine_with_path(bin.path());
     wait_for_candidate(&engine, "task go:t", dir.path(), "go:test").await;
     for input in [
         "task --source go te",
@@ -3657,5 +3678,15 @@ async fn go_task_completion_respects_source_and_make_silent() {
             result.candidates
         );
     }
-    wait_for_candidate(&engine, "make -s bu", dir.path(), "build-make").await;
+    // Make discovery is synchronous. A missing target is not pending Go work.
+    for input in ["make bu", "make -s bu", "make --silent bu"] {
+        let result = engine
+            .complete(input, input.len(), dir.path(), 50, None)
+            .await;
+        assert!(
+            result.candidates.iter().any(|c| c.text == "build-make"),
+            "{input}: {:?}",
+            result.candidates
+        );
+    }
 }

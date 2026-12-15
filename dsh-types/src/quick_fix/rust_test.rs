@@ -21,7 +21,7 @@ pub fn rust_test_fix(
         return None;
     }
     let output = format!("{}\n{}", block.stdout, block.stderr);
-    if output.contains("truncated")
+    if output.contains("... (truncated)")
         || output.contains("could not compile")
         || output.contains('\x1b')
     {
@@ -81,6 +81,12 @@ pub fn rust_test_fix(
             .filter(|s| s.starts_with("test ") && s.ends_with(" ... ok"))
             .count()
             != passed
+        || lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("test ")?.split_once(" ... "))
+            .filter(|(_, status)| *status == "ignored" || status.starts_with("ignored, "))
+            .count()
+            != ignored
     {
         return None;
     }
@@ -119,6 +125,15 @@ mod rust_test_cases {
             "cargo test -p doge-shell --lib 'foo::bar' -- --exact"
         );
         assert!(fix.title.contains("old"));
+        let mut mixed = block.clone();
+        mixed.stdout=block.stdout.replace("running 1 test","running 4 tests\ntest ui::content_is_truncated_to_the_terminal_width ... ok\ntest slow ... ignored\ntest manual ... ignored, requires a terminal")
+          .replace("0 passed","1 passed").replace("0 ignored","2 ignored");
+        assert!(rust_test_fix(&mixed, None).is_some());
+        mixed.stdout = mixed.stdout.replace("test slow ... ignored\n", "");
+        assert!(rust_test_fix(&mixed, None).is_none());
+        let mut cut = block.clone();
+        cut.stderr.insert_str(0, "... (truncated)\n");
+        assert!(rust_test_fix(&cut, None).is_none());
         for (a, b) in [
             ("foo::bar", "foo;bad"),
             ("1 failed", "2 failed"),

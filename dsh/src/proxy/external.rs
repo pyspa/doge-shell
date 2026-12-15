@@ -67,11 +67,7 @@ pub fn execute(
     match command.status() {
         Ok(status) => {
             if !status.success() {
-                // We return Err to signal failure to the caller (safe-run)
-                // Since dispatch returns Result<()>, we use Err for non-zero exit status if we want safe-run to know.
-                // However, safe-run might want to return the exact exit code.
-                // But for now, returning Err is the only way to signal "something went wrong".
-                return Err(anyhow::anyhow!("Command exited with status: {}", status));
+                return Err(dsh_builtin::task::ChildExit(status).into());
             }
         }
         Err(e) => {

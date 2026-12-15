@@ -690,3 +690,28 @@ fn session_id_survives_list_and_never_falls_back_to_position() {
         assert_eq!(run(line, &mut proxy).0, ExitStatus::ExitedWith(1));
     }
 }
+
+#[test]
+fn fix_by_id_uses_both_rust_streams_and_warns_about_cwd() {
+    let mut failed = block("cargo test -p example --lib", 101, false);
+    failed.id = 42;
+    failed.cwd = Some("/other".into());
+    failed.stdout="running 1 test\ntest m::case ... FAILED\nfailures:\nfailures:\n    m::case\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s".into();
+    failed.stderr =
+        "Running unittests src/lib.rs\nerror: test failed, to rerun pass `-p example --lib`".into();
+    let mut proxy = blocks_proxy(vec![failed]);
+    let (_, snapshot) = run_with_observer(
+        "blocks fix @42 --json"
+            .split_whitespace()
+            .map(String::from)
+            .collect(),
+        &mut proxy,
+    );
+    let v: serde_json::Value = serde_json::from_str(snapshot.stdout.trim()).unwrap();
+    assert_eq!(
+        v["fixes"][0]["replacement"],
+        "cargo test -p example --lib 'm::case' -- --exact"
+    );
+    assert!(v["fixes"][0]["title"].as_str().unwrap().contains("/other"));
+    assert!(proxy.requested_eval.is_empty());
+}

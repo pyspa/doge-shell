@@ -38,7 +38,10 @@ pub fn rust_test_fix(
     {
         return None;
     }
-    let [.., "failures:", name, summary, _] = lines.as_slice() else {
+    // Cargo writes progress to stderr before libtest writes stdout. When
+    // stored separately it appears between the summary and the rerun hint.
+    let result = lines.iter().position(|s| s.starts_with("test result:"))?;
+    let [.., "failures:", name, summary] = &lines[..=result] else {
         return None;
     };
     if !name.split("::").all(|part| {
@@ -109,7 +112,7 @@ mod rust_test_cases {
             None,
         );
         block.stdout="running 1 test\ntest foo::bar ... FAILED\nfailures:\nfailures:\n    foo::bar\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s".into();
-        block.stderr = "error: test failed, to rerun pass `-p doge-shell --lib`".into();
+        block.stderr = "    Finished test profile\n    Running unittests src/lib.rs (target/debug/deps/example)\nerror: test failed, to rerun pass `-p doge-shell --lib`".into();
         let fix = rust_test_fix(&block, Some(std::path::Path::new("new"))).unwrap();
         assert_eq!(
             fix.replacement,

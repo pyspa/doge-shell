@@ -156,6 +156,11 @@ impl DynamicCompletionProvider {
 
         tasks
             .into_iter()
+            .filter(|task| {
+                parsed_command_line.raw_args.windows(2).all(|pair| {
+                    !matches!(pair[0].as_str(), "-s" | "--source") || pair[1] == task.source
+                })
+            })
             .filter(|task| sources.contains(&task.source.as_str()))
             .filter_map(|task| {
                 let text = candidate_text_for_task(&task, candidate_text);
@@ -388,7 +393,7 @@ pub(super) fn completion_config(
         "turbo" => Some(TURBO_PROJECT_TASK_SOURCES),
         "nx" => Some(NX_PROJECT_TASK_SOURCES),
         "mise" => Some(MISE_PROJECT_TASK_SOURCES),
-        "task" => Some(TASKFILE_PROJECT_TASK_SOURCES),
+        "task" => Some(&["taskfile", "go"][..]),
         "just" => Some(JUST_PROJECT_TASK_SOURCES),
         "make" => Some(MAKE_PROJECT_TASK_SOURCES),
         "gradle" | "gradlew" => Some(GRADLE_PROJECT_TASK_SOURCES),
@@ -427,6 +432,7 @@ pub(super) fn candidate_text_for_task(
     candidate_text: ProjectTaskCandidateText,
 ) -> String {
     match candidate_text {
+        ProjectTaskCandidateText::Name if task.source == "go" => task.id.clone(),
         ProjectTaskCandidateText::Name => task.name.clone(),
         ProjectTaskCandidateText::NxRunArgument => task
             .command

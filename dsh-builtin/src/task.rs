@@ -470,6 +470,8 @@ fn task_execution_command(task: &Task, forward_args: &[String]) -> String {
         .join(" ");
     let command = if args.is_empty() {
         task.command.clone()
+    } else if task.source == "go" {
+        format!("go {} {args} ./...", task.name)
     } else if task.source == "npm" {
         format!("{} -- {args}", task.command)
     } else {

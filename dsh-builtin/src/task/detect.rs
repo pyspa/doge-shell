@@ -26,6 +26,18 @@ pub(super) fn detect_tasks_in_dir(
     let mut deferred_sources = Vec::new();
 
     tasks.extend(project_tasks);
+    if source_enabled(source_filter, "go")
+        && let Some(module) = runtime::go_module(current_dir)
+    {
+        for name in ["test", "vet", "build"] {
+            tasks.push(TaskInfo::new(
+                "go",
+                name,
+                format!("go {name} ./..."),
+                module.display().to_string(),
+            ));
+        }
+    }
 
     // 1. package.json (npm, yarn, pnpm, bun)
     if any_source_enabled(source_filter, &["npm", "pnpm", "yarn", "bun"])

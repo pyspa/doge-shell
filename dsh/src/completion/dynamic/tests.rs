@@ -2368,3 +2368,37 @@ fn nx_completion_refreshes_deep_projects_after_provider_epoch_changes() {
         .unwrap();
     assert_eq!(refreshed[0].name, "api:newtask");
 }
+
+#[test]
+fn go_module_changes_invalidate_task_completion() {
+    let dir = tempdir().unwrap();
+    let nested = dir.path().join("pkg");
+    fs::create_dir(&nested).unwrap();
+    fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+    let provider = DynamicCompletionProvider::new(Environment::new());
+    let tasks = || {
+        provider
+            .load_project_tasks(&nested)
+            .unwrap()
+            .into_iter()
+            .filter(|task| task.source == "go")
+            .collect::<Vec<_>>()
+    };
+    assert!(tasks().is_empty());
+    fs::write(nested.join("go.mod"), "module example").unwrap();
+    assert_eq!(tasks().len(), 3);
+    let candidates = provider.collect_project_task_candidates_for_sources_with_mode(
+        &parsed("task go:t"),
+        &nested,
+        &["taskfile", "go"],
+        false,
+        ProjectTaskCandidateText::Name,
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.text == "go:test")
+    );
+    fs::remove_file(nested.join("go.mod")).unwrap();
+    assert!(tasks().is_empty());
+}

@@ -75,6 +75,7 @@ pub(super) fn json_section_details(
     let section = options.section.as_deref();
     match section {
         Some("config") => config::config_details(proxy),
+        Some("display") => json!(DisplayReport::inspect(proxy.child_process_environment())),
         Some("ai") => {
             let usage = dsh_openai::usage::session_total();
             let config = crate::chatgpt::load_openai_config(proxy);
@@ -210,7 +211,11 @@ pub(super) fn json_section_details(
             let root = crate::config_paths::config_home();
             json!({"config_root": json!({"path": root, "exists": root.is_dir()})})
         }
-        None => json!({"kind": "summary", "config": config::config_details(proxy)}),
+        None => json!({
+            "kind": "summary",
+            "config": config::config_details(proxy),
+            "display": DisplayReport::inspect(proxy.child_process_environment()),
+        }),
         Some(_) => serde_json::Value::Null,
     }
 }

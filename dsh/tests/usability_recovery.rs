@@ -524,3 +524,31 @@ fn history_validates_filters_and_searches_the_entire_phrase() {
         assert_eq!(entries[0]["entry"], expected);
     }
 }
+
+#[test]
+fn doctor_display_uses_child_environment_without_changing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(dir.path().join("wayland-7")).unwrap();
+    let env = [
+        (OsStr::new("XDG_RUNTIME_DIR"), dir.path().as_os_str()),
+        (OsStr::new("XDG_SESSION_TYPE"), OsStr::new("tty")),
+    ];
+    let run = |script| run_with_env(&dir, &["-c", script], &env);
+    let output = run("doctor display; echo \"after=${WAYLAND_DISPLAY:-unset}\"");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("warn") && text.contains("export WAYLAND_DISPLAY=wayland-7"),
+        "{text}"
+    );
+    assert_eq!(text.lines().last(), Some("after=unset"));
+    let missing = report(&run("doctor display --json"));
+    assert_eq!(missing["section"], "display");
+    assert_eq!(missing["details"]["session_type"], "tty");
+    assert_eq!(missing["details"]["status"], "missing");
+    let summary = report(&run("doctor --json"));
+    assert_eq!(summary["details"]["display"], missing["details"]);
+    let configured = report(&run("export DISPLAY=:42; doctor display --json"));
+    assert_eq!(configured["details"]["display"], ":42");
+    assert_eq!(configured["details"]["status"], "configured");
+    assert!(configured["details"]["suggestion"].is_null());
+}

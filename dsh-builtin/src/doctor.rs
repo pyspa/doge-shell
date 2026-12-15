@@ -14,6 +14,7 @@ mod config;
 #[cfg(test)]
 mod config_tests;
 mod dev;
+mod display;
 mod hooks;
 mod json;
 mod performance;
@@ -27,6 +28,7 @@ mod util;
 use ai::*;
 use config::*;
 use dev::*;
+use display::DisplayReport;
 use hooks::*;
 use json::*;
 use performance::*;
@@ -38,7 +40,7 @@ use skills::*;
 use util::*;
 
 pub fn description() -> &'static str {
-    "Diagnose config, AI, MCP, project, runtime, skills, safety, setup, and dev validation state"
+    "Diagnose config, display, AI, hooks, MCP, project, runtime, skills, safety, setup, and dev validation state"
 }
 
 pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
@@ -87,6 +89,10 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     if show_section(section, "config") {
         print_header(ctx, "config");
         check_config(ctx, proxy);
+    }
+    if show_section(section, "display") {
+        print_header(ctx, "display");
+        DisplayReport::inspect(proxy.child_process_environment()).print(ctx);
     }
     if show_section(section, "ai") {
         print_header(ctx, "ai");
@@ -139,7 +145,7 @@ fn print_help(ctx: &Context) -> ExitStatus {
 
 fn help_text() -> &'static str {
     concat!(
-        "Usage: doctor [config|ai|hooks|mcp|project|runtime|performance|skills|safety|setup|fix|dev|validate] [OPTIONS]\n",
+        "Usage: doctor [config|display|ai|hooks|mcp|project|runtime|performance|skills|safety|setup|fix|dev|validate] [OPTIONS]\n",
         "\n",
         "Run diagnostics for the current shell setup. Without a section, all checks run.\n",
         "\n",
@@ -150,6 +156,7 @@ fn help_text() -> &'static str {
         "\n",
         "Sections:\n",
         "  config   Check config.lisp and runtime skills directory\n",
+        "  display  Check exported display variables and local Wayland sockets\n",
         "  ai       Check AI-related environment and defaults\n",
         "  hooks    Inspect AI chat hook configuration without running any hook\n",
         "  mcp      Check configured MCP servers and connection counters\n",
@@ -165,6 +172,7 @@ fn help_text() -> &'static str {
         "\n",
         "Examples:\n",
         "  doctor\n",
+        "  doctor display\n",
         "  doctor ai\n",
         "  doctor ai --prompt-size\n",
         "  doctor ai --prompt-size --json\n",
@@ -185,6 +193,7 @@ fn is_known_section(value: &str) -> bool {
     matches!(
         value,
         "config"
+            | "display"
             | "ai"
             | "hooks"
             | "mcp"

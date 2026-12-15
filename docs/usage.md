@@ -510,6 +510,8 @@ Inspect the current shell setup and project context.
 doctor
 
 # Focus on one area
+doctor display
+doctor display --json
 doctor ai
 doctor hooks
 doctor project
@@ -529,6 +531,18 @@ and the settings currently in effect. `doctor config --json` reports the
 outcome as `details.config.load_status` (`loaded`, `missing`, `read_failed`,
 `evaluation_failed`, or `null` if no attempt was made). The report does not run
 the configuration again.
+
+`doctor display` shows the `DISPLAY`, `WAYLAND_DISPLAY`, and `XDG_SESSION_TYPE`
+values exported to child processes. If both display variables are empty or
+unset, it looks for `wayland-<number>` sockets in `XDG_RUNTIME_DIR`. With one
+candidate it suggests an export for this host's desktop. Over SSH, that
+desktop belongs to the remote host. The check never connects to a socket
+or changes the environment.
+
+`doctor display --json` reports `details.status` as `configured` (a display
+variable is set), `missing` (a local socket was found without a display
+variable), or `unconfigured` (neither was detected). The same result appears
+in `doctor --json` under `details.display`.
 
 ### `help` Command
 

@@ -211,6 +211,8 @@ fn measurement_distinguishes_zero_from_missing_on_both_surfaces() {
         let task = handle(root.path());
         let (left, right) = std::os::unix::net::UnixStream::pair().unwrap();
         let mut worker = Channel::new(left).unwrap();
+        // Both ends must still be connected when Channel validates peer_addr on macOS.
+        let parent = Channel::new(right).unwrap();
         if reported {
             let usage = dsh_openai::usage::TokenUsage {
                 requests,
@@ -227,7 +229,7 @@ fn measurement_distinguishes_zero_from_missing_on_both_surfaces() {
         }
         drop(worker);
         let result = run(
-            Channel::new(right).unwrap(),
+            parent,
             crate::background_task::filtered_snapshot(&shell, &[]),
             &task.shared,
         );

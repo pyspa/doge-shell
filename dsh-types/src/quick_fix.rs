@@ -5,6 +5,8 @@
 //! network so the REPL can use them synchronously before considering AI.
 
 use serde::{Deserialize, Serialize};
+mod rust_test;
+pub use rust_test::rust_test_fix;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuickFix {

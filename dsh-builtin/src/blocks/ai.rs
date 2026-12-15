@@ -5,7 +5,12 @@ use crate::capability::AiCapability;
 use dsh_openai::turn::truncate_middle;
 use dsh_types::quick_fix::{DeterministicQuickFixProvider, QuickFix, QuickFixProvider};
 
-fn deterministic_fixes(block: &CommandBlock) -> Vec<QuickFix> {
+fn deterministic_fixes(block: &CommandBlock, proxy: &dyn ShellProxy) -> Vec<QuickFix> {
+    if let Some(fix) =
+        dsh_types::quick_fix::rust_test_fix(block, proxy.get_current_dir().ok().as_deref())
+    {
+        return vec![fix];
+    }
     let output = if block.stderr.is_empty() {
         block.stdout.as_str()
     } else {
@@ -22,7 +27,7 @@ pub(super) fn fix_block(
     let Some((index, block)) = selector.resolve(ctx, proxy) else {
         return ExitStatus::ExitedWith(1);
     };
-    let fixes = deterministic_fixes(&block);
+    let fixes = deterministic_fixes(&block, proxy);
     if json_output {
         let _ = ctx.write_stdout(
             &serde_json::to_string(&json!({
@@ -56,7 +61,7 @@ pub(super) async fn fix_block_ai(
         return ExitStatus::ExitedWith(1);
     };
 
-    let deterministic = deterministic_fixes(&block);
+    let deterministic = deterministic_fixes(&block, proxy);
     if !deterministic.is_empty() {
         return fix_block(ctx, proxy, selector, json_output);
     }

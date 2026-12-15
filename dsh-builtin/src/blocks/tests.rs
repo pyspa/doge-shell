@@ -298,7 +298,7 @@ fn parse_show_stdout() {
         parse_options(&args).unwrap(),
         BlocksOptions {
             mode: BlocksMode::Show {
-                index: 2,
+                index: Selector::Position(2),
                 output: OutputSelection::Stdout
             }
         }
@@ -317,7 +317,7 @@ fn parse_fix_supports_json_and_ai_flags() {
         .unwrap(),
         BlocksOptions {
             mode: BlocksMode::Fix {
-                index: 2,
+                index: Selector::Position(2),
                 json: true,
                 ai: true,
             }
@@ -650,4 +650,43 @@ fn diff_previous_errors() {
     let (status, result) = run_with_observer(args(&["blocks", "diff", "--previous"]), &mut proxy);
     assert_eq!(status, ExitStatus::ExitedWith(1));
     assert!(result.stderr.contains("no previous"));
+}
+
+#[test]
+fn session_id_survives_list_and_never_falls_back_to_position() {
+    let mut target = block("gti status", 127, false);
+    target.id = 2;
+    target.stderr = "command not found: gti".into();
+    let mut proxy = blocks_proxy(vec![target]);
+    let run = |args: &str, proxy: &mut TestShellProxy| {
+        run_with_observer(args.split_whitespace().map(String::from).collect(), proxy)
+    };
+    assert!(run("blocks list", &mut proxy).1.stdout.contains("@2"));
+    for id in [3, 4] {
+        let mut list = block("blocks list", 0, false);
+        list.id = id;
+        proxy.command_blocks.insert(0, list);
+    }
+    assert!(
+        run("blocks show @2", &mut proxy)
+            .1
+            .stdout
+            .contains("gti status")
+    );
+    assert!(
+        run("blocks show 2", &mut proxy)
+            .1
+            .stdout
+            .contains("blocks list")
+    );
+    assert!(
+        run("blocks fix @2", &mut proxy)
+            .1
+            .stdout
+            .contains("git status")
+    );
+    proxy.command_blocks.pop();
+    for line in ["blocks show @2", "blocks fix @2"] {
+        assert_eq!(run(line, &mut proxy).0, ExitStatus::ExitedWith(1));
+    }
 }

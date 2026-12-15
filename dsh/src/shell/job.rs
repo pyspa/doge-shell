@@ -324,6 +324,25 @@ pub(crate) async fn finalize_completed_job(
         );
     }
     let status = final_exit_status(&job);
+    if let (Some(exit_code), Some(launch)) = (status, job.async_launch.take()) {
+        let finished = *launch.finished.get_or_init(std::time::Instant::now);
+        let position = shell
+            .recent_jobs
+            .partition_point(|entry| entry.finished > finished);
+        shell.recent_jobs.insert(
+            position,
+            RecentJob {
+                finished,
+                command: job.cmd.clone(),
+                cwd: launch.cwd.clone(),
+                exit_code,
+                duration_ms: finished
+                    .saturating_duration_since(job.started_at)
+                    .as_millis() as u64,
+            },
+        );
+        shell.recent_jobs.truncate(20);
+    }
     let drain_result = match drain {
         FinalizeDrain::ToEof => drain_completed_output(&mut job).await,
         FinalizeDrain::ReadyNow => finalize_ready_output(&mut job),
@@ -550,4 +569,14 @@ mod tests {
         assert_eq!(finalized.monitors[0].captured_output.as_slice(), payload);
         drop(writer);
     }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct RecentJob {
+    #[serde(skip)]
+    finished: std::time::Instant,
+    pub(crate) command: String,
+    pub(crate) cwd: String,
+    pub(crate) exit_code: i32,
+    pub(crate) duration_ms: u64,
 }

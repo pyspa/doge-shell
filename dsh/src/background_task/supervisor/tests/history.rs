@@ -200,22 +200,46 @@ fn eleventh_result_evicts_oldest_and_preserves_display_flags() {
 #[test]
 fn measurement_distinguishes_zero_from_missing_on_both_surfaces() {
     let root = tempfile::tempdir().unwrap();
-    for (reported, requests, unknown, expected) in [
-        (true, 2, 0, "measured"),
-        (true, 2, 1, "partial"),
-        (true, 2, 2, "unknown"),
-        (false, 0, 0, "unknown"),
-        (true, 0, 0, "unknown"),
+    for (reported, requests, unknown, tokens, expected) in [
+        (true, 2, 0, 0, "measured"),
+        (true, 2, 1, 17, "partial"),
+        (true, 2, 2, 0, "unknown"),
+        (false, 0, 0, 0, "unknown"),
+        (true, 0, 0, 0, "unknown"),
     ] {
         let mut shell = Shell::new(Environment::new_isolated());
         let task = handle(root.path());
+        let (left, right) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut worker = Channel::new(left).unwrap();
+        if reported {
+            let usage = dsh_openai::usage::TokenUsage {
+                requests,
+                unknown_usage_requests: unknown,
+                prompt_tokens: tokens,
+                ..Default::default()
+            };
+            worker
+                .send(
+                    &crate::background_task::worker::completion_report(true, usage),
+                    Duration::from_secs(1),
+                )
+                .unwrap();
+        }
+        drop(worker);
+        let result = run(
+            Channel::new(right).unwrap(),
+            crate::background_task::filtered_snapshot(&shell, &[]),
+            &task.shared,
+        );
+        if reported {
+            assert!(result.unwrap());
+        } else {
+            assert!(result.is_err());
+        }
         {
             let mut inner = task.shared.inner.lock();
-            if reported {
-                inner.record_tokens(0, requests, unknown, 1);
-            }
             inner.task.complete(2);
-            inner.completed_ok = Some(true);
+            inner.completed_ok = Some(reported);
         }
         shell.background_task = Some(task);
         let status: serde_json::Value =
@@ -223,6 +247,7 @@ fn measurement_distinguishes_zero_from_missing_on_both_surfaces() {
         let history: serde_json::Value =
             serde_json::from_str(&cli(&mut shell, "history", true)).unwrap();
         for value in [&status, &history[0]] {
+            assert_eq!(value["usage"]["tokens"], tokens);
             assert_eq!(value["token_measurement"], expected);
             assert_eq!(value["requests"], requests);
             assert_eq!(value["unknown_usage_requests"], unknown);

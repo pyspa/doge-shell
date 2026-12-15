@@ -16,6 +16,7 @@ pub mod parse;
 pub mod pipeline_isolation;
 pub mod plan;
 pub mod process_substitution;
+pub(crate) mod recent;
 pub mod struct_pipe;
 pub mod substitution;
 pub mod word_expand;
@@ -340,11 +341,7 @@ impl Shell {
         let pid = job
             .pid
             .ok_or_else(|| anyhow::anyhow!("async job '{}' has no associated PID", job.cmd))?;
-        job.async_cwd = Some(
-            std::env::current_dir()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-        );
+        job.async_launch = Some(recent::Launch::new(pid));
         self.known_async.register(pid, job.job_id);
         self.environment.write().last_async_pid = Some(pid.as_raw());
         self.wait_jobs.push(job);

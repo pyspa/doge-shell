@@ -431,12 +431,16 @@ fn task_source(parsed: &ParsedCommandLine) -> Option<&str> {
     if parsed.command != "task" {
         return None;
     }
-    parsed
-        .raw_args
-        .windows(2)
-        .take_while(|pair| pair[0] != "--")
-        .find(|pair| matches!(pair[0].as_str(), "-s" | "--source"))
-        .map(|pair| pair[1].as_str())
+    let mut args = parsed.raw_args.iter().map(String::as_str);
+    let mut source = None;
+    while let Some(arg) = args.next() {
+        match arg {
+            "--" => break,
+            "-s" | "--source" => source = args.next(),
+            _ => {}
+        }
+    }
+    source
 }
 
 fn task_text(

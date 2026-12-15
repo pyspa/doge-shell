@@ -3642,7 +3642,11 @@ async fn go_task_completion_respects_source_and_make_silent() {
     let mut engine = IntegratedCompletionEngine::new(Environment::new());
     engine.initialize_command_completion().unwrap();
     wait_for_candidate(&engine, "task go:t", dir.path(), "go:test").await;
-    for input in ["task --source go te", "task -s go te"] {
+    for input in [
+        "task --source go te",
+        "task -s go te",
+        "task --source npm -s go te",
+    ] {
         let result = wait_for_candidate(&engine, input, dir.path(), "test").await;
         assert!(
             !result

@@ -48,7 +48,7 @@ pub(crate) struct JobsInvocation {
 ///
 /// Errors are prefixless; the builtin wrapper owns the final `jobs: ` prefix.
 pub(crate) fn parse_jobs_invocation(argv: &[String]) -> Result<JobsInvocation> {
-    let args = &argv[1.min(argv.len())..];
+    let args = argv.get(1..).unwrap_or_default();
     if args
         .iter()
         .take_while(|arg| arg.as_str() != "--")
@@ -214,7 +214,17 @@ pub(crate) fn render_jobs_default(entries: &[JobListEntry<'_>]) -> String {
             command: entry.job.cmd.clone(),
         })
         .collect();
-    Table::new(rows).to_string()
+    let mut table = tabled::builder::Builder::default();
+    table.push_record(["command", "cwd", "exit_code", "duration_ms"]);
+    for row in rows {
+        table.push_record([
+            row.command.clone(),
+            row.cwd.clone(),
+            row.exit_code.to_string(),
+            row.duration_ms.to_string(),
+        ]);
+    }
+    table.build().to_string()
 }
 
 /// Render the long `jobs -l` table (`job` / `pid` / `state` / `command`).
@@ -228,7 +238,17 @@ pub(crate) fn render_jobs_long(entries: &[JobListEntry<'_>]) -> String {
             command: entry.job.cmd.clone(),
         })
         .collect();
-    Table::new(rows).to_string()
+    let mut table = tabled::builder::Builder::default();
+    table.push_record(["command", "cwd", "exit_code", "duration_ms"]);
+    for row in rows {
+        table.push_record([
+            row.command.clone(),
+            row.cwd.clone(),
+            row.exit_code.to_string(),
+            row.duration_ms.to_string(),
+        ]);
+    }
+    table.build().to_string()
 }
 
 /// Render `jobs -p`: raw process-group leader IDs, one per line, no header.
@@ -295,7 +315,17 @@ pub fn execute_jobs(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Resu
             } else if rows.is_empty() {
                 "jobs: no recent jobs".to_string()
             } else {
-                Table::new(rows).to_string()
+                let mut table = tabled::builder::Builder::default();
+                table.push_record(["command", "cwd", "exit_code", "duration_ms"]);
+                for row in rows {
+                    table.push_record([
+                        row.command.clone(),
+                        row.cwd.clone(),
+                        row.exit_code.to_string(),
+                        row.duration_ms.to_string(),
+                    ]);
+                }
+                table.build().to_string()
             };
             ctx.write_stdout(&output)?;
         }

@@ -561,10 +561,10 @@ mod tests {
     }
 }
 
-#[derive(serde::Serialize, tabled::Tabled)]
+#[derive(serde::Serialize)]
 pub(crate) struct RecentJob {
-    command: String,
-    cwd: String,
+    pub(crate) command: String,
+    pub(crate) cwd: String,
     pub(crate) exit_code: i32,
-    duration_ms: u64,
+    pub(crate) duration_ms: u64,
 }

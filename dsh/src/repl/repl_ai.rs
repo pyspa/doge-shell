@@ -87,11 +87,25 @@ impl<'a> Repl<'a> {
         .unwrap_or_default();
 
         let command_time = self.state.last_command_time;
-        if let Some(fix) = DeterministicQuickFixProvider
-            .suggest(&command, status, &output)
-            .into_iter()
-            .next()
-        {
+        // Only the most recent block can identify this run. The diagnostic
+        // fallback above can include output from an older invocation.
+        let rust_fix = self
+            .shell
+            .environment
+            .read()
+            .session_output_state
+            .command_blocks
+            .get(1)
+            .filter(|block| block.command == command && block.exit_code == status)
+            .and_then(|block| {
+                dsh_types::quick_fix::rust_test_fix(block, std::env::current_dir().ok().as_deref())
+            });
+        if let Some(fix) = rust_fix.or_else(|| {
+            DeterministicQuickFixProvider
+                .suggest(&command, status, &output)
+                .into_iter()
+                .next()
+        }) {
             let _ = self.ai_ui.ai_tx.send(AiEvent::AutoFix(AutoFixSuggestion {
                 replacement: fix.replacement,
                 title: Some(fix.title),

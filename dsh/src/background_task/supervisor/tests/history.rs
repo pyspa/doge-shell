@@ -196,3 +196,37 @@ fn eleventh_result_evicts_oldest_and_preserves_display_flags() {
     assert!(!tail.contains('\u{fffd}'));
     assert!(tail.len() <= OUTPUT_LIMIT + 1);
 }
+
+#[test]
+fn measurement_distinguishes_zero_from_missing_on_both_surfaces() {
+    let root = tempfile::tempdir().unwrap();
+    for (reported, requests, unknown, expected) in [
+        (true, 2, 0, "measured"),
+        (true, 2, 1, "partial"),
+        (true, 2, 2, "unknown"),
+        (false, 0, 0, "unknown"),
+        (true, 0, 0, "unknown"),
+    ] {
+        let mut shell = Shell::new(Environment::new_isolated());
+        let task = handle(root.path());
+        {
+            let mut inner = task.shared.inner.lock();
+            if reported {
+                inner.record_tokens(0, requests, unknown, 1);
+            }
+            inner.task.complete(2);
+            inner.completed_ok = Some(true);
+        }
+        shell.background_task = Some(task);
+        let status: serde_json::Value =
+            serde_json::from_str(&cli(&mut shell, "status", true)).unwrap();
+        let history: serde_json::Value =
+            serde_json::from_str(&cli(&mut shell, "history", true)).unwrap();
+        for value in [&status, &history[0]] {
+            assert_eq!(value["token_measurement"], expected);
+            assert_eq!(value["requests"], requests);
+            assert_eq!(value["unknown_usage_requests"], unknown);
+            assert_eq!(value["tokens_reported"], reported);
+        }
+    }
+}

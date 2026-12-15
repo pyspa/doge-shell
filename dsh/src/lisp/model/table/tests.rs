@@ -405,6 +405,28 @@ fn test_table_group_by_a_column_already_named_count_does_not_collide() {
 }
 
 #[test]
+fn count_by_uses_generated_count_and_preserves_ties() {
+    let table =
+        Table::from_json(r#"[{"count":"b"},{"count":"a"},{"count":"z"},{"count":"a"}]"#).unwrap();
+    let counted = table.count_by("count");
+    assert_eq!(counted.columns, ["count", "count_"]);
+    assert_eq!(counted.len(), 3);
+    for (row, (key, n)) in counted.rows.iter().zip([("a", 2), ("b", 1), ("z", 1)]) {
+        assert_eq!(row.get("count"), Some(&Value::String(key.into())));
+        assert_eq!(row.get("count_"), Some(&Value::Int(IntType::from(n))));
+    }
+}
+
+#[test]
+fn count_by_empty_table_preserves_generated_schema() {
+    for (key, name) in [("count", "count_"), ("COUNT", "count"), ("count_", "count")] {
+        let counted = Table::new(vec![key.into()]).count_by(key);
+        assert_eq!(counted.columns, [key, name]);
+        assert!(counted.rows.is_empty());
+    }
+}
+
+#[test]
 fn test_table_sum_avg_min_max() {
     let json = r#"[{"cpu": 10}, {"cpu": 20.5}, {"cpu": 30}]"#;
     let table = Table::from_json(json).unwrap();

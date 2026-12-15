@@ -1559,6 +1559,24 @@ async fn structured_columns_replace_only_the_current_column() {
             "ps aux |: head | where cp§old > 1 | tail",
             "ps aux |: head | where cpu > 1 | tail",
         ),
+        (
+            "",
+            "ps aux |: rename cpu usage | sort -usa§",
+            "ps aux |: rename cpu usage | sort -usage",
+        ),
+        (
+            "ps aux |:\n",
+            "  RENAME CPU Usage | distinct usage | SORT -USA§",
+            "  RENAME CPU Usage | distinct usage | SORT -Usage",
+        ),
+        (
+            "",
+            "ps aux |: rename cp§ usage",
+            "ps aux |: rename cpu usage",
+        ),
+        ("", "ps aux |: distinct cp§", "ps aux |: distinct cpu"),
+        ("", "ps aux |: group-by cp§", "ps aux |: group-by cpu"),
+        ("", "ps aux |: count-by cp§", "ps aux |: count-by cpu"),
         ("", "ps aux |: where cp§", "ps aux |: where cpu"),
         ("", "ls -l |: sort -si§", "ls -l |: sort -size"),
         ("", "ls -l |: select name si§", "ls -l |: select name size"),
@@ -1606,6 +1624,16 @@ async fn structured_columns_never_fall_back() {
         "ps aux |: select cpu cpu | sort cp",
         "ps aux |: select pid | select cpu | sort cp",
         "ps aux |: where cpu > | sort cp",
+        "ps aux |: rename cpu usage | select cp",
+        "ps aux |: rename cpu PID | sort p",
+        "ps aux |: rename cpu pid | sort p",
+        "ps aux |: rename cpu | sort cp",
+        "ps aux |: rename cpu us",
+        "ps aux |: rename cpu Count | group-by Count | sort c",
+        "ps aux |: distinct missing | select cp",
+        "ps aux |: group-by user | sort cp",
+        "ps aux |: count-by user | count | select c",
+        "docker ps |: distinct name | select na",
         "ps aux |: unknown | sort cp",
         "ps aux |: head | | sort cp",
         "ps aux |: tail | where pid > cp",
@@ -1675,6 +1703,53 @@ async fn structured_columns_preserve_projection_order_and_types() {
     assert_eq!(items[0].get_display_name(), "command");
     assert_eq!(items[1].get_display_name(), "cpu");
     assert_eq!(items[1].get_description(), Some("percent"));
+}
+
+#[tokio::test]
+async fn structured_columns_choose_renamed_sort_key_without_losing_dash() {
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    let input = "ps aux |: rename cpu usage | sort -us";
+    repl.input.reset(input.into());
+    let Some(columns::Request::Columns { items, range, .. }) =
+        columns::request(input, input.len(), 0, &repl)
+    else {
+        panic!("missing sort candidates")
+    };
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].get_display_name(), "user");
+    assert_eq!(items[1].get_display_name(), "usage");
+    assert_eq!(items[1].get_description(), Some("percent"));
+    apply_selection(
+        &mut repl,
+        input,
+        input.len(),
+        completion::CompletionSelection::Selected(items[1].get_display_name().to_string()),
+        move |text| (range, text),
+    );
+    assert_eq!(
+        repl.input.as_str(),
+        "ps aux |: rename cpu usage | sort -usage"
+    );
+}
+
+#[tokio::test]
+async fn structured_columns_follow_grouping_and_renaming() {
+    let mut shell = fixture_shell();
+    let repl = Repl::new(&mut shell);
+    for stage in ["group-by", "count-by"] {
+        let input = format!("ps aux |: rename CPU count | distinct pid | {stage} COUNT | select ");
+        let Some(columns::Request::Columns { items, .. }) =
+            columns::request(&input, input.len(), 0, &repl)
+        else {
+            panic!("missing columns for {stage}")
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].get_display_name(), "count");
+        assert_eq!(items[0].get_description(), Some("percent"));
+        assert_eq!(items[1].get_display_name(), "count_");
+        assert_eq!(items[1].get_description(), Some("int"));
+    }
 }
 
 #[tokio::test]

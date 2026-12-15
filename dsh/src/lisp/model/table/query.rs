@@ -251,11 +251,16 @@ impl Table {
         Ok(new_table)
     }
 
+    /// Only the key survives grouping. Its exact spelling determines the collision.
+    pub(crate) fn count_column_name(key: &str) -> &'static str {
+        if key == "count" { "count_" } else { "count" }
+    }
+
     /// Groups rows by the distinct values of `column`, returning a table
     /// with columns `[column, <count column>]` -- one row per distinct
     /// value, in first-seen order. The count column is named `"count"`
-    /// unless `column` is itself already called that, in which case a
-    /// unique variant (`"count_"`, `"count__"`, ...) is used instead --
+    /// unless `column` is itself already called that, in which case
+    /// `"count_"` is used instead --
     /// otherwise grouping by a column literally named `count` would give
     /// two columns the same name, and each row's `IndexMap` would silently
     /// keep only the second `set` (the computed count, discarding the
@@ -276,16 +281,12 @@ impl Table {
             }
         }
 
-        let mut count_column = "count".to_string();
-        while count_column == column {
-            count_column.push('_');
-        }
-
-        let mut new_table = Self::new(vec![column.to_string(), count_column.clone()]);
+        let count_column = Self::count_column_name(column);
+        let mut new_table = Self::new(vec![column.to_string(), count_column.to_string()]);
         for (value, count) in order.into_iter().zip(counts) {
             let mut record = Record::new();
             record.set(column.to_string(), value);
-            record.set(count_column.clone(), usize_to_int_value(count));
+            record.set(count_column.to_string(), usize_to_int_value(count));
             new_table.rows.push(record);
         }
         new_table
@@ -293,7 +294,8 @@ impl Table {
 
     /// `group_by` ordered by count, descending -- "what shows up most".
     pub fn count_by(&self, column: &str) -> Self {
-        self.group_by(column).order_by("count", false)
+        self.group_by(column)
+            .order_by(Self::count_column_name(column), false)
     }
 
     /// Sums every numeric cell in `column` using `Value`'s own numeric `+`,

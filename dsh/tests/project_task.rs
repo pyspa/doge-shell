@@ -62,6 +62,7 @@ fn go_tasks_use_nearest_module_and_forward_flags() {
         }
     }
     assert!(!child.join("ran").exists());
+    assert_eq!(run("task --source go test").status.code(), Some(42));
     assert_eq!(run("task go:test -- -race").status.code(), Some(42));
     assert_eq!(
         fs::read_to_string(child.join("ran")).unwrap(),

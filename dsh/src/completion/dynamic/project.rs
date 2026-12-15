@@ -154,16 +154,12 @@ impl DynamicCompletionProvider {
             }
         };
 
+        let source = task_source(parsed_command_line);
         tasks
             .into_iter()
-            .filter(|task| {
-                parsed_command_line.raw_args.windows(2).all(|pair| {
-                    !matches!(pair[0].as_str(), "-s" | "--source") || pair[1] == task.source
-                })
-            })
             .filter(|task| sources.contains(&task.source.as_str()))
             .filter_map(|task| {
-                let text = candidate_text_for_task(&task, candidate_text);
+                let text = task_text(&task, candidate_text, source)?;
                 matches_prefix(current_token, &text).then_some((task, text))
             })
             .map(|(task, text)| EnhancedCandidate {
@@ -195,11 +191,15 @@ impl DynamicCompletionProvider {
             }
         };
 
+        let source = task_source(parsed_command_line);
         tasks
             .into_iter()
-            .filter(|task| matches_prefix(current_token, &task.name))
-            .map(|task| EnhancedCandidate {
-                text: task.name,
+            .filter_map(|task| {
+                let text = task_text(&task, ProjectTaskCandidateText::Name, source)?;
+                matches_prefix(current_token, &text).then_some((task, text))
+            })
+            .map(|(task, text)| EnhancedCandidate {
+                text,
                 description: Some(format_task_description(&task.source, &task.command)),
                 candidate_type: CandidateType::Argument,
                 priority: 90,
@@ -424,6 +424,29 @@ fn candidate_text_for_scope(scope: Option<&str>) -> ProjectTaskCandidateText {
     match scope {
         Some("nx.run") => ProjectTaskCandidateText::NxRunArgument,
         _ => ProjectTaskCandidateText::Name,
+    }
+}
+
+fn task_source(parsed: &ParsedCommandLine) -> Option<&str> {
+    if parsed.command != "task" {
+        return None;
+    }
+    parsed
+        .raw_args
+        .windows(2)
+        .take_while(|pair| pair[0] != "--")
+        .find(|pair| matches!(pair[0].as_str(), "-s" | "--source"))
+        .map(|pair| pair[1].as_str())
+}
+
+fn task_text(
+    task: &task::TaskInfo,
+    mode: ProjectTaskCandidateText,
+    source: Option<&str>,
+) -> Option<String> {
+    match source {
+        Some(source) => (task.source == source).then(|| task.name.clone()),
+        None => Some(candidate_text_for_task(task, mode)),
     }
 }
 

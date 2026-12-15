@@ -154,11 +154,12 @@ impl DynamicCompletionProvider {
             }
         };
 
+        let source = task_source(parsed_command_line);
         tasks
             .into_iter()
             .filter(|task| sources.contains(&task.source.as_str()))
             .filter_map(|task| {
-                let text = candidate_text_for_task(&task, candidate_text);
+                let text = task_text(&task, candidate_text, source)?;
                 matches_prefix(current_token, &text).then_some((task, text))
             })
             .map(|(task, text)| EnhancedCandidate {
@@ -190,11 +191,15 @@ impl DynamicCompletionProvider {
             }
         };
 
+        let source = task_source(parsed_command_line);
         tasks
             .into_iter()
-            .filter(|task| matches_prefix(current_token, &task.name))
-            .map(|task| EnhancedCandidate {
-                text: task.name,
+            .filter_map(|task| {
+                let text = task_text(&task, ProjectTaskCandidateText::Name, source)?;
+                matches_prefix(current_token, &text).then_some((task, text))
+            })
+            .map(|(task, text)| EnhancedCandidate {
+                text,
                 description: Some(format_task_description(&task.source, &task.command)),
                 candidate_type: CandidateType::Argument,
                 priority: 90,
@@ -388,7 +393,7 @@ pub(super) fn completion_config(
         "turbo" => Some(TURBO_PROJECT_TASK_SOURCES),
         "nx" => Some(NX_PROJECT_TASK_SOURCES),
         "mise" => Some(MISE_PROJECT_TASK_SOURCES),
-        "task" => Some(TASKFILE_PROJECT_TASK_SOURCES),
+        "task" => Some(&["taskfile", "go"][..]),
         "just" => Some(JUST_PROJECT_TASK_SOURCES),
         "make" => Some(MAKE_PROJECT_TASK_SOURCES),
         "gradle" | "gradlew" => Some(GRADLE_PROJECT_TASK_SOURCES),
@@ -422,11 +427,39 @@ fn candidate_text_for_scope(scope: Option<&str>) -> ProjectTaskCandidateText {
     }
 }
 
+fn task_source(parsed: &ParsedCommandLine) -> Option<&str> {
+    if parsed.command != "task" {
+        return None;
+    }
+    let mut args = parsed.raw_args.iter().map(String::as_str);
+    let mut source = None;
+    while let Some(arg) = args.next() {
+        match arg {
+            "--" => break,
+            "-s" | "--source" => source = args.next(),
+            _ => {}
+        }
+    }
+    source
+}
+
+fn task_text(
+    task: &task::TaskInfo,
+    mode: ProjectTaskCandidateText,
+    source: Option<&str>,
+) -> Option<String> {
+    match source {
+        Some(source) => (task.source == source).then(|| task.name.clone()),
+        None => Some(candidate_text_for_task(task, mode)),
+    }
+}
+
 pub(super) fn candidate_text_for_task(
     task: &task::TaskInfo,
     candidate_text: ProjectTaskCandidateText,
 ) -> String {
     match candidate_text {
+        ProjectTaskCandidateText::Name if task.source == "go" => task.id.clone(),
         ProjectTaskCandidateText::Name => task.name.clone(),
         ProjectTaskCandidateText::NxRunArgument => task
             .command

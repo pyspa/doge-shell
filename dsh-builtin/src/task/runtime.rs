@@ -196,6 +196,10 @@ const TOP_LEVEL_MARKERS: &[&str] = &[
 
 const DESCENDANT_MARKERS: &[&str] = &["project.json", "package.json", "mise.toml", ".mise.toml"];
 
+pub(super) fn go_module(root: &Path) -> Option<&Path> {
+    root.ancestors().find(|dir| dir.join("go.mod").is_file())
+}
+
 /// Compute the canonical signature without running any provider.
 pub fn discovery_signature(
     project_root: &Path,
@@ -215,6 +219,9 @@ pub(super) fn discovery_signature_at(
 ) -> TaskDiscoverySignature {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     "dogesh-task-discovery-v1".hash(&mut hasher);
+    if source_enabled(sources, "go") {
+        go_module(project_root).hash(&mut hasher);
+    }
     runtime.cache_scope.hash(&mut hasher);
     match sources {
         Some(sources) => {

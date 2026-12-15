@@ -3628,3 +3628,34 @@ async fn constrained_slots_stop_before_untyped_external_fallback() {
             .any(|c| c.text == "zz-only-external")
     );
 }
+
+#[tokio::test]
+async fn go_task_completion_respects_source_and_make_silent() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("go.mod"), "module example").unwrap();
+    fs::write(dir.path().join("Makefile"), "build-make:\n\t@echo done\n").unwrap();
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"scripts":{"test-npm":"echo ok"}}"#,
+    )
+    .unwrap();
+    let mut engine = IntegratedCompletionEngine::new(Environment::new());
+    engine.initialize_command_completion().unwrap();
+    wait_for_candidate(&engine, "task go:t", dir.path(), "go:test").await;
+    for input in [
+        "task --source go te",
+        "task -s go te",
+        "task --source npm -s go te",
+    ] {
+        let result = wait_for_candidate(&engine, input, dir.path(), "test").await;
+        assert!(
+            !result
+                .candidates
+                .iter()
+                .any(|c| c.text == "test-npm" || c.text == "go:test"),
+            "{input}: {:?}",
+            result.candidates
+        );
+    }
+    wait_for_candidate(&engine, "make -s bu", dir.path(), "build-make").await;
+}

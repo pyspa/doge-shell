@@ -86,23 +86,7 @@ struct Shared {
     secrets: Vec<String>,
 }
 
-impl Inner {
-    fn record_tokens(&mut self, tokens: u64, requests: u64, unknown: u64, elapsed: u64) {
-        self.tokens_reported = true;
-        self.requests = requests;
-        self.unknown_usage_requests = unknown;
-        self.task.record_usage(0, tokens, 0, elapsed);
-    }
-    fn token_measurement(&self) -> &'static str {
-        if !self.tokens_reported || self.requests <= self.unknown_usage_requests {
-            "unknown"
-        } else if self.unknown_usage_requests > 0 {
-            "partial"
-        } else {
-            "measured"
-        }
-    }
-}
+mod measurement;
 
 fn active(status: TaskStatus) -> bool {
     matches!(status, TaskStatus::Running | TaskStatus::InputRequired)

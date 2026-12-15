@@ -500,6 +500,10 @@ fn command_dispatches_selected_task_through_shell_without_duplicate_sh() {
 fn forwards_arguments_after_separator_with_shell_quoting() {
     let task = Task::test("npm", "test", "npm run test");
     assert_eq!(
+        task_execution_command(&task, &["--".into(), "".into()]),
+        "cd /tmp && npm run test -- ''"
+    );
+    assert_eq!(
         task_execution_command(&task, &["--watch".to_string(), "two words".to_string()]),
         "cd /tmp && npm run test -- --watch 'two words'"
     );

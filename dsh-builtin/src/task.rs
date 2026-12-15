@@ -245,18 +245,10 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         .unwrap_or_default();
 
     if let Some(item) = selected.first() {
-        // Downcast back to Task - but SkimItem logic handles output()
-        let command = item.output().to_string();
-        // Print what we run
-        let _ = ctx.write_stdout(&format!("Running: {}", command));
-
-        match crate::dispatch_shell_command(ctx, proxy, command) {
-            Ok(_) => ExitStatus::ExitedWith(0),
-            Err(e) => {
-                let _ = ctx.write_stderr(&format!("Execution failed: {}", e));
-                ExitStatus::ExitedWith(1)
-            }
-        }
+        let Some(task) = item.as_ref().as_any().downcast_ref::<Task>() else {
+            return ExitStatus::ExitedWith(1);
+        };
+        execute_task(ctx, task, &opts.forward_args, proxy)
     } else {
         ExitStatus::ExitedWith(0)
     }
@@ -433,6 +425,11 @@ fn print_tasks(ctx: &Context, tasks: &[&Task], json: bool) -> ExitStatus {
     ExitStatus::ExitedWith(0)
 }
 
+/// A completed child, distinct from a failure to launch the interpreter.
+#[derive(Debug, thiserror::Error)]
+#[error("Command exited with status: {0}")]
+pub struct ChildExit(pub std::process::ExitStatus);
+
 fn execute_task(
     ctx: &Context,
     task: &Task,
@@ -447,6 +444,14 @@ fn execute_task(
     match crate::dispatch_shell_command(ctx, proxy, command) {
         Ok(_) => ExitStatus::ExitedWith(0),
         Err(e) => {
+            if let Some(ChildExit(status)) = e.downcast_ref::<ChildExit>() {
+                use std::os::unix::process::ExitStatusExt;
+                return ExitStatus::ExitedWith(
+                    status
+                        .code()
+                        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
+                );
+            }
             let _ = ctx.write_stderr(&format!("Execution failed: {}", e));
             ExitStatus::ExitedWith(1)
         }
@@ -454,6 +459,10 @@ fn execute_task(
 }
 
 fn task_execution_command(task: &Task, forward_args: &[String]) -> String {
+    let forward_args = match forward_args {
+        [sep, rest @ ..] if task.source == "npm" && sep == "--" => rest,
+        args => args,
+    };
     let args = forward_args
         .iter()
         .map(|arg| shell_quote(arg))
@@ -474,9 +483,10 @@ fn task_execution_command(task: &Task, forward_args: &[String]) -> String {
 }
 
 fn shell_quote(value: &str) -> String {
-    if value
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | ':'))
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | ':'))
     {
         value.to_string()
     } else {

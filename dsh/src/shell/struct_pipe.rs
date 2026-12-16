@@ -3,13 +3,8 @@
 //!
 //! `ps aux |: where cpu > 5 | select pid command` becomes
 //! `(table-select (table-where-cmp $_ "cpu" ">" 5) (list "pid" "command"))`.
-//! This is pure text-in, text-out: no terminal, no Lisp engine, nothing that
-//! needs a running shell. It runs once per `struct_pipe_dsl` match at parse
-//! time (see `dsh/src/shell/parse.rs`'s `Rule::struct_pipe_command` arm), so
-//! the desugared S-expression is what ends up in `Job::struct_pipe_exprs`,
-//! gets re-run verbatim by `blocks rerun`, and is what a `!` chat or
-//! `blocks show` would display -- there is no separate "original DSL text"
-//! kept anywhere.
+//! Planning records an optional input format on the job and lowers the
+//! remaining stages to Lisp without evaluating the command or its data.
 //!
 //! The Lisp reader's string literal has no escape syntax at all (see
 //! `dsh/src/lisp/parser.rs`'s `parse_string`: the first `"` after the
@@ -21,6 +16,40 @@ use std::fmt;
 
 pub(crate) mod completion;
 
+/// Explicit readers consume command stdout before the first Lisp expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum InputFormat {
+    Json,
+    Csv,
+    JsonLines,
+}
+
+impl InputFormat {
+    fn keyword(word: &str) -> Option<Self> {
+        match word.to_ascii_lowercase().as_str() {
+            "from-json" => Some(Self::Json),
+            "from-csv" => Some(Self::Csv),
+            "from-jsonl" => Some(Self::JsonLines),
+            _ => None,
+        }
+    }
+}
+
+/// A reader is a single bare keyword, so only its first separator matters.
+/// Leave all quoting and subsequent stages to the regular DSL parser.
+pub(super) fn plan_first_dsl(expr: &str) -> (Option<InputFormat>, String) {
+    let (head, rest) = expr
+        .split_once('|')
+        .map_or((expr, None), |(head, rest)| (head, Some(rest)));
+    if let Some(format) = InputFormat::keyword(head.trim()) {
+        return (
+            Some(format),
+            rest.map_or_else(|| "$_".into(), desugar_or_error_call),
+        );
+    }
+    (None, desugar_or_error_call(expr))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesugarError {
     /// The DSL text starts with `(` but pest's `lisp_expr` arm didn't match
@@ -31,6 +60,7 @@ pub enum DesugarError {
     EmptyStage,
     /// The first word of a stage is not a known DSL keyword.
     UnknownStage(String),
+    InvalidReader,
     /// A stage got the wrong number of words.
     WrongArgumentCount {
         stage: &'static str,
@@ -39,7 +69,9 @@ pub enum DesugarError {
     /// `where`'s operator word/symbol was not recognised.
     UnknownOperator(String),
     /// `>` `>=` `<` `<=` need a numeric, unquoted value.
-    ComparisonNeedsNumber { op: String },
+    ComparisonNeedsNumber {
+        op: String,
+    },
     /// `head`/`tail`'s count is not a non-negative integer.
     InvalidCount(String),
     /// A quote was opened but never closed.
@@ -57,9 +89,13 @@ impl fmt::Display for DesugarError {
                 "`|:` expression starts with '(' but its parentheses never balance"
             ),
             Self::EmptyStage => write!(f, "`|:` expression is empty"),
+            Self::InvalidReader => write!(
+                f,
+                "input readers take no arguments and must be the first stage"
+            ),
             Self::UnknownStage(word) => write!(
                 f,
-                "unknown `|:` stage '{word}' (expected one of: where, select, sort, head, tail, count, distinct, rename, group-by, count-by, sum, avg, min, max, to-json, to-csv)"
+                "unknown `|:` stage '{word}' (expected one of: from-json, from-csv, from-jsonl, where, select, sort, head, tail, count, distinct, rename, group-by, count-by, sum, avg, min, max, to-json, to-csv)"
             ),
             Self::WrongArgumentCount { stage, expected } => {
                 write!(f, "`{stage}` expects {expected}")
@@ -278,6 +314,7 @@ fn desugar_stage(tokens: &[Token], input: &str) -> Result<String, DesugarError> 
         "min" => desugar_unary_column(tokens, input, "table-min", "min"),
         "max" => desugar_unary_column(tokens, input, "table-max", "max"),
         "rename" => desugar_rename(tokens, input),
+        word if InputFormat::keyword(word).is_some() => Err(DesugarError::InvalidReader),
         other => Err(DesugarError::UnknownStage(other.to_string())),
     }
 }

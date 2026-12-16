@@ -577,3 +577,63 @@ stdout_contains = ["PARENT:1"]
 files = [
   { path = "2.txt", content_exact = "first\n" }
 ]
+
+[[case]]
+id = "pipeline.explicit-json"
+class = "dogesh"
+mode = "command"
+script = '''echo '[{"n":3},{"n":5}]' |: from-json | sum n'''
+[case.expect]
+status = 0
+stdout_exact = "8\n"
+stderr_exact = ""
+
+[[case]]
+id = "pipeline.explicit-csv"
+class = "dogesh"
+mode = "command"
+script = '''printf 'name,score\na,2\nb,10\n' |: from-csv | where score > 3 | select name | to-json'''
+[case.expect]
+status = 0
+stdout_exact = "[{\"name\":\"b\"}]\n"
+stderr_exact = ""
+
+[[case]]
+id = "pipeline.explicit-jsonl"
+class = "dogesh"
+mode = "command"
+script = '''printf '{"n":2}\n\n{"n":4}\n' |: from-jsonl | sum n'''
+[case.expect]
+status = 0
+stdout_exact = "6\n"
+stderr_exact = ""
+
+[[case]]
+id = "pipeline.struct-error-no-echo"
+class = "dogesh"
+mode = "command"
+script = '''echo private-input |: unknown-stage'''
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["Struct pipe error"]
+
+[[case]]
+id = "pipeline.invalid-jsonl-is-local"
+class = "dogesh"
+mode = "command"
+script = '''echo before; printf '{"x":1}\ninvalid\n' |: from-jsonl | count || echo rejected; echo after'''
+[case.expect]
+status = 0
+stdout_exact = "before\nrejected\nafter\n"
+stderr_contains = ["line 2"]
+
+[[case]]
+id = "pipeline.empty-jsonl-upstream-failure"
+class = "dogesh"
+mode = "command"
+script = "printf 'exit 7\\n' > empty.sh; {{SH}} empty.sh |: from-jsonl | count"
+[case.expect]
+status = 7
+stdout_exact = "0\n"
+stderr_exact = ""

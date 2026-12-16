@@ -67,7 +67,34 @@ An empty, incomplete or unsupported earlier stage, a scalar result, or
 ambiguous names such as `Count` and `count` stop completion.
 Tab offers neither the original columns nor file paths in that case.
 
-## JSON and CSV
+## Read JSON, CSV and JSON Lines
+
+Use one reader immediately after the first `|:`. It reads the command's
+stdout as UTF-8, skipping automatic output schemas and their extra arguments.
+Tab never runs the command to discover column names.
+
+```sh
+cat data.json |: from-json | select name | to-json
+cat users.csv |: from-csv | where age >= 18 | sort -age
+go test -json ./... |: from-jsonl | where Action is fail | select Package Test | to-json
+```
+
+- `from-json` accepts the same shapes as `json-parse`, including a single
+  object and arrays of objects or primitive values.
+- `from-csv` uses the first record as headers and the same numeric conversion
+  as `csv-parse`. Duplicate headers and inconsistent row lengths fail.
+- `from-jsonl` skips blank lines and requires one JSON object per remaining
+  line. Missing fields stay absent, as in a JSON array of objects.
+
+Explicit readers accept up to 8 MiB of stdout. Invalid or oversized input
+fails without printing the input or partial results. JSON Lines errors
+report the physical line number. The producer's stderr stays separate.
+If the producer exits nonzero with valid data, dogesh still prints the
+transformed result and preserves that exit status. An empty JSON Lines
+stream is an empty table, so `from-jsonl | count` prints `0`. A trailing
+`|>` records only the successfully transformed output.
+
+### Lisp equivalents
 
 Parse text with `json-parse` or `csv-parse` and serialize it with
 `json-stringify` or `csv-stringify`. With an `age` column in `users.csv`, the

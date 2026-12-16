@@ -93,6 +93,8 @@ pub struct PlannedJob {
     /// Separator after this job: None / && / ||.
     pub list_op: ListOp,
     pub capture_output: bool,
+    #[serde(default)]
+    pub struct_pipe_input: Option<super::struct_pipe::InputFormat>,
     pub struct_pipe_exprs: Vec<String>,
     pub subshell: SubshellType,
     /// Synthetic pipeline head (Smart Pipe previous output). `None` for

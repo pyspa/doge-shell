@@ -25,6 +25,17 @@ use async_spawn::{spawn_async_list_job, spawn_whole_plan_background};
 pub(crate) use plan_eval::{PlanEvaluationEnvironment, evaluate_plan_in};
 pub use subshell::execute_with_capture;
 
+fn save_capture(shell: &Shell, job: &Job, stdout: String, stderr: String, exit: i32) {
+    use dsh_types::output_history::OutputEntry;
+    let entry = OutputEntry::new(job.cmd.clone(), stdout, stderr, exit);
+    shell
+        .environment
+        .write()
+        .session_output_state
+        .output_history
+        .push(entry);
+}
+
 pub(crate) struct TitleGuard {
     active: bool,
 }
@@ -266,7 +277,13 @@ pub async fn eval_str(
                 &mut job,
                 had_dynamic,
                 crate::repl::confirmation::confirm_action,
-                crate::output_schema::lookup,
+                |argv| {
+                    if planned.struct_pipe_input.is_some() {
+                        None
+                    } else {
+                        crate::output_schema::lookup(argv)
+                    }
+                },
             )?;
             match decision {
                 AuthorizationDecision::Allow => {}
@@ -309,29 +326,13 @@ pub async fn eval_str(
                 job.foreground,
             );
 
-            // Handle capture mode with |>
-            if job.capture_output {
+            // Even malformed structured stages are runtime expressions.
+            // Evaluate them before |> can publish any output.
+            if job.capture_output && job.struct_pipe_exprs.is_empty() {
                 let (exit, stdout, stderr) = execute_with_capture(shell, ctx, &mut job).await?;
                 last_exit_code = exit;
 
-                // Save to output history
-                {
-                    use dsh_types::output_history::OutputEntry;
-                    let entry =
-                        OutputEntry::new(job.cmd.clone(), stdout.clone(), stderr.clone(), exit);
-                    shell
-                        .environment
-                        .write()
-                        .session_output_state
-                        .output_history
-                        .push(entry);
-                    debug!(
-                        "Captured output for '{}': {} bytes stdout, {} bytes stderr",
-                        job.cmd,
-                        stdout.len(),
-                        stderr.len()
-                    );
-                }
+                save_capture(shell, &job, stdout.clone(), stderr.clone(), exit);
 
                 // Also print to terminal
                 if !stdout.is_empty() {
@@ -359,7 +360,7 @@ pub async fn eval_str(
 
             // Handle struct_pipe mode with |: (Lisp expressions on command output)
             if !job.struct_pipe_exprs.is_empty() {
-                use crate::lisp::{Symbol, Value};
+                use crate::lisp::Value;
 
                 if !job.has_process() {
                     debug!("Struct pipe: no executable process, skipping");
@@ -374,8 +375,9 @@ pub async fn eval_str(
                 );
 
                 // Execute command through regular job launch path and capture output.
+                let input = planned.struct_pipe_input;
                 let (exit_code, output, stderr_output) =
-                    execute_with_capture(shell, ctx, &mut job).await?;
+                    subshell::capture_bytes(shell, ctx, &mut job, input.is_some()).await?;
                 last_exit_code = exit_code;
 
                 // Output stderr to terminal (struct_pipe only processes stdout)
@@ -384,8 +386,9 @@ pub async fn eval_str(
                     std::io::stderr().flush().ok();
                 }
 
-                // If command failed and no output, skip Lisp evaluation
-                if last_exit_code != 0 && output.is_empty() {
+                // Explicit readers decide whether empty input is valid (e.g.
+                // an empty JSON Lines stream still has a count of zero).
+                if input.is_none() && last_exit_code != 0 && output.is_empty() {
                     debug!("Struct pipe: command failed with no output, skipping Lisp eval");
                     if ctx.interactive {
                         enable_raw_mode().ok();
@@ -395,71 +398,21 @@ pub async fn eval_str(
                     continue;
                 }
 
-                // With a matching schema and a successful run, hand the Lisp side
-                // a typed table in `$_`. Parse failures fall back to the plain
-                // string: a schema must never break the pipeline.
-                let table = (last_exit_code == 0)
-                    .then_some(schema_spec.as_ref())
-                    .flatten()
-                    .and_then(
-                        |spec| match crate::output_schema::parse_with_spec(spec, &output) {
-                            Ok(table) => Some(table),
-                            Err(err) => {
-                                debug!("Struct pipe: schema parse failed, using raw string: {err}");
-                                None
-                            }
-                        },
-                    );
-
-                // `$RAW` is the raw text of *this* command. The Lisp root
-                // environment outlives the pipeline, so it is rebound on every run
-                // — leaving a previous command's output in place would silently
-                // feed stale data to a later `|:`.
-                {
-                    let engine = shell.lisp_engine.borrow();
-                    engine
-                        .env
-                        .borrow_mut()
-                        .define(Symbol::from("$RAW"), Value::String(output.clone()));
-                }
-
-                // Evaluate Lisp expressions in sequence, passing output through $_
-                let mut current_value = match table {
-                    Some(table) => {
-                        Value::Table(crate::lisp::TableRc::new(std::cell::RefCell::new(table)))
+                let schema = schema_spec.as_ref().filter(|_| exit_code == 0);
+                match struct_pipe::evaluate(shell, output, input, schema, &job.struct_pipe_exprs) {
+                    Ok(value) if value == Value::NIL => {}
+                    Ok(value) if job.capture_output => {
+                        let rendered = format!("{value}\n");
+                        print!("{rendered}");
+                        save_capture(shell, &job, rendered, stderr_output, exit_code);
                     }
-                    None => Value::String(output),
-                };
-
-                for lisp_expr in &job.struct_pipe_exprs {
-                    debug!("Struct pipe: evaluating Lisp expression: {}", lisp_expr);
-
-                    // Bind $_ to current value
-                    {
-                        let engine = shell.lisp_engine.borrow();
-                        engine
-                            .env
-                            .borrow_mut()
-                            .define(Symbol::from("$_"), current_value.clone());
-                    }
-
-                    // Evaluate the Lisp expression
-                    match shell.lisp_engine.borrow().run(lisp_expr) {
-                        Ok(result) => {
-                            debug!("Struct pipe: Lisp result: {:?}", result);
-                            current_value = result;
-                        }
-                        Err(e) => {
-                            eprintln!("Struct pipe error: {}", e);
+                    Ok(value) => println!("{value}"),
+                    Err(err) => {
+                        eprintln!("Struct pipe error: {err}");
+                        if exit_code == 0 || input.is_none() {
                             last_exit_code = 1;
-                            break;
                         }
                     }
-                }
-
-                // Print final result (unless it's NIL)
-                if current_value != Value::NIL {
-                    println!("{}", current_value);
                 }
 
                 // Execute post-exec hooks

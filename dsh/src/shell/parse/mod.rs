@@ -206,6 +206,7 @@ fn empty_job(source: String, ctx: &ParseContext) -> PlannedJob {
         stages: Vec::new(),
         list_op: ListOp::None,
         capture_output: false,
+        struct_pipe_input: None,
         struct_pipe_exprs: Vec::new(),
         subshell,
         pipeline_source: None,
@@ -670,22 +671,25 @@ fn build_jobs(ctx: &mut ParseContext, pair: Pair<Rule>, jobs: &mut Vec<PlannedJo
                 }
             }
             Rule::struct_pipe_command => {
+                if jobs.is_empty() {
+                    let mut job = empty_job(job_str.clone(), ctx);
+                    mark_nested_job(&mut job, ctx);
+                    jobs.push(job);
+                }
+                let job = jobs.last_mut().expect("structured pipeline has a job");
                 for expr_pair in inner_pair.into_inner() {
+                    let expr = expr_pair.as_str();
                     let lisp_expr = match expr_pair.as_rule() {
-                        Rule::lisp_expr => expr_pair.as_str().to_string(),
-                        Rule::struct_pipe_dsl => {
-                            struct_pipe::desugar_or_error_call(expr_pair.as_str())
+                        Rule::lisp_expr => expr.to_string(),
+                        Rule::struct_pipe_dsl if job.struct_pipe_exprs.is_empty() => {
+                            let (input, lisp) = struct_pipe::plan_first_dsl(expr);
+                            job.struct_pipe_input = input;
+                            lisp
                         }
+                        Rule::struct_pipe_dsl => struct_pipe::desugar_or_error_call(expr),
                         _ => continue,
                     };
-                    if let Some(job) = jobs.last_mut() {
-                        job.struct_pipe_exprs.push(lisp_expr);
-                    } else {
-                        let mut job = empty_job(job_str.clone(), ctx);
-                        mark_nested_job(&mut job, ctx);
-                        job.struct_pipe_exprs.push(lisp_expr);
-                        jobs.push(job);
-                    }
+                    job.struct_pipe_exprs.push(lisp_expr);
                 }
             }
             _ => {

@@ -503,3 +503,21 @@ fn test_table_csv_roundtrip() {
     assert!(output_csv.contains("Alice,30,true"));
     assert!(output_csv.contains("Bob,25.5,false"));
 }
+
+#[test]
+fn json_lines_matches_json_array_for_sparse_typed_records() {
+    let a = r#"{"n":2,"ok":true,"items":[1,2],"id":"007"}"#;
+    let b = r#"{"n":1.25,"extra":null,"obj":{"key":"value"}}"#;
+    let table = Table::from_json_lines(&format!("\r\n{a}\r\n  \n{b}")).unwrap();
+    let array = Table::from_json(&format!("[{a},{b}]")).unwrap();
+    assert_eq!(table.columns, array.columns);
+    // Lisp maps compare by identity. Compare the serialized cell values.
+    assert_eq!(table.to_json(), array.to_json());
+    assert!(matches!(table.rows[0].get("n"), Some(Value::Int(_))));
+    assert!(matches!(table.rows[1].get("n"), Some(Value::Float(_))));
+    assert!(table.rows[1].get("id").is_none());
+    assert_eq!(Table::from_json_lines("  \n\r\n").unwrap(), Table::empty());
+    for bad in ["null", "42", "false", r#""text""#, "[]", "{} {}", "{"] {
+        assert_eq!(Table::from_json_lines(&format!("{a}\n\n{bad}")), Err(3));
+    }
+}

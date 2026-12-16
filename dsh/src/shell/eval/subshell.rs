@@ -17,19 +17,46 @@ pub async fn execute_with_capture(
     ctx: &Context,
     job: &mut Job,
 ) -> Result<(i32, String, String)> {
+    let (status, stdout, stderr) = capture_bytes(shell, ctx, job, false).await?;
+    Ok((
+        status,
+        String::from_utf8_lossy(&stdout).into_owned(),
+        stderr,
+    ))
+}
+
+pub(super) const INPUT_LIMIT: usize = 8 * 1024 * 1024;
+
+/// Explicit readers require complete UTF-8 and must not parse a truncated prefix.
+pub(super) async fn capture_bytes(
+    shell: &mut Shell,
+    ctx: &Context,
+    job: &mut Job,
+    explicit_input: bool,
+) -> Result<(i32, Vec<u8>, String)> {
     use crate::process::io::cloexec_pipe;
     use libc::STDOUT_FILENO;
-    use nix::unistd::close;
     use std::fs::File;
     use std::io::Read;
-    use std::os::fd::{FromRawFd, IntoRawFd, RawFd};
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::thread;
 
-    fn spawn_pipe_reader(fd: RawFd) -> thread::JoinHandle<std::io::Result<Vec<u8>>> {
+    fn spawn_pipe_reader(
+        fd: OwnedFd,
+        bounded: bool,
+    ) -> thread::JoinHandle<std::io::Result<Vec<u8>>> {
         thread::spawn(move || {
-            let mut file = unsafe { File::from_raw_fd(fd) };
+            let mut file = File::from(fd);
             let mut buf = Vec::new();
-            file.read_to_end(&mut buf)?;
+            if bounded {
+                // Keep one overflow byte, then drain to EOF so writers can finish.
+                file.by_ref()
+                    .take(INPUT_LIMIT as u64 + 1)
+                    .read_to_end(&mut buf)?;
+                std::io::copy(&mut file, &mut std::io::sink())?;
+            } else {
+                file.read_to_end(&mut buf)?;
+            }
             Ok(buf)
         })
     }
@@ -37,32 +64,33 @@ pub async fn execute_with_capture(
     fn join_pipe_reader(
         handle: thread::JoinHandle<std::io::Result<Vec<u8>>>,
         name: &str,
-    ) -> Result<String> {
-        let bytes = handle
+    ) -> Result<Vec<u8>> {
+        handle
             .join()
             .map_err(|_| anyhow!("{} reader thread panicked", name))?
-            .with_context(|| format!("Failed to read {} capture stream", name))?;
-        Ok(String::from_utf8_lossy(&bytes).to_string())
+            .with_context(|| format!("Failed to read {} capture stream", name))
     }
 
     let (stdout_read, stdout_write) =
         cloexec_pipe().context("failed to create stdout capture pipe")?;
-    let (stderr_read, stderr_write) =
-        cloexec_pipe().context("failed to create stderr capture pipe")?;
-
-    let stdout_read_fd = stdout_read.into_raw_fd();
-    let stdout_write_fd = stdout_write.into_raw_fd();
-    let stderr_read_fd = stderr_read.into_raw_fd();
-    let stderr_write_fd = stderr_write.into_raw_fd();
-
-    // Drain capture streams concurrently to avoid pipe-buffer deadlocks on large output.
-    let stdout_reader = spawn_pipe_reader(stdout_read_fd);
-    let stderr_reader = spawn_pipe_reader(stderr_read_fd);
+    // Explicit readers leave stderr connected to the caller. All other
+    // captures still drain both streams concurrently.
+    let stderr_pipe = if explicit_input {
+        None
+    } else {
+        Some(cloexec_pipe().context("failed to create stderr capture pipe")?)
+    };
+    let stdout_reader = spawn_pipe_reader(stdout_read, explicit_input);
 
     let mut capture_ctx = ctx.clone();
     capture_ctx.outfile = STDOUT_FILENO;
-    capture_ctx.errfile = stderr_write_fd;
-    capture_ctx.captured_out = Some(stdout_write_fd);
+    let (stderr_reader, stderr_write) = stderr_pipe
+        .map(|(read, write)| {
+            capture_ctx.errfile = write.as_raw_fd();
+            (spawn_pipe_reader(read, false), write)
+        })
+        .unzip();
+    capture_ctx.captured_out = Some(stdout_write.as_raw_fd());
     capture_ctx.pid = None;
     capture_ctx.pgid = None;
     capture_ctx.process_count = 0;
@@ -118,11 +146,15 @@ pub async fn execute_with_capture(
     }
 
     // Ensure writer ends are closed in parent so reader threads can finish.
-    let _ = close(stdout_write_fd);
-    let _ = close(stderr_write_fd);
+    drop(stdout_write);
+    drop(stderr_write);
 
     let stdout = join_pipe_reader(stdout_reader, "stdout")?;
-    let stderr = join_pipe_reader(stderr_reader, "stderr")?;
+    let stderr = stderr_reader
+        .map(|reader| join_pipe_reader(reader, "stderr"))
+        .transpose()?
+        .unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&stderr).into_owned();
 
     let state = match launch_result? {
         JobLaunchOutcome::Process(state) => state,

@@ -51,6 +51,12 @@ impl Input {
 
         // color_ranges is already sorted by start position in compute_color_ranges
         for &(start, end, color_type) in color_ranges {
+            if start < last_end || start >= end {
+                continue;
+            }
+            let Some(colored_text) = input_str.get(start..end) else {
+                continue;
+            };
             // Add any uncolored text before this range
             if start > last_end {
                 let prefix = &input_str[last_end..start];
@@ -63,7 +69,6 @@ impl Input {
             }
 
             // Add the colored text for this range
-            let colored_text = &input_str[start..end];
             let color = match color_type {
                 ColorType::CommandExists => self.config.command_exists_color,
                 ColorType::CommandNotExists => self.config.command_not_exists_color,
@@ -98,7 +103,7 @@ impl Input {
             }
 
             // Update the last processed position
-            last_end = end.max(last_end);
+            last_end = end;
         }
 
         // Add any remaining uncolored text after the last range
@@ -172,5 +177,30 @@ fn write_suffix(out: &mut impl Write, suffix: &str, color: Color) {
             out.write_all(b"\r\n").ok();
         }
         write!(out, "{}", line.with(color)).ok();
+    }
+}
+
+#[test]
+fn stability_color_ranges() {
+    use crossterm::style::Stylize;
+    let mut input = Input::new(InputConfig::default());
+    input.reset("a日🐕".into());
+    let expected = format!(
+        "{}{}",
+        "a".with(input.config.error_color),
+        "日🐕".with(input.config.fg_color)
+    );
+    for invalid in [(0, 1), (0, 4), (4, 1), (2, 4), (1, 3), (9, 10), (4, 4)] {
+        let mut buf = Vec::new();
+        input
+            .write_colored_ranges_to(
+                &mut buf,
+                &[
+                    (0, 1, ColorType::Error),
+                    (invalid.0, invalid.1, ColorType::Argument),
+                ],
+            )
+            .unwrap();
+        assert_eq!(buf, expected.as_bytes());
     }
 }

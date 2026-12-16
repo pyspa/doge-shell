@@ -78,21 +78,8 @@ impl Output {
         self.total = self.total.saturating_add(bytes.len());
     }
 }
-fn reader(mut pipe: impl Read + Send + 'static) -> Arc<Mutex<Output>> {
-    let output = Arc::new(Mutex::new(Output::default()));
-    let dest = output.clone();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        while let Ok(n) = pipe.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            dest.lock().push(&buf[..n]);
-        }
-        dest.lock().eof = true;
-    });
-    output
-}
+mod capture;
+use capture::{PendingChild, Reader};
 struct Job {
     state: Arc<Mutex<Value>>,
     cancel: Arc<AtomicBool>,
@@ -134,9 +121,19 @@ impl AgentJobs {
 
     pub fn start(
         &mut self,
+        command: Command,
+        timeout: Duration,
+        config: Option<tempfile::NamedTempFile>,
+    ) -> Result<String> {
+        self.start_with(command, timeout, config, &mut capture::spawn)
+    }
+
+    fn start_with(
+        &mut self,
         mut command: Command,
         timeout: Duration,
         config: Option<tempfile::NamedTempFile>,
+        spawn: &mut capture::Spawn<'_>,
     ) -> Result<String> {
         if self.jobs.len() >= 32 {
             bail!("task job limit reached (32)");
@@ -146,53 +143,67 @@ impl AgentJobs {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        let mut child = command.spawn()?;
-        let stdout = reader(child.stdout.take().expect("piped stdout"));
-        let stderr = reader(child.stderr.take().expect("piped stderr"));
+        let mut pending = PendingChild(Some(command.spawn()?));
+        let child = pending.0.as_mut().expect("just spawned");
+        let pid = child.id();
+        let out = Reader::start(
+            child.stdout.take().expect("piped stdout"),
+            pid,
+            "agent-stdout",
+            spawn,
+        )?;
+        let err = Reader::start(
+            child.stderr.take().expect("piped stderr"),
+            pid,
+            "agent-stderr",
+            spawn,
+        )?;
+        let stdout = out.output.clone();
+        let stderr = err.output.clone();
         let state = Arc::new(Mutex::new(json!({"status":"running", "pid":child.id()})));
         let cancel = Arc::new(AtomicBool::new(false));
         let result = state.clone();
         let stop = cancel.clone();
-        let streams = [stdout.clone(), stderr.clone()];
-        let worker = std::thread::spawn(move || {
-            let _config = config;
-            let started = Instant::now();
-            let final_state = loop {
-                let cancelled = stop.load(Ordering::Relaxed);
-                let timed_out = started.elapsed() >= timeout;
-                if cancelled || timed_out {
-                    let _ = nix::sys::signal::killpg(
-                        nix::unistd::Pid::from_raw(child.id() as i32),
-                        nix::sys::signal::Signal::SIGKILL,
-                    );
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break json!({"status":if cancelled {"cancelled"} else {"timed_out"},"exit_code":null});
-                }
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        // A background descendant must not outlive the managed command.
+        let worker = spawn(
+            pid,
+            "agent-worker",
+            Box::new(move || {
+                let mut child = pending.take();
+                let _config = config;
+                let started = Instant::now();
+                let final_state = loop {
+                    let cancelled = stop.load(Ordering::Relaxed);
+                    let timed_out = started.elapsed() >= timeout;
+                    if cancelled || timed_out {
                         let _ = nix::sys::signal::killpg(
                             nix::unistd::Pid::from_raw(child.id() as i32),
                             nix::sys::signal::Signal::SIGKILL,
                         );
-                        break json!({"status":"exited","exit_code":status.code()});
-                    }
-                    Err(error) => {
                         let _ = child.kill();
                         let _ = child.wait();
-                        break json!({"status":"failed","error":error.to_string()});
+                        break json!({"status":if cancelled {"cancelled"} else {"timed_out"},"exit_code":null});
                     }
-                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                }
-            };
-            let drain_deadline = Instant::now() + Duration::from_secs(2);
-            while streams.iter().any(|stream| !stream.lock().eof) && Instant::now() < drain_deadline
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            *result.lock() = final_state;
-        });
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            // A background descendant must not outlive the managed command.
+                            let _ = nix::sys::signal::killpg(
+                                nix::unistd::Pid::from_raw(child.id() as i32),
+                                nix::sys::signal::Signal::SIGKILL,
+                            );
+                            break json!({"status":"exited","exit_code":status.code()});
+                        }
+                        Err(error) => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break json!({"status":"failed","error":error.to_string()});
+                        }
+                        Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                    }
+                };
+                capture::finish([out, err], Instant::now() + Duration::from_secs(2));
+                *result.lock() = final_state;
+            }),
+        )?;
         let id = uuid::Uuid::new_v4().to_string();
         let seq = self.next_seq;
         self.next_seq += 1;
@@ -406,6 +417,9 @@ mod tests {
         jobs.cancel(&id).unwrap();
         let result = jobs.snapshot(&id, 0, 4096).unwrap();
         assert_eq!(result["status"], "cancelled");
+        assert_eq!(result["stdout"], "ready");
+        assert_eq!(result["stdout_complete"], true);
+        assert_eq!(result["stderr_complete"], true);
         assert_eq!(result.get("exit_code"), Some(&Value::Null));
     }
     #[test]
@@ -425,6 +439,8 @@ mod tests {
             settle(&jobs, &id);
             let result = jobs.snapshot(&id, 0, 4096).unwrap();
             assert_eq!(result["status"], status);
+            assert_eq!(result["stdout_complete"], true);
+            assert_eq!(result["stderr_complete"], true);
             assert_eq!(result.get("exit_code"), Some(&code));
             jobs.cancel(&id).unwrap();
             assert_eq!(jobs.snapshot(&id, 0, 4096).unwrap(), result);
@@ -663,5 +679,42 @@ mod tests {
         assert!(out.bytes.is_empty());
         assert!(out.truncated);
         assert_eq!(out.total, 3);
+    }
+
+    #[test]
+    fn stability_failed_spawn_reaps_child_and_readers() {
+        for fail in ["agent-stdout", "agent-stderr", "agent-worker"] {
+            let mut jobs = AgentJobs::default();
+            let mut child = None;
+            let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let result = jobs.start_with(
+                shell_command("exec sleep 10"),
+                Duration::from_secs(20),
+                None,
+                &mut |pid, name, task| {
+                    child = Some(nix::unistd::Pid::from_raw(pid as i32));
+                    if name == fail {
+                        return Err(std::io::Error::other("spawn failure"));
+                    }
+                    let count = active.clone();
+                    count.fetch_add(1, Ordering::SeqCst);
+                    capture::spawn(
+                        pid,
+                        name,
+                        Box::new(move || {
+                            task();
+                            count.fetch_sub(1, Ordering::SeqCst);
+                        }),
+                    )
+                },
+            );
+            assert!(result.is_err());
+            assert!(jobs.jobs.is_empty());
+            assert_eq!(active.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                nix::sys::wait::waitpid(child.unwrap(), Some(nix::sys::wait::WaitPidFlag::WNOHANG)),
+                Err(nix::errno::Errno::ECHILD)
+            );
+        }
     }
 }

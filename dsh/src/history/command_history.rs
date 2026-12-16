@@ -273,6 +273,9 @@ pub struct HistoryQuery {
     pub text: Option<String>,
     pub scope: HistoryScope,
     pub status: HistoryStatusFilter,
+    /// Inclusive Unix seconds, resolved once when the search starts.
+    pub time_range: Option<std::ops::RangeInclusive<i64>>,
+    pub exit_code: Option<i32>,
     pub min_duration_ms: Option<u64>,
     pub limit: Option<usize>,
     pub current_cwd: Option<String>,
@@ -293,6 +296,7 @@ pub struct EntryMatcher<'q> {
 struct MatchFields<'a> {
     command: &'a str,
     normalized: Option<&'a str>,
+    when: i64,
     exit_code: Option<i32>,
     duration_ms: Option<u64>,
     cwd: Option<&'a str>,
@@ -314,6 +318,7 @@ impl<'q> EntryMatcher<'q> {
         self.matches_fields(MatchFields {
             command: &entry.entry,
             normalized: normalized_entry,
+            when: entry.when,
             exit_code: entry.exit_code,
             duration_ms: entry.duration_ms,
             cwd: entry.cwd.as_deref(),
@@ -326,6 +331,7 @@ impl<'q> EntryMatcher<'q> {
         self.matches_fields(MatchFields {
             command: &event.command,
             normalized: None,
+            when: event.started_at,
             exit_code: event.exit_code,
             duration_ms: event.duration_ms,
             cwd: event.cwd.as_deref(),
@@ -335,6 +341,17 @@ impl<'q> EntryMatcher<'q> {
     }
 
     fn matches_fields(&self, entry: MatchFields<'_>) -> bool {
+        if let Some(range) = &self.query.time_range
+            && !range.contains(&entry.when)
+        {
+            return false;
+        }
+        if let Some(code) = self.query.exit_code
+            && entry.exit_code != Some(code)
+        {
+            return false;
+        }
+
         if let Some(text) = &self.normalized_text {
             let contains_text = match entry.normalized {
                 Some(normalized) => normalized.contains(text.as_str()),

@@ -392,6 +392,38 @@ fn persistent_blocks_read_saved_events_without_recording_the_query() {
 }
 
 #[test]
+fn history_exit_filters_latest_rows_and_explicit_ledger_events_before_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = history_path(&dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = doge_shell::db::Db::new(path).unwrap();
+    db.get_connection().execute_batch(
+        "INSERT INTO command_history (command, timestamp, count, exit_code, is_command) VALUES
+            ('cargo build', 1, 1, 101, 1), ('cargo test', 5, 4, 0, 1), ('cargo unknown', 6, 1, NULL, 1);
+         INSERT INTO command_events (command, started_at, author, exit_code, is_command) VALUES
+            ('cargo test', 2, 'human', 101, 1), ('cargo test', 3, 'human', 0, 1),
+            ('cargo test', 4, 'human', 101, 1), ('cargo test', 5, 'human', 0, 1),
+            ('cargo unknown', 6, 'human', NULL, 1);",
+    ).unwrap();
+    let rows = report(&command(&dir, "history --exit 101 --limit 1 --json cargo"));
+    assert_eq!(rows[0]["entry"], "cargo build");
+    assert_eq!(rows[0]["when"], 1);
+    let successes = report(&command(&dir, "history --exit 0 --json"));
+    assert_eq!(successes.as_array().unwrap().len(), 1);
+    assert_eq!(successes[0]["count"], 4);
+    let events = report(&command(&dir, "history --author all --exit 101 --json"));
+    assert_eq!(events.as_array().unwrap().len(), 2);
+    assert_eq!(events[0]["command"], "cargo test");
+    assert_eq!(events[0]["started_at"], 4);
+    assert_eq!(events[1]["started_at"], 2);
+    let latest = report(&command(
+        &dir,
+        "history --author human --exit 101 --limit 1 --json",
+    ));
+    assert_eq!(latest, serde_json::json!([events[0]]));
+}
+
+#[test]
 fn saved_history_reads_committed_wal_entries_and_ledger() {
     let dir = tempfile::tempdir().unwrap();
     let path = history_path(&dir);
@@ -501,6 +533,11 @@ fn history_validates_filters_and_searches_the_entire_phrase() {
         ("--scope cwdd", "cwdd"),
         ("--status failuer", "failuer"),
         ("--slow xx", "xx"),
+        ("--since 2", "2"),
+        ("--since 0h", "0h"),
+        ("--since 18446744073709551615d", "18446744073709551615d"),
+        ("--exit 256", "256"),
+        ("--exit -1", "-1"),
         ("--limit xx", "xx"),
         ("--author", "--author"),
         ("--scope --json", "--scope"),

@@ -476,6 +476,12 @@ history cargo
 # Show recent failures
 history --status failure
 
+# Find project commands containing cargo whose latest run exited with 101
+history --since 2h --exit 101 --scope project cargo
+
+# Include earlier matching runs recorded in the ledger
+history --author all --since 2h --exit 101 --scope project cargo --json
+
 # Show slow commands in the current project with metadata
 history --scope project --slow 1000 --verbose
 
@@ -488,7 +494,18 @@ Use `history -- --status` to search for a literal flag. Invalid filters produce 
 The aggregate search includes the full saved history and any entries still in memory.
 The limit applies after filtering and defaults to 200, with a minimum of one.
 
-The aggregate history remains the default. To opt in to the append-only command
+Use `--since` with a positive integer and `s`, `m`, `h` or `d` for seconds,
+minutes, hours or 24-hour days. The window includes both the cutoff and the
+time the query started. `--exit` matches a known exit code from 0 through 255.
+An unknown exit code never matches `--exit 0`. All filters must match.
+
+By default, dogesh tests only the latest run of each distinct command
+(`when` in JSON). If `cargo test` failed and then succeeded, the earlier
+failure appears only with an explicit ledger search such as `--author all`
+and only if it was recorded. Ledger searches check each recorded execution
+(`started_at` in JSON). They never fall back to aggregate rows.
+
+To opt in to the append-only command
 ledger, add `(pref-command-ledger "metadata")` to `config.lisp`; use `"output"`
 only when captured output should be inspected, redacted, and retained (64 KiB
 per event, at most 10,000 events, 90-day retention). The default `"off"` and

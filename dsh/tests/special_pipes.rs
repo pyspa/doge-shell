@@ -197,3 +197,6 @@ fn structured_reader_capture_stores_transformed_output() {
     );
     assert!(!stdout.contains("private"));
 }
+
+#[path = "special_pipes/output_failure.rs"]
+mod output_failure;

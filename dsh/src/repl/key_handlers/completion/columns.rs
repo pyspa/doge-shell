@@ -3,7 +3,7 @@ use super::{CompletionReplacementRange, Repl, ReplControlFlow, apply_selection, 
 use crate::completion::{Candidate, command_segment::char_to_byte, shell_path};
 use crate::output_schema::loader;
 use crate::parser::{Rule, ShellParser};
-use crate::shell::struct_pipe::completion::column_context;
+use crate::shell::struct_pipe::completion::{column_context, valid_name};
 use dsh_types::output_schema::ParseMode;
 use pest::Parser;
 
@@ -76,10 +76,6 @@ pub(super) fn request(
     None
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
-}
-
 fn columns(
     argv: &[String],
     source: &str,
@@ -102,9 +98,10 @@ fn columns(
     let (before, available) = column_context(before, &spec.text.as_ref()?.columns)?;
     let split = before.rfind(char::is_whitespace)?;
     let mut words = before[..split].split_whitespace();
-    let stage = words.next()?;
-    match stage {
-        "where" | "sort" if words.next().is_none() => {}
+    let stage = words.next()?.to_ascii_lowercase();
+    match stage.as_str() {
+        "where" | "sort" | "distinct" | "rename" | "group-by" | "count-by"
+            if words.next().is_none() => {}
         "select" if words.all(valid_name) => {}
         _ => return None,
     }
@@ -128,10 +125,16 @@ fn columns(
     };
     let items = available
         .into_iter()
-        .filter(|col| valid_name(&col.name) && col.name.starts_with(query))
+        .filter(|col| {
+            valid_name(&col.name)
+                && col
+                    .name
+                    .get(..query.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(query))
+        })
         .map(|col| {
             Candidate::Item(
-                col.name.clone(),
+                col.name,
                 format!("{:?}", col.column_type).to_ascii_lowercase(),
             )
         })

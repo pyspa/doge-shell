@@ -27,7 +27,8 @@ ps aux |: sum cpu
 docker ps |: where status contains Up
 ```
 
-Column names are case-insensitive. A misspelling reports the available names.
+Column lookup tries exact spelling first, then ignores ASCII case.
+A misspelling reports the available names.
 Prefix a sort column with `-` for descending order.
 
 | Operation | Pipeline syntax | Lisp functions |
@@ -38,23 +39,33 @@ Prefix a sort column with `-` for descending order.
 | Count and group | `count`, `group-by`, `count-by` | `table-count`, `table-group-by`, `table-count-by` |
 | Aggregate | `sum`, `avg`, `min`, `max` | `table-sum`, `table-avg`, `table-min`, `table-max` |
 
+`group-by` lists groups in first-seen order. `count-by` orders them by
+decreasing frequency and keeps first-seen order for ties. Both return the
+key and an integer column named `count`. If the key is spelled exactly
+`count`, the frequency column becomes `count_`.
+
 Use `table-to-ai-context` to format a table for a language model.
 
 ## Complete column names with Tab
 
 Tab completes the left side of `where`, a `sort` column (including after `-`),
-or a column in `select`. It uses cached text schemas without running the
+a column in `select`, or the first argument of `rename`, `distinct`, `group-by`
+and `count-by`. It uses cached text schemas without running the
 command. Esc cancels the chooser without changing the input.
 
-- `where`, `sort`, `head` and `tail` keep the available columns. A pipe inside
-  a quoted value such as `where command contains "a|b"` stays in the value.
+- `where`, `sort`, `head`, `tail` and `distinct` keep the available columns.
+  A pipe inside a quoted value such as `where command contains "a|b"` stays in the value.
 - `select` keeps the requested columns in order, including their type hints.
   In `ls -l |: select name size | sort -si`, Tab completes `-size`.
   In `ps aux |: select pid user | sort c`, Tab cannot suggest `cpu`.
+- `rename` keeps the column type. In `ps aux |: rename cpu usage | sort -us`,
+  Tab offers `user` and `usage`. Choose `usage` to insert `-usage`.
+- After `group-by` or `count-by`, Tab offers just the key and the frequency
+  column. Try `ps aux |: rename user count | count-by count | sort -count_`.
 
-An empty, incomplete or unsupported earlier stage (including `rename`) or
-an ambiguous column stops completion. Tab offers neither the original
-columns nor file paths in that case.
+An empty, incomplete or unsupported earlier stage, a scalar result, or
+ambiguous names such as `Count` and `count` stop completion.
+Tab offers neither the original columns nor file paths in that case.
 
 ## JSON and CSV
 

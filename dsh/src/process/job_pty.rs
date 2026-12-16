@@ -1,6 +1,6 @@
 //! Foreground PTY setup, proxy tasks, and output capture.
 //!
-//! `setup_pty` commits transactionally: FullProxy needs output monitor plus
+//! `setup_pty_with` commits transactionally: FullProxy needs output monitor plus
 //! input proxy, OutputOnly needs output monitor, otherwise normal execution.
 //! Every `launch_inner` error path reclaims proxy tasks via `cleanup_pty_tasks`.
 //! Tests live in `job_pty/tests.rs` and never touch the real terminal.
@@ -21,7 +21,7 @@ use dsh_types::observed_output::SharedOutputObserver;
 use libc::{STDIN_FILENO, STDOUT_FILENO};
 use std::fs::File;
 use std::os::unix::io::{AsRawFd, IntoRawFd};
-use tracing::{debug, error, warn};
+use tracing::{debug, error};
 
 const DOGESH_NO_PTY_ENV: &str = "DOGESH_NO_PTY";
 
@@ -32,7 +32,9 @@ pub(crate) struct ForegroundPtyRawModeGuard {
 
 impl ForegroundPtyRawModeGuard {
     pub(crate) fn new(job: &Job, ctx: &Context) -> Self {
-        if should_enable_foreground_pty_raw_mode(job, ctx) {
+        if crate::terminal::terminal_control_enabled()
+            && should_enable_foreground_pty_raw_mode(job, ctx)
+        {
             match enable_raw_mode() {
                 Ok(()) => Self { enabled: true },
                 Err(err) => {
@@ -61,7 +63,10 @@ impl ForegroundPtyRawModeGuard {
     /// `enable_raw_mode` failure (no TTY, tests) degrades to disabled
     /// without touching terminal state.
     pub(crate) fn for_resume(job: &Job) -> Self {
-        if uses_full_pty_proxy(job) && !is_builtin_job(job) {
+        if crate::terminal::terminal_control_enabled()
+            && uses_full_pty_proxy(job)
+            && !is_builtin_job(job)
+        {
             match enable_raw_mode() {
                 Ok(()) => Self { enabled: true },
                 Err(err) => {
@@ -153,7 +158,7 @@ pub(crate) fn uses_full_pty_proxy(job: &Job) -> bool {
 
 /// PTY setup transaction invariant.
 ///
-/// `setup_pty()` returns only one of three committed states:
+/// `setup_pty_with()` returns only one of three committed states:
 ///
 /// A. FullProxy: `job.pty` + `job.pty_mode == FullProxy` + output task +
 ///    input task, and the returned [`PtyChildConfig`]`mode` is FullProxy.
@@ -222,50 +227,23 @@ impl PtySetupOps for SystemPtySetupOps {
 ///
 /// This is the fallible sync half of the input proxy: failure here must keep
 /// the caller from committing FullProxy (downgrade to OutputOnly instead).
-/// Task spawning happens separately in [`spawn_pty_input_proxy_with`].
+/// Task spawning happens separately in [`prepare_input_proxy`].
 fn prepare_pty_input_writer(master: File) -> std::io::Result<AsyncPtyMasterWriter> {
     AsyncPtyMasterWriter::new(master)
 }
 
-/// Spawn the input proxy task for an already-constructed writer.
-///
-/// `open_input` runs inside the task so a slow `/dev/tty` open never blocks
-/// PTY setup; see [`setup_pty_with`] for why it is injectable.
-fn spawn_pty_input_proxy_with<F>(
+/// Resolve the independent, cancellable input before committing FullProxy.
+/// Opening the device can block, even on a single-thread runtime.
+async fn prepare_input_proxy(
     mut writer: AsyncPtyMasterWriter,
-    open_input: F,
-) -> tokio::task::JoinHandle<()>
-where
-    F: FnOnce() -> std::io::Result<AsyncStdin> + Send + 'static,
-{
-    tokio::spawn(async move {
-        match open_input() {
-            Ok(mut async_stdin) => {
-                if let Err(err) = tokio::io::copy(&mut async_stdin, &mut writer).await {
-                    debug!("PTY input proxy stopped: {}", err);
-                }
-            }
-            // Falling back to stdin means reading the real terminal, so
-            // it is off-limits when we do not own it (tests).
-            Err(err) if crate::terminal::terminal_control_enabled() => {
-                warn!(
-                    "Failed to open an independent /dev/tty input handle, falling back to Tokio stdin: {}",
-                    err
-                );
-                let mut std_stdin = tokio::io::stdin();
-                if let Err(err) = tokio::io::copy(&mut std_stdin, &mut writer).await {
-                    debug!("Fallback PTY input proxy stopped: {}", err);
-                }
-            }
-            Err(err) => {
-                debug!("PTY input proxy not started: {}", err);
-            }
+    open_input: impl FnOnce() -> std::io::Result<AsyncStdin> + Send + 'static,
+) -> Result<tokio::task::JoinHandle<()>> {
+    let mut input = tokio::task::spawn_blocking(open_input).await??;
+    Ok(tokio::spawn(async move {
+        if let Err(err) = tokio::io::copy(&mut input, &mut writer).await {
+            debug!("PTY input proxy stopped: {}", err);
         }
-    })
-}
-
-pub(crate) async fn setup_pty(job: &mut Job, ctx: &mut Context) -> Result<Option<PtyChildConfig>> {
-    setup_pty_with(job, ctx, AsyncStdin::open_tty).await
+    }))
 }
 
 /// `open_input` is injectable so tests can point the proxy at a PTY of their
@@ -362,55 +340,32 @@ where
     // Input is best-effort: when only the input side fails, output
     // monitoring is still useful, so downgrade to OutputOnly instead of
     // discarding the PTY.
-    let mut effective_mode = intended_mode;
-    let mut prepared_writer = None;
-    if intended_mode == PtyMode::FullProxy {
-        match ops.clone_master(&pty, PtyMasterUse::Input) {
-            Ok(input_master) => match ops.new_writer(input_master) {
-                Ok(writer) => {
-                    prepared_writer = Some(writer);
-                }
-                Err(e) => {
-                    error!(
-                        "Failed to create PTY input writer, falling back to output-only: {}",
-                        e
-                    );
-                    effective_mode = PtyMode::OutputOnly;
-                }
-            },
-            Err(e) => {
-                // A clone failure here is transient (e.g. fd exhaustion).
-                // Fall back to output-only so the command still runs.
-                error!(
-                    "Failed to clone PTY for input proxy, falling back to output-only: {}",
-                    e
-                );
-                effective_mode = PtyMode::OutputOnly;
+    let input_task = if intended_mode == PtyMode::FullProxy {
+        let prepare = async {
+            let master = ops.clone_master(&pty, PtyMasterUse::Input)?;
+            prepare_input_proxy(ops.new_writer(master)?, open_input).await
+        };
+        match prepare.await {
+            Ok(task) => Some(task),
+            Err(err) => {
+                error!("Failed to prepare PTY input, falling back to output-only: {err}");
+                None
             }
         }
-    }
+    } else {
+        None
+    };
+    let effective_mode = if input_task.is_some() {
+        PtyMode::FullProxy
+    } else {
+        PtyMode::OutputOnly
+    };
 
     // All fallible preparation is done: spawn tasks, then commit at once.
     let output_task = tokio::spawn(async move {
         monitor.process_output().await?;
         Ok(String::from_utf8_lossy(&monitor.captured_output).to_string())
     });
-    let input_task = match (effective_mode, prepared_writer) {
-        (PtyMode::FullProxy, Some(writer)) => Some(spawn_pty_input_proxy_with(writer, open_input)),
-        // Defensive: FullProxy without a writer must never commit (forbidden
-        // state). Unreachable today because every writer failure already
-        // downgrades `effective_mode`, but an explicit arm keeps a future
-        // edit from silently reintroducing FullProxy + no input task.
-        (PtyMode::FullProxy, None) => {
-            error!("PTY input writer missing for FullProxy, falling back to output-only");
-            effective_mode = PtyMode::OutputOnly;
-            None
-        }
-        // Downgraded or output-only: drop the unused input opener without
-        // calling it so tests (and non-terminal runs) never touch a terminal.
-        _ => None,
-    };
-
     let slave_fd = pty.slave.as_raw_fd();
     let child_config = PtyChildConfig {
         slave: slave_fd,
@@ -459,10 +414,6 @@ pub async fn cleanup_pty_tasks(job: &mut Job) {
 /// / `pty_mode` untouched with `pty_input_task == None`, and the caller
 /// can requeue the job as `Stopped` before any SIGCONT. Non-FullProxy
 /// jobs are a no-op; an existing input task is never duplicated.
-pub(crate) async fn resume_pty_input_proxy(job: &mut Job) -> Result<()> {
-    resume_pty_input_proxy_with(job, AsyncStdin::open_tty).await
-}
-
 pub(crate) async fn resume_pty_input_proxy_with<F>(job: &mut Job, open_input: F) -> Result<()>
 where
     F: FnOnce() -> std::io::Result<AsyncStdin> + Send + 'static,
@@ -480,10 +431,6 @@ where
     Ops: PtySetupOps,
     F: FnOnce() -> std::io::Result<AsyncStdin> + Send + 'static,
 {
-    // Note: `async` for call-site uniformity with the other PTY helpers
-    // (`resume_pty_input_proxy`, `suspend_stopped_pty_input`); the body
-    // itself performs no `.await` — preparation is synchronous and the
-    // spawned proxy task runs detached.
     if job.pty_mode != Some(PtyMode::FullProxy) {
         return Ok(());
     }
@@ -506,7 +453,7 @@ where
     let writer = ops
         .new_writer(input_master)
         .map_err(|err| anyhow::anyhow!("failed to prepare resumed PTY input writer: {err}"))?;
-    job.pty_input_task = Some(spawn_pty_input_proxy_with(writer, open_input));
+    job.pty_input_task = Some(prepare_input_proxy(writer, open_input).await?);
     Ok(())
 }
 

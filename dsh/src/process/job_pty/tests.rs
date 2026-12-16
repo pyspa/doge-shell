@@ -1,7 +1,7 @@
 use super::{
     AsyncStdin, PtyMasterUse, PtySetupOps, capture_completed_output_and_history, cleanup_pty_tasks,
-    is_builtin_job, resume_pty_input_proxy_with, resume_pty_input_proxy_with_ops, setup_pty,
-    setup_pty_with, setup_pty_with_ops, should_create_pty, should_enable_foreground_pty_raw_mode,
+    is_builtin_job, resume_pty_input_proxy_with, resume_pty_input_proxy_with_ops, setup_pty_with,
+    setup_pty_with_ops, should_create_pty, should_enable_foreground_pty_raw_mode,
     suspend_stopped_pty_input, uses_full_pty_proxy,
 };
 use crate::environment::Environment;
@@ -280,7 +280,7 @@ async fn setup_pty_uses_full_proxy_with_input_proxy_for_terminal_output() {
     // The production opener reads the real controlling terminal, which
     // would eat the keystrokes of whoever is running `cargo test`. Give
     // the proxy a PTY of its own instead. `scratch` outlives the proxy
-    // task so the reopen below cannot fail into the stdin fallback.
+    // task so its independent input remains live.
     let scratch = Pty::new().expect("scratch pty for the input proxy");
     let scratch_fd = scratch.slave.as_raw_fd();
     let child = setup_pty_with(&mut job, &mut ctx, move || {
@@ -346,7 +346,9 @@ async fn setup_pty_falls_back_to_output_only_when_redirected() {
 
     // Safe with the production opener: OutputOnly never calls it, so the
     // real terminal is untouched even under `cargo test` from a tty.
-    let child = setup_pty(&mut job, &mut ctx).await.expect("setup pty");
+    let child = setup_pty_with(&mut job, &mut ctx, AsyncStdin::open_tty)
+        .await
+        .expect("setup pty");
 
     let config = child.expect("OutputOnly setup must return a child config");
     assert_eq!(config.mode, PtyMode::OutputOnly);
@@ -963,4 +965,59 @@ async fn repeated_stop_resume_owns_pty_resources() {
         1
     );
     drop(scratch);
+}
+
+#[tokio::test]
+async fn stability_open_failure_downgrades() {
+    let mut job = full_proxy_job();
+    let mut ctx = test_context(true, true);
+    let (opening, started) = oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    // The single Tokio worker must remain free to release a slow opener.
+    let setup = setup_pty_with(&mut job, &mut ctx, move || {
+        opening.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        Err(std::io::Error::other("open failed"))
+    });
+    let (child, ()) = tokio::join!(setup, async {
+        started.await.unwrap();
+        release.send(()).unwrap();
+    });
+    assert_eq!(child.unwrap().unwrap().mode, PtyMode::OutputOnly);
+    assert_eq!(job.pty_mode, Some(PtyMode::OutputOnly));
+    assert!(job.pty_input_task.is_none());
+    assert!(job.pty_output_task.is_some());
+    cleanup_pty_tasks(&mut job).await;
+}
+
+#[tokio::test]
+async fn stability_resume_open_failure() {
+    let mut job =
+        stopped_full_proxy_job_with_tasks(None, Some(tokio::spawn(async { Ok(String::new()) })));
+    use std::io::Write;
+    use std::os::fd::AsFd;
+    use tokio::io::AsyncReadExt;
+    let mut scratch = Pty::new().unwrap();
+    let slave = scratch.slave.try_clone().unwrap();
+    resume_pty_input_proxy_with(&mut job, move || {
+        AsyncStdin::open_tty_from_fd(slave.as_fd())
+    })
+    .await
+    .unwrap();
+    suspend_stopped_pty_input(&mut job).await;
+    let result =
+        resume_pty_input_proxy_with(&mut job, || Err(std::io::Error::other("open failed"))).await;
+    assert!(job.is_fully_stopped());
+    assert!(job.pty_output_task.is_some());
+    assert!(job.pty_input_task.is_none());
+    let mut repl = AsyncStdin::open_tty_from_fd(scratch.slave.as_fd()).unwrap();
+    scratch.master.write_all(b"key\n").unwrap();
+    let mut buf = [0; 4];
+    tokio::time::timeout(Duration::from_secs(2), repl.read_exact(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf, b"key\n");
+    cleanup_pty_tasks(&mut job).await;
+    assert!(result.is_err());
 }

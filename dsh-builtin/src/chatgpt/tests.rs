@@ -308,7 +308,7 @@ fn reaching_the_turn_budget_in_a_summary_stops_all_later_requests() {
     proxy.vars.insert(TURN_TOKEN_BUDGET_KEY.into(), "15".into());
     let mcp = Arc::new(RwLock::new(McpManager::default()));
     for finish in ["stop", "length"] {
-        session::session_reset();
+        session::session_reset().unwrap();
         let mut summary = with_usage(final_answer("short summary"));
         summary["choices"][0]["finish_reason"] = json!(finish);
         let large = "x".repeat(MAX_BUFFER_CHARS + 1);
@@ -329,7 +329,7 @@ fn reaching_the_turn_budget_in_a_summary_stops_all_later_requests() {
             "the only follow-up request was the summary"
         );
     }
-    session::session_reset();
+    session::session_reset().unwrap();
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn billed_summary_failures_stop_before_the_main_request() {
         (false, "failed"),
         (true, "failed"),
     ] {
-        session::session_reset();
+        session::session_reset().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let received = calls.clone();
         let app = Router::new().route(
@@ -416,7 +416,7 @@ fn billed_summary_failures_stop_before_the_main_request() {
         assert!(error.contains("stopped after 15 tokens"), "{error}");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
-    session::session_reset();
+    session::session_reset().unwrap();
 }
 
 /// Tool Search v2 loads at tool granularity within one agent turn: the
@@ -3635,7 +3635,7 @@ fn main_requests_keep_the_carried_session_until_reset() {
     let mcp = Arc::new(RwLock::new(McpManager::load_blocking(vec![])));
     for index in 0..3 {
         if index == 2 {
-            session::session_reset();
+            session::session_reset().unwrap();
         }
         chat_with_tools(
             &client, "hello", None, None, None, None, &mcp, None, &mut proxy,

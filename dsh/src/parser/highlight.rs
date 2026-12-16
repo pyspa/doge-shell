@@ -177,46 +177,18 @@ fn push_token(span: Span, kind: HighlightKind, out: &mut Vec<HighlightToken>) {
 }
 
 pub fn highlight_error_token(input: &str, location: InputLocation) -> Option<HighlightToken> {
-    let len = input.len();
-    match location {
-        InputLocation::Pos(pos) => {
-            if len == 0 {
-                return None;
-            }
-            let mut start = pos.min(len);
-            if start == len {
-                start = start.saturating_sub(1);
-            }
-            let mut end = input[start..]
-                .chars()
-                .next()
-                .map(|ch| start + ch.len_utf8())
-                .unwrap_or(start);
-            if end <= start {
-                end = (start + 1).min(len);
-            }
-            Some(HighlightToken {
-                start,
-                end,
-                kind: HighlightKind::Error,
-            })
-        }
-        InputLocation::Span((start, end)) => {
-            if len == 0 {
-                return None;
-            }
-            let s = start.min(len.saturating_sub(1));
-            let mut e = end.min(len);
-            if e <= s {
-                e = (s + 1).min(len);
-            }
-            Some(HighlightToken {
-                start: s,
-                end: e,
-                kind: HighlightKind::Error,
-            })
-        }
-    }
+    let (start, end) = match location {
+        InputLocation::Pos(pos) => (pos, pos),
+        InputLocation::Span(span) => span,
+    };
+    // Even at EOF select one whole scalar, including its leading byte.
+    let start = input.floor_char_boundary(start.min(input.len().checked_sub(1)?));
+    let end = input.ceil_char_boundary(end.max(start + 1));
+    Some(HighlightToken {
+        start,
+        end,
+        kind: HighlightKind::Error,
+    })
 }
 
 #[cfg(test)]
@@ -254,4 +226,22 @@ mod invocation_tests {
             .collect();
         assert_eq!(redirects, ["0<", "1>", "2>"]);
     }
+}
+
+#[test]
+fn stability_unicode_ranges() {
+    for ch in ["a", "日", "🐕"] {
+        let s = format!("x{ch}");
+        for i in 1..=s.len() {
+            for loc in [
+                InputLocation::Pos(i),
+                InputLocation::Span((i, i)),
+                InputLocation::Span((1, i)),
+            ] {
+                let t = highlight_error_token(&s, loc).unwrap();
+                assert_eq!(&s[t.start..t.end], ch);
+            }
+        }
+    }
+    assert!(highlight_error_token("", InputLocation::Pos(0)).is_none());
 }

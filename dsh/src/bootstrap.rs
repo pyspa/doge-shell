@@ -142,13 +142,11 @@ pub fn setup_panic_handler() {
         tracing::error!("PANIC OCCURRED: {payload} at {location}");
 
         // 3. Also output to stderr (maintain default behavior)
-        eprintln!("\n=== doge-shell PANIC ===");
-        eprintln!("Message: {payload}");
-        eprintln!("Location: {location}");
-        eprintln!("Thread: {thread_name}");
-        eprintln!("Timestamp: {timestamp}");
-        eprintln!("See log files in state directory for detailed information");
-        eprintln!("========================\n");
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "\n=== doge-shell PANIC ===\nMessage: {payload}\nLocation: {location}\nThread: {thread_name}\nTimestamp: {timestamp}\nSee log files in state directory for detailed information\n========================\n"
+        );
     }));
 }
 

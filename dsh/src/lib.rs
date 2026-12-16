@@ -164,11 +164,7 @@ pub fn lib_main() -> ExitCode {
     }
 
     // Set up panic handler
-    if background_worker {
-        std::panic::set_hook(Box::new(|_| eprintln!("background worker failed")));
-    } else {
-        setup_panic_handler();
-    }
+    install_panic_hook(background_worker);
 
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
@@ -178,4 +174,69 @@ pub fn lib_main() -> ExitCode {
         }
     };
     rt.block_on(run_shell())
+}
+
+fn install_panic_hook(background_worker: bool) {
+    if background_worker {
+        std::panic::set_hook(Box::new(|_| {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr().lock(), "background worker failed");
+        }));
+    } else {
+        setup_panic_handler();
+    }
+}
+
+#[cfg(test)]
+mod panic_tests {
+    use super::install_panic_hook;
+    #[test]
+    fn stability_panic_hooks() {
+        use std::process::{Command, Stdio};
+        const CHILD: &str = "DOGESH_TEST_PANIC_CHILD";
+        if let Ok(mode) = std::env::var(CHILD) {
+            install_panic_hook(mode == "worker");
+            assert!(std::thread::spawn(|| panic!("hook probe")).join().is_err());
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        for mode in ["worker", "shell"] {
+            for broken in [true, false] {
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.args([
+                    "--exact",
+                    "panic_tests::stability_panic_hooks",
+                    "--nocapture",
+                ])
+                .current_dir(root.path())
+                .env(CHILD, mode)
+                .env("HOME", root.path())
+                .env("XDG_STATE_HOME", root.path())
+                .stdin(Stdio::null());
+                if broken {
+                    let (r, w) = std::io::pipe().unwrap();
+                    drop(r);
+                    cmd.stderr(Stdio::from(w));
+                }
+                let child = cmd.output().unwrap();
+                assert!(
+                    child.status.success(),
+                    "{mode} broken={broken}: {:?}",
+                    child.status
+                );
+                if !broken {
+                    let message = String::from_utf8_lossy(&child.stderr);
+                    if mode == "worker" {
+                        assert_eq!(message, "background worker failed\n");
+                    } else {
+                        assert!(
+                            message.contains(
+                                "=== doge-shell PANIC ===\nMessage: hook probe\nLocation: "
+                            )
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

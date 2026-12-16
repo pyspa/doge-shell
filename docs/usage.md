@@ -635,7 +635,7 @@ Git definition. A global `co` and definitions for other commands stay available.
 - `Ctrl+R` - Interactive history search using the current input as the query (see [History Search](#history-search))
 - `Ctrl+C` - Cancel current command (press twice to exit shell)
 - `Ctrl+D` - End of input (exit) on an empty line, delete the character under the cursor otherwise
-- `Ctrl+Z` - Suspend the running command; on an empty primary prompt, resume the most recently stopped job
+- `Ctrl+Z` - Suspend the foreground command or pipeline. At an empty primary prompt, resume the most recently stopped job. You can also use `fg` to resume a stopped pipeline as a single job.
 - `Ctrl+O` - Open the [Block Browser](#block-browser) over this session's commands and their output
 - `Ctrl+L` - Clear the screen and redraw the current draft, preserving the cursor and undo history
 - `Home` / `End` - Move to the beginning / end of the line (same as `Ctrl+A` / `Ctrl+E`)

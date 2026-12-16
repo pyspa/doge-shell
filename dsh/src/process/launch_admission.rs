@@ -191,6 +191,8 @@ impl Job {
                 admission.stop_requested = false;
             }
             if admission.released {
+                #[cfg(test)]
+                super::foreground_handoff_tests::observe_released_pipeline(self);
                 return Ok(admission.stages.iter().all(|stage| stage.completed));
             }
             if admission.stages.iter().any(|stage| !stage.acknowledged) {

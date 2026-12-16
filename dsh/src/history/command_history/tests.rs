@@ -328,6 +328,7 @@ fn search_entries_filters_by_scope_status_and_query() {
         current_cwd: Some("/repo".to_string()),
         current_project: Some("/repo".to_string()),
         current_session_id: Some("session-a".to_string()),
+        ..Default::default()
     };
 
     let results = history.search_entries(&query);

@@ -376,3 +376,85 @@ fn external_events_preserve_local_outcomes_and_remain_in_the_ledger() {
         (now, Some(0), Some("/local"))
     );
 }
+
+#[test]
+fn pending_success_hides_saved_failure_before_filtering_with_ledger_off() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut history = history_at(dir.path());
+    let outcome = |code| HistoryMetadata {
+        exit_code: Some(code),
+        ledger_mode: CommandLedgerMode::Off,
+        ..Default::default()
+    };
+    for (name, when) in [("cargo build", 10), ("cargo test", 11)] {
+        history.write_batch(vec![(name.into(), when)])?;
+        history.record_outcome(name, outcome(101))?;
+    }
+    history.start_background_writer();
+    let mut other = rusqlite::Connection::open(dir.path().join("history.db"))?;
+    let lock = other.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    history.write_batch(vec![("cargo test".into(), 12)])?;
+    history.record_outcome("cargo test", outcome(0))?;
+
+    let mut query = HistoryQuery {
+        time_range: Some(10..=12),
+        exit_code: Some(101),
+        limit: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(history.search_all_entries(&query)?[0].entry, "cargo build");
+    query.exit_code = Some(0);
+    let rows = history.search_all_entries(&query)?;
+    assert_eq!(rows[0].entry, "cargo test");
+    assert_eq!((rows[0].when, rows[0].count), (12, 2));
+    lock.rollback()?;
+    history.flush_writer()?;
+    assert_eq!(history.search_all_entries(&query)?[0].when, 12);
+    assert!(
+        history
+            .search_command_events(Some("all"), &HistoryQuery::default())?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn event_time_range_and_exit_are_inclusive_before_limit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let history = history_at(dir.path());
+    history
+        .db
+        .as_ref()
+        .unwrap()
+        .get_connection()
+        .execute_batch(
+            "INSERT INTO command_events(command, started_at, author, exit_code) VALUES
+         ('cargo', 9, 'human', 101), ('cargo', 10, 'human', 101),
+         ('cargo', 11, 'human', 0), ('cargo', 12, 'human', NULL),
+         ('cargo', 13, 'human', 101);",
+        )?;
+    let mut query = HistoryQuery {
+        time_range: Some(10..=12),
+        exit_code: Some(101),
+        limit: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        history.search_command_events(Some("all"), &query)?[0].started_at,
+        10
+    );
+    query.limit = None;
+    assert_eq!(history.search_command_events(Some("all"), &query)?.len(), 1);
+    query.exit_code = Some(0);
+    assert_eq!(
+        history.search_command_events(Some("human"), &query)?[0].started_at,
+        11
+    );
+    query.status = HistoryStatusFilter::Failure;
+    assert!(
+        history
+            .search_command_events(Some("human"), &query)?
+            .is_empty()
+    );
+    Ok(())
+}

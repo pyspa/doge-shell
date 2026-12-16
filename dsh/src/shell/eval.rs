@@ -1,3 +1,5 @@
+//! Top-level evaluation, including list gates, status publication and
+//! replay of captured and structured command output.
 use crate::parser::check::SHELL_WHITESPACE;
 use crate::process::{Job, JobLaunchOutcome, ListOp, ProcessState};
 use crate::shell::{
@@ -24,6 +26,35 @@ mod subshell;
 use async_spawn::{spawn_async_list_job, spawn_whole_plan_background};
 pub(crate) use plan_eval::{PlanEvaluationEnvironment, evaluate_plan_in};
 pub use subshell::execute_with_capture;
+
+/// Keep the stream locked and ordered with earlier buffered writes. Write
+/// directly to its descriptor so an unterminated fragment cannot remain in
+/// stdout's line buffer after a failed flush and leak into a later command.
+fn write_replay(mut stream: impl Write + AsFd, mut bytes: &[u8]) -> std::io::Result<()> {
+    stream.flush()?;
+    while !bytes.is_empty() {
+        match nix::unistd::write(stream.as_fd(), bytes) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
+/// A delivery failure is local to this job. Retain a more specific failure
+/// from the producer and let the caller finish history, hooks and tty cleanup.
+fn replay(stream: impl Write + AsFd, text: &str, status: &mut i32) {
+    if !text.is_empty()
+        && let Err(err) = write_replay(stream, text.as_bytes())
+    {
+        debug!("Failed to replay captured output: {err}");
+        if *status == 0 {
+            *status = 1;
+        }
+    }
+}
 
 fn save_capture(shell: &Shell, job: &Job, stdout: String, stderr: String, exit: i32) {
     use dsh_types::output_history::OutputEntry;
@@ -332,17 +363,11 @@ pub async fn eval_str(
                 let (exit, stdout, stderr) = execute_with_capture(shell, ctx, &mut job).await?;
                 last_exit_code = exit;
 
-                save_capture(shell, &job, stdout.clone(), stderr.clone(), exit);
-
-                // Also print to terminal
-                if !stdout.is_empty() {
-                    print!("{}", stdout);
-                    std::io::stdout().flush().ok();
-                }
-                if !stderr.is_empty() {
-                    eprint!("{}", stderr);
-                    std::io::stderr().flush().ok();
-                }
+                // Always attempt both streams. History describes the producer,
+                // even when the caller can no longer receive its output.
+                replay(std::io::stdout().lock(), &stdout, &mut last_exit_code);
+                replay(std::io::stderr().lock(), &stderr, &mut last_exit_code);
+                save_capture(shell, &job, stdout, stderr, exit);
 
                 // Execute post-exec hooks
                 if let Err(e) = shell.exec_post_exec_hooks(&job.cmd, last_exit_code) {
@@ -381,14 +406,15 @@ pub async fn eval_str(
                 last_exit_code = exit_code;
 
                 // Output stderr to terminal (struct_pipe only processes stdout)
-                if !stderr_output.is_empty() {
-                    eprint!("{}", stderr_output);
-                    std::io::stderr().flush().ok();
-                }
+                replay(
+                    std::io::stderr().lock(),
+                    &stderr_output,
+                    &mut last_exit_code,
+                );
 
                 // Explicit readers decide whether empty input is valid (e.g.
                 // an empty JSON Lines stream still has a count of zero).
-                if input.is_none() && last_exit_code != 0 && output.is_empty() {
+                if input.is_none() && exit_code != 0 && output.is_empty() {
                     debug!("Struct pipe: command failed with no output, skipping Lisp eval");
                     if ctx.interactive {
                         enable_raw_mode().ok();
@@ -401,14 +427,16 @@ pub async fn eval_str(
                 let schema = schema_spec.as_ref().filter(|_| exit_code == 0);
                 match struct_pipe::evaluate(shell, output, input, schema, &job.struct_pipe_exprs) {
                     Ok(value) if value == Value::NIL => {}
-                    Ok(value) if job.capture_output => {
+                    Ok(value) => {
                         let rendered = format!("{value}\n");
-                        print!("{rendered}");
-                        save_capture(shell, &job, rendered, stderr_output, exit_code);
+                        replay(std::io::stdout().lock(), &rendered, &mut last_exit_code);
+                        if job.capture_output {
+                            save_capture(shell, &job, rendered, stderr_output, exit_code);
+                        }
                     }
-                    Ok(value) => println!("{value}"),
                     Err(err) => {
-                        eprintln!("Struct pipe error: {err}");
+                        // A diagnostic write cannot supersede the evaluation error.
+                        let _ = writeln!(std::io::stderr().lock(), "Struct pipe error: {err}");
                         if exit_code == 0 || input.is_none() {
                             last_exit_code = 1;
                         }

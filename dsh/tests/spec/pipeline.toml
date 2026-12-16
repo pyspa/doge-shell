@@ -637,3 +637,13 @@ script = "printf 'exit 7\\n' > empty.sh; {{SH}} empty.sh |: from-jsonl | count"
 status = 7
 stdout_exact = "0\n"
 stderr_exact = ""
+
+[[case]]
+id = "pipeline.struct-capture-keeps-upstream-status"
+class = "dogesh"
+mode = "command"
+script = """printf 'echo []\necho note >&2\nexit 7\n' > producer.sh; {{SH}} producer.sh |: from-json | count |> || echo status=$?"""
+[case.expect]
+status = 0
+stdout_exact = "0\nstatus=7\n"
+stderr_exact = "note\n"

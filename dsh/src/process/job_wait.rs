@@ -39,9 +39,8 @@ pub(crate) fn can_handoff_terminal() -> bool {
 
 /// Report a job that just stopped, in the same `[1]+  Stopped  cmd` format bash
 /// uses. Without it Ctrl-Z looks like it did nothing.
-fn print_stopped_notice(job: &Job) {
+pub(crate) fn print_stopped_notice(job: &Job, mut out: impl std::io::Write) {
     use crate::repl::job_notify::{JobMarker, JobNotice, JobNoticeState, format_job_notice};
-    use std::io::Write;
 
     let notice = format_job_notice(&JobNotice {
         job_id: job.job_id,
@@ -50,8 +49,7 @@ fn print_stopped_notice(job: &Job) {
         marker: JobMarker::Current,
     });
     // Leading \r: in raw mode the cursor is mid-line when the job stops.
-    println!("\r{}", notice);
-    let _ = std::io::stdout().flush();
+    let _ = writeln!(out, "\r{notice}").and_then(|_| out.flush());
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -424,7 +422,7 @@ async fn wait_loop(job: &mut Job, policy: JobWaitPolicy) -> Result<JobWaitOutcom
                     match policy {
                         JobWaitPolicy::Foreground => {
                             job.refresh_lifecycle_state();
-                            print_stopped_notice(job);
+                            print_stopped_notice(job, std::io::stdout().lock());
                             break JobWaitOutcome::Stopped;
                         }
                         // A stopped tree with no waitable child left is an
@@ -492,7 +490,7 @@ async fn wait_loop(job: &mut Job, policy: JobWaitPolicy) -> Result<JobWaitOutcom
             match policy {
                 JobWaitPolicy::Foreground => {
                     job.refresh_lifecycle_state();
-                    print_stopped_notice(job);
+                    print_stopped_notice(job, std::io::stdout().lock());
                     debug!("Job stopped, breaking from wait loop");
                     break JobWaitOutcome::Stopped;
                 }
@@ -607,14 +605,27 @@ pub async fn drain_completed_output(job: &mut Job) -> Result<()> {
         "drain_completed_output: monitors.len() = {}",
         job.monitors.len()
     );
-    let mut i = 0;
-    while i < job.monitors.len() {
-        debug!("Draining completed monitor {}", i);
-        job.monitors[i].drain_to_eof().await?;
-        i += 1;
-    }
-    Ok(())
+    drain_all(
+        job.monitors
+            .iter_mut()
+            .map(|monitor| monitor.drain_to_eof()),
+    )
+    .await
 }
+
+async fn drain_all(
+    drains: impl IntoIterator<Item = impl Future<Output = Result<()>>>,
+) -> Result<()> {
+    // A producer can hold one pipe open until the other has drained.
+    // Observe errors only once every peer has had a chance to reach EOF.
+    futures::future::join_all(drains)
+        .await
+        .into_iter()
+        .collect()
+}
+
+#[cfg(test)]
+mod drain_tests;
 
 #[cfg(test)]
 mod tests {

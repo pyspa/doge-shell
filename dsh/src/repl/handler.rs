@@ -267,6 +267,31 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
 
     // Handle actions
     match action {
+        KeyAction::StashInput => {
+            if repl.input_stash.is_some() || (ctx.input_empty && !ctx.multiline_active) {
+                return Ok(ReplControlFlow::Continue);
+            }
+            // Bring earlier lines back into view on restore, with the same
+            // prefix in every undo/redo snapshot as in the editable buffer.
+            if ctx.multiline_active {
+                repl.input
+                    .prepend_continuation(&repl.state.multiline_buffer);
+                repl.state.multiline_buffer.clear();
+            }
+            repl.input_stash = Some(Box::new(repl.input.take_draft()));
+            reset_completion = true;
+        }
+        KeyAction::RestoreInput => {
+            if !ctx.input_empty || ctx.multiline_active {
+                return Ok(ReplControlFlow::Continue);
+            }
+            let Some(draft) = repl.input_stash.take() else {
+                return Ok(ReplControlFlow::Continue);
+            };
+            repl.input.restore_draft(*draft);
+            repl.restored_input_revision = Some(repl.input.edit_revision());
+            reset_completion = true;
+        }
         KeyAction::InsertLastArgument => {
             reset_completion = input_shortcuts::handle_insert_last_argument(repl);
         }
@@ -470,6 +495,13 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
         }
     }
 
+    let switched_draft = matches!(action, KeyAction::StashInput | KeyAction::RestoreInput);
+    if switched_draft {
+        repl.state.placeholders = None;
+        repl.stop_history_mode();
+        completion::handle_cancel_completion(repl);
+    }
+
     // Re-anchor the snippet stops against whatever the action did to the
     // buffer. Measuring the length change is enough for insert/delete edits;
     // the actions that rewrite the line arbitrarily were dropped above.
@@ -493,7 +525,9 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
     // will be requested after the next idle period.
     if matches!(
         action,
-        KeyAction::InsertChar(_)
+        KeyAction::StashInput
+            | KeyAction::RestoreInput
+            | KeyAction::InsertChar(_)
             | KeyAction::Backspace
             | KeyAction::DeleteCharForward
             | KeyAction::DeleteWordBackward
@@ -538,7 +572,7 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
             render::erase_prompt(repl, &mut renderer);
             render::redraw_prompt(repl, &mut renderer);
         }
-        repl.print_input(&mut renderer, reset_completion, true);
+        repl.print_input(&mut renderer, reset_completion, !switched_draft);
         renderer.flush().ok();
     }
     // Note: For cursor-only movements (redraw=false), cursor positioning

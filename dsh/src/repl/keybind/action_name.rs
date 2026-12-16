@@ -49,6 +49,8 @@ pub(crate) const ACTIONS: &[(&str, KeyAction)] = &[
     ("eof", KeyAction::Eof),
     ("resume-last-job", KeyAction::ResumeLastJob),
     ("open-command-palette", KeyAction::OpenCommandPalette),
+    ("stash-input", KeyAction::StashInput),
+    ("restore-input", KeyAction::RestoreInput),
     ("open-block-browser", KeyAction::OpenBlockBrowser),
     ("ai-auto-fix", KeyAction::AiAutoFix),
     ("ai-smart-commit", KeyAction::AiSmartCommit),
@@ -169,6 +171,8 @@ mod tests {
             KeyAction::Eof => {}
             KeyAction::ResumeLastJob => {}
             KeyAction::OpenCommandPalette => {}
+            KeyAction::StashInput => {}
+            KeyAction::RestoreInput => {}
             KeyAction::OpenBlockBrowser => {}
             KeyAction::AiAutoFix => {}
             KeyAction::AiSmartCommit => {}

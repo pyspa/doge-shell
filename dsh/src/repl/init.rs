@@ -176,6 +176,8 @@ impl<'a> Repl<'a> {
             shell,
             input: Input::new(input_config),
             history_draft: None,
+            input_stash: None,
+            restored_input_revision: None,
             pending_chord: Vec::new(),
             state: ReplState::new(current.clone()),
             services: ReplServices::new(

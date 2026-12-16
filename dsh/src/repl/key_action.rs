@@ -69,6 +69,8 @@ pub enum KeyAction {
 
     // Command Palette
     OpenCommandPalette,
+    StashInput,
+    RestoreInput,
     /// Browse this session's command blocks with their captured output.
     OpenBlockBrowser,
 

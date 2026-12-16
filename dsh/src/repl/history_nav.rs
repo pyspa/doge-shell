@@ -40,7 +40,7 @@ impl HistoryDraft {
             }
             SavedDraft::Continuation { prefix, tail } => {
                 *continuation = prefix;
-                input.restore_history_draft(*tail);
+                input.restore_draft(*tail);
             }
         }
     }

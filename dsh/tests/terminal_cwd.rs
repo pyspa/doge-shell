@@ -354,3 +354,38 @@ fn completion_executes_quoted_paths_on_an_owned_pty() {
         "report\nchild\nreport\n"
     );
 }
+
+#[test]
+fn input_stash_survives_an_intervening_command_on_owned_pty() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/dogesh");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.lisp"),
+        r#"(bind "ctrl-x j" "stash-input")
+(bind "ctrl-x k" "restore-input")
+"#,
+    )
+    .unwrap();
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell.master.write_all(b"true &&\r").unwrap();
+    shell.pump(|b| count(b, b"..> ") > 0);
+    shell
+        .master
+        .write_all(b"echo ab\x1b[D\x18jecho other > first\r")
+        .unwrap();
+    shell.pump(|b| count(b, prompt) >= 2);
+    assert_eq!(
+        fs::read_to_string(root.path().join("first")).unwrap(),
+        "other\n"
+    );
+    shell.master.write_all(b"\x18kX\x05 > second\r").unwrap();
+    shell.pump(|b| count(b, prompt) >= 3);
+    assert_eq!(
+        fs::read_to_string(root.path().join("second")).unwrap(),
+        "aXb\n"
+    );
+    assert_eq!(count(&shell.bytes, prompt), 3);
+}

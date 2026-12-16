@@ -736,6 +736,26 @@ Command Palette Lisp actions.
 moved. A chord that goes nowhere (`Ctrl+x q`) drops the prefix and lets the second key
 do its normal job, so a stray `Ctrl+x` never costs you a keystroke.
 
+### Stash and restore unfinished input
+
+To set a command aside while you run another one, add bindings like these to
+`config.lisp`. Neither action has a default key.
+
+```lisp
+(bind "ctrl-x j" "stash-input")
+(bind "ctrl-x k" "restore-input")
+```
+
+Press Ctrl+X then J to move the current input into a single session-only slot.
+An empty command or an occupied slot leaves the input unchanged. After running
+another command, press Ctrl+X then K at an empty primary prompt to retrieve it.
+Restore leaves a nonempty prompt or a continuation prompt untouched.
+
+The restored command is editable, including earlier continuation lines. Its
+cursor and undo/redo history come back with it, and the slot becomes free.
+Neither action runs the command, adds it to history, requests completion or
+sends it to AI. The slot is lost when you exit dogesh.
+
 ### History Search
 
 `Ctrl+R` opens a full-screen history picker, seeded with whatever you have already typed.

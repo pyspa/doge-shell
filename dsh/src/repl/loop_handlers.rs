@@ -114,6 +114,7 @@ impl<'a> Repl<'a> {
 
     fn handle_explanation_idle(&mut self) {
         if self.ai_ui.input_preferences.ai_explanation
+            && self.restored_input_revision != Some(self.input.edit_revision())
             && self.ai_service().is_some()
             && !self.input.is_empty()
             && super::completion::automatic_shell_region(

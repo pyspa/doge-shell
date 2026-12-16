@@ -166,9 +166,17 @@ impl Input {
         true
     }
 
-    /// Restore the editing session from before history navigation. Keep the
-    /// revision monotonic so late completions cannot match an obsolete draft.
-    pub(crate) fn restore_history_draft(&mut self, mut original: Input) {
+    /// Move the whole edit session out without leaving an undo path to it.
+    pub(crate) fn take_draft(&mut self) -> Input {
+        // Typing after restore starts a separate undo step.
+        self.last_edit_kind = None;
+        let mut empty = Input::new(self.config.clone());
+        empty.edit_revision = self.edit_revision.wrapping_add(1);
+        std::mem::replace(self, empty)
+    }
+
+    /// Keep revisions monotonic so late completions cannot match an obsolete draft.
+    pub(crate) fn restore_draft(&mut self, mut original: Input) {
         original.edit_revision = self.edit_revision.wrapping_add(1);
         original.completion = None;
         *self = original;

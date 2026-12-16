@@ -181,6 +181,9 @@ pub struct Repl<'a> {
     pub shell: &'a mut Shell,
     pub(crate) input: Input,
     history_draft: Option<history_nav::HistoryDraft>,
+    input_stash: Option<Box<Input>>,
+    /// Suppress idle AI explanations until the restored text is edited.
+    restored_input_revision: Option<u64>,
     /// Strokes collected so far for a multi-key binding such as
     /// `Ctrl-x Ctrl-e`. Empty when no chord is in progress.
     pub(crate) pending_chord: crate::repl::keybind::chord::Chord,

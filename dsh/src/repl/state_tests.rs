@@ -273,6 +273,95 @@ mod tests {
         assert!(history.lock().get_recent_context(10).is_empty());
     }
 
+    async fn stash_key(repl: &mut Repl<'_>, name: &str) {
+        use crate::repl::keybind::{BoundAction, action_name, chord};
+        let action = action_name::action_from_name(name).unwrap();
+        repl.shell
+            .environment
+            .write()
+            .variable_state
+            .keybindings
+            .insert(
+                chord::parse_chord("f6").unwrap(),
+                BoundAction::Action(action),
+            );
+        let flow = handler::handle_key_event(repl, &key(KeyCode::F(6), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert!(matches!(flow, ReplControlFlow::Continue));
+    }
+
+    #[tokio::test]
+    async fn input_stash_preserves_unicode_multiline_edits_without_submission() {
+        let mut shell = Shell::new(Environment::new_synthetic());
+        let history = Arc::new(ParkingMutex::new(History::new()));
+        shell.cmd_history = Some(history.clone());
+        let mut repl = Repl::new(&mut shell);
+        let prefix = "true &&\n";
+        repl.state.multiline_buffer = prefix.into();
+        repl.input.reset("echo '日本'".into());
+        repl.input.insert_str("\n# メモ");
+        repl.input.insert_str("!");
+        assert!(repl.input.undo());
+        repl.input.move_to(7);
+        repl.input.completion = Some("stale".into());
+        stash_key(&mut repl, "stash-input").await;
+        assert!(repl.state.multiline_buffer.is_empty() && repl.input.is_empty());
+        assert!(!repl.input.undo() && !repl.input.redo());
+        let revision = repl.input.edit_revision();
+        stash_key(&mut repl, "restore-input").await;
+        assert!(repl.input.edit_revision() > revision);
+        assert_eq!(repl.input.as_str(), "true &&\necho '日本'\n# メモ");
+        assert_eq!(repl.input.cursor(), prefix.chars().count() + 7);
+        assert!(repl.input.completion.is_none());
+        assert!(history.lock().get_recent_context(10).is_empty());
+        assert!(repl.input.redo());
+        assert!(repl.input.as_str().ends_with("メモ!"));
+        assert!(repl.input.undo() && repl.input.undo());
+        assert_eq!(repl.input.as_str(), "true &&\necho '日本'");
+    }
+
+    #[tokio::test]
+    async fn input_stash_separates_new_typing_from_the_saved_undo_run() {
+        let mut shell = Shell::new(Environment::new_synthetic());
+        let mut repl = Repl::new(&mut shell);
+        repl.input.insert('a');
+        stash_key(&mut repl, "stash-input").await;
+        stash_key(&mut repl, "restore-input").await;
+        repl.input.insert('b');
+        assert!(repl.input.undo());
+        assert_eq!(repl.input.as_str(), "a");
+        assert!(repl.input.undo());
+        assert!(repl.input.is_empty());
+    }
+
+    #[tokio::test]
+    async fn input_stash_guards_the_slot_and_requires_an_empty_primary_prompt() {
+        let mut shell = Shell::new(Environment::new_synthetic());
+        let mut repl = Repl::new(&mut shell);
+        stash_key(&mut repl, "stash-input").await;
+        repl.input.insert_str("echo original");
+        stash_key(&mut repl, "stash-input").await;
+        repl.input.insert_str("other");
+        stash_key(&mut repl, "stash-input").await;
+        stash_key(&mut repl, "restore-input").await;
+        assert_eq!(repl.input.as_str(), "other");
+        repl.input.clear();
+        repl.state.multiline_buffer = "false &&\n".into();
+        stash_key(&mut repl, "restore-input").await;
+        assert!(repl.input.is_empty());
+        assert_eq!(repl.state.multiline_buffer, "false &&\n");
+        repl.state.multiline_buffer.clear();
+        stash_key(&mut repl, "restore-input").await;
+        assert_eq!(repl.input.as_str(), "echo original");
+        assert!(!repl.automatic_suggestion_allowed());
+        repl.handle_completion_refresh();
+        assert!(repl.input.completion.is_none());
+        repl.input.clear();
+        stash_key(&mut repl, "restore-input").await;
+        assert!(repl.input.is_empty());
+    }
+
     #[tokio::test]
     async fn arrow_history_restores_the_continuation_draft_cursor_and_undo() {
         let mut history = History::new();

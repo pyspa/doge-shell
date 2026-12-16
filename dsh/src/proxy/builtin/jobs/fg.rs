@@ -134,6 +134,21 @@ pub(crate) async fn foreground_selected_job(
     ctx: &Context,
     job_index: usize,
 ) -> Result<i32> {
+    foreground_with_input(
+        shell,
+        ctx,
+        job_index,
+        crate::process::async_io::AsyncStdin::open_tty,
+    )
+    .await
+}
+
+pub(super) async fn foreground_with_input(
+    shell: &mut Shell,
+    ctx: &Context,
+    job_index: usize,
+    open_input: impl FnOnce() -> std::io::Result<crate::process::async_io::AsyncStdin> + Send + 'static,
+) -> Result<i32> {
     if job_index >= shell.wait_jobs.len() {
         return Err(anyhow::anyhow!("no current job"));
     }
@@ -175,7 +190,8 @@ pub(crate) async fn foreground_selected_job(
     // SIGCONT / foreground wait: clone + writer failures leave the stopped
     // job intact so the caller can requeue it as `Stopped`.
     if crate::process::job_pty::uses_full_pty_proxy(&job)
-        && let Err(err) = crate::process::job_pty::resume_pty_input_proxy(&mut job).await
+        && let Err(err) =
+            crate::process::job_pty::resume_pty_input_proxy_with(&mut job, open_input).await
     {
         job.refresh_lifecycle_state();
         shell.wait_jobs.push(job);

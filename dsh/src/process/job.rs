@@ -273,6 +273,16 @@ impl Job {
         ctx: &mut Context,
         shell: &mut Shell,
     ) -> Result<JobLaunchOutcome> {
+        self.launch_with_input(ctx, shell, super::async_io::AsyncStdin::open_tty)
+            .await
+    }
+
+    pub(super) async fn launch_with_input(
+        &mut self,
+        ctx: &mut Context,
+        shell: &mut Shell,
+        open_input: impl FnOnce() -> std::io::Result<super::async_io::AsyncStdin> + Send + 'static,
+    ) -> Result<JobLaunchOutcome> {
         // Freeze the pipeline status policy exactly once, before any stage
         // spawns. Later option flips (including ones made while this
         // pipeline runs) must not change this job's semantics, so every
@@ -292,7 +302,7 @@ impl Job {
         self.stderr = ctx.errfile;
 
         let caller_ctx = JobLaunchContext::capture(ctx);
-        let result = self.launch_inner(ctx, shell).await;
+        let result = self.launch_inner(ctx, shell, open_input).await;
         // Roll back every fatal launch error at one boundary, including
         // execution management and final settlement, before ownership leaves
         // this call. A setup error has not admitted any child yet.
@@ -358,6 +368,7 @@ impl Job {
         &mut self,
         ctx: &mut Context,
         shell: &mut Shell,
+        open_input: impl FnOnce() -> std::io::Result<super::async_io::AsyncStdin> + Send + 'static,
     ) -> Result<JobLaunchOutcome> {
         debug!(
             "JOB_LAUNCH_START: Starting job {} launch (cmd: '{}', foreground: {}, pid: {:?})",
@@ -369,7 +380,7 @@ impl Job {
 
         // 1. Setup PTY. The returned `PtyChildConfig.mode` is the single
         // source of truth for the committed `job.pty_mode` (no side channel).
-        let pty_child = self.setup_pty(ctx).await?;
+        let pty_child = job_pty::setup_pty_with(self, ctx, open_input).await?;
         let _pty_raw_mode_guard = job_pty::ForegroundPtyRawModeGuard::new(self, ctx);
         let _terminal_guard = job_wait::LaunchTerminalGuard::new(self, ctx);
 
@@ -432,10 +443,6 @@ impl Job {
         // outcome from the canonical tree, completion-only finalization
         // for completed trees, input-suspend for stopped trees.
         job_pty::settle_foreground_launch(self, ctx, shell).await
-    }
-
-    pub(crate) async fn setup_pty(&mut self, ctx: &mut Context) -> Result<Option<PtyChildConfig>> {
-        job_pty::setup_pty(self, ctx).await
     }
 
     pub(crate) async fn cleanup_pty_tasks(&mut self) {

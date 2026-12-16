@@ -213,6 +213,16 @@ pub fn chat_reset(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) 
     // model would have polled go with it.
     let cancelled = jobs::cancel_all();
 
+    let cleared = match cleared {
+        Ok(cleared) => cleared,
+        Err(err) => {
+            let _ = ctx.write_stderr(&format!(
+                "chat_reset: could not remove saved conversation: {err}. \
+                 This process will ignore it, but other processes or a restart may still load it."
+            ));
+            return ExitStatus::ExitedWith(1);
+        }
+    };
     let mut message = match (cleared, detail) {
         (true, Some(detail)) => format!("chat session cleared ({detail})"),
         (true, None) => "chat session cleared".to_string(),
@@ -480,10 +490,62 @@ mod tests {
     }
 
     #[test]
+    fn stability_chat_reset_reports_disk_errors() {
+        let _guard = session::tests::TEST_LOCK.lock().unwrap();
+        let _state = session::tests::isolated_state_home();
+        session::session_reset().unwrap();
+        let mut proxy = TestShellProxy::default();
+        let mut ctx = test_ctx();
+        let observer = dsh_types::observed_output::ObservedOutput::shared(4096);
+        ctx.output_observer = Some(observer.clone());
+        let path = crate::config_paths::chat_session_file();
+        std::fs::create_dir_all(&path).unwrap();
+        assert_eq!(
+            chat_reset(&ctx, vec![], &mut proxy),
+            ExitStatus::ExitedWith(1)
+        );
+        let snapshot = observer.lock().unwrap().snapshot();
+        assert!(snapshot.stdout.is_empty());
+        assert!(
+            snapshot
+                .stderr
+                .contains("could not remove saved conversation")
+        );
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(
+            chat_reset(&ctx, vec![], &mut proxy),
+            ExitStatus::ExitedWith(0)
+        );
+        seed_session(&mut proxy, "new");
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        jobs::start(
+            command,
+            "sleep 30",
+            None,
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+        assert_eq!(
+            chat_reset(&ctx, vec![], &mut proxy),
+            ExitStatus::ExitedWith(0)
+        );
+        let snapshot = observer.lock().unwrap().snapshot();
+        assert!(
+            snapshot
+                .stdout
+                .starts_with("no chat session to clear\nchat session cleared")
+        );
+        assert!(snapshot.stdout.contains("1 job(s) cancelled"));
+        assert_eq!(jobs::running_count(), 0);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn status_report_continues_a_matching_session() {
         let _guard = session::tests::TEST_LOCK.lock().unwrap();
         let _state = session::tests::isolated_state_home();
-        session::session_reset();
+        session::session_reset().unwrap();
         let mut proxy = TestShellProxy::default();
         seed_session(&mut proxy, "s1");
 
@@ -500,7 +562,7 @@ mod tests {
     fn status_report_preserves_the_session_after_a_provider_mismatch() {
         let _guard = session::tests::TEST_LOCK.lock().unwrap();
         let _state = session::tests::isolated_state_home();
-        session::session_reset();
+        session::session_reset().unwrap();
         let mut proxy = TestShellProxy::default();
         seed_session(&mut proxy, "retained");
         proxy
@@ -522,7 +584,7 @@ mod tests {
     fn status_report_names_a_prompt_change_instead_of_claiming_continuity() {
         let _guard = session::tests::TEST_LOCK.lock().unwrap();
         let _state = session::tests::isolated_state_home();
-        session::session_reset();
+        session::session_reset().unwrap();
         let mut proxy = TestShellProxy::default();
         seed_session(&mut proxy, "s1");
         proxy
@@ -542,7 +604,7 @@ mod tests {
     fn status_report_honors_a_disabled_ttl() {
         let _guard = session::tests::TEST_LOCK.lock().unwrap();
         let _state = session::tests::isolated_state_home();
-        session::session_reset();
+        session::session_reset().unwrap();
         let mut proxy = TestShellProxy::default();
         seed_session(&mut proxy, "s1");
         proxy
@@ -557,7 +619,7 @@ mod tests {
     fn carried_model_note_names_the_session_only_when_one_is_carried() {
         let _guard = session::tests::TEST_LOCK.lock().unwrap();
         let _state = session::tests::isolated_state_home();
-        session::session_reset();
+        session::session_reset().unwrap();
         let mut proxy = TestShellProxy::default();
         assert_eq!(carried_model_note(&mut proxy), "");
 

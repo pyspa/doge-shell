@@ -151,8 +151,12 @@ fn instant_from_unix_secs(stored_at_unix_secs: u64) -> Instant {
         .unwrap_or_else(Instant::now)
 }
 
+// A failed reset invalidates the disk fallback in this process until
+// we replace the file or successfully retry removal.
+static IGNORE_PERSISTED: AtomicBool = AtomicBool::new(false);
+
 fn read_persisted() -> Option<StoredSession> {
-    if BACKGROUND_SESSION.load(Ordering::SeqCst) {
+    if is_background_session() || IGNORE_PERSISTED.load(Ordering::SeqCst) {
         return None;
     }
     let text = std::fs::read_to_string(crate::config_paths::chat_session_file()).ok()?;
@@ -187,11 +191,15 @@ fn write_persisted(persisted: &PersistedSession) -> bool {
 }
 
 /// True when a session file was removed.
-fn remove_persisted() -> bool {
-    if BACKGROUND_SESSION.load(Ordering::SeqCst) {
-        return false;
+fn remove_persisted() -> std::io::Result<bool> {
+    if is_background_session() {
+        return Ok(false);
     }
-    std::fs::remove_file(crate::config_paths::chat_session_file()).is_ok()
+    match std::fs::remove_file(crate::config_paths::chat_session_file()) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// The slot, recovering from a panic that happened while it was held.
@@ -393,7 +401,7 @@ pub(super) fn take(
         *guard = Some(stored);
         return Err(error);
     }
-    remove_persisted();
+    let _ = remove_persisted();
     Ok(Claim::Continued(Box::new(Carried {
         manager: stored.manager,
         id: stored.id,
@@ -459,8 +467,11 @@ pub(super) fn store(
     };
     // Serialize before the move below: the manager cannot be cloned back out
     // of the slot afterwards. A disk failure must never fail the turn.
-    write_persisted(&persisted);
-    *slot() = Some(StoredSession {
+    let mut guard = slot();
+    if write_persisted(&persisted) {
+        IGNORE_PERSISTED.store(false, Ordering::SeqCst);
+    }
+    *guard = Some(StoredSession {
         manager: persisted.manager,
         id: persisted.id,
         identity: persisted.identity,
@@ -539,10 +550,14 @@ pub fn session_description(ttl: Option<Duration>) -> Option<String> {
 
 /// Drop the carried conversation, in memory and on disk. Returns true when
 /// there was one.
-pub fn session_reset() -> bool {
-    let had_slot = slot().take().is_some();
-    let had_file = remove_persisted();
-    had_slot || had_file
+pub fn session_reset() -> std::io::Result<bool> {
+    let mut guard = slot();
+    let had_slot = guard.take().is_some();
+    let removed = remove_persisted();
+    if !is_background_session() {
+        IGNORE_PERSISTED.store(removed.is_err(), Ordering::SeqCst);
+    }
+    removed.map(|had_file| had_slot || had_file)
 }
 
 #[cfg(test)]

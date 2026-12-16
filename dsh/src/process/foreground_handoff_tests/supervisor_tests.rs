@@ -309,7 +309,23 @@ pub(super) fn run_scratch(mode: &str) {
             Outcome::Ready,
             "child must reach raw preexec seam"
         );
-        if !mode.starts_with("preexec-admission") && !mode.starts_with("preexec-direct") {
+        if mode.starts_with("preexec-direct-") {
+            // Keep the reader alive until the stop has propagated, even
+            // when it is not the held stage. For a held reader, wait for exec too.
+            let stopped = root.path().join("launch-returned");
+            let reader = root.path().join("exec-started");
+            let observed = supervisor.pump.until(run_deadline, false, || {
+                (stopped.exists() && reader.exists()) || exited(&supervisor.child)
+            });
+            if observed != Outcome::Ready || !stopped.exists() || !reader.exists() {
+                supervisor.partial_log();
+                panic!(
+                    "{mode}: stopped={}, reader={}, pump={observed:?}",
+                    stopped.exists(),
+                    reader.exists()
+                );
+            }
+        } else if !mode.starts_with("preexec-admission") {
             supervisor
                 .pump
                 .control_byte(if mode == "preexec-int" { 3 } else { 26 });
@@ -588,6 +604,27 @@ fn scratch_supervisor() {
             unsafe {
                 libc::poll(std::ptr::null_mut(), 0, 1);
             }
+        }
+        if mode.starts_with("preexec-direct-") {
+            // A PID from the raw seam proves only that one stage passed F.
+            // Do not race propagation against its peers crossing exec. Use
+            // the same readiness deadline for both halves of the handshake.
+            while !std::path::Path::new("peers-ready").exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "{mode}: peer exec reports still pending"
+                );
+                unsafe { libc::poll(std::ptr::null_mut(), 0, 1) };
+            }
+            assert_eq!(
+                std::fs::read("peers-ready").unwrap(),
+                bytes,
+                "only the held stage should still be starting"
+            );
+            eprintln!(
+                "{mode}: peer exec reports retired, stopping PID {}",
+                libc::pid_t::from_ne_bytes(bytes)
+            );
         }
         if mode.starts_with("preexec-admission") || mode.starts_with("preexec-direct") {
             nix::sys::signal::kill(

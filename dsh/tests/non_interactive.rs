@@ -185,6 +185,32 @@ fn notebook_play_runs_confirmed_scripts_with_the_callers_streams() {
 }
 
 #[test]
+fn notebook_play_applies_the_accepted_default_to_every_block() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("book.md"),
+        r#"```sh
+printf 'first=%s\n' '{{target:first}}'
+```
+```sh
+printf 'second=%s/%s\n' '{{target:second}}' '{{target}}'
+```
+"#,
+    )
+    .unwrap();
+    let command = format!("cd '{}'; notebook-play book.md", dir.path().display());
+    let output =
+        common::run_dsh_with_input(["-c", &command], Some(b"\n\n\n"), Duration::from_secs(5));
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.lines().any(|line| line == "first=first"), "{stdout}");
+    assert!(
+        stdout.lines().any(|line| line == "second=first/first"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn notebook_play_requires_confirmation_before_each_block() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(

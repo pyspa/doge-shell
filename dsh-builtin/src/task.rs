@@ -4,7 +4,6 @@ use super::ShellProxy;
 use crate::project_context;
 use anyhow::Result;
 use dsh_types::{Context, ExitStatus};
-use regex::Regex;
 use serde::Serialize;
 use skim::prelude::*;
 use std::borrow::Cow;
@@ -622,9 +621,6 @@ fn command_output_worker(
         .spawn()?;
     capture::collect(child, timeout)
 }
-
-static JSONC_COMMENT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)//[^\n]*|/\*.*?\*/").expect("Invalid JSONC comment regex"));
 
 #[cfg(test)]
 mod tests;

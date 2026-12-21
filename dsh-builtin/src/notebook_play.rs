@@ -81,9 +81,8 @@ fn parse_args(args: &[String]) -> Result<PlayArgs, String> {
 /// first appearance and asked at most once each.
 ///
 /// Names already supplied via `--var` are skipped, and a name that appears in
-/// several blocks is only listed once — accepting a default answers it for
-/// the whole notebook, which is why "already asked" cannot be inferred from
-/// the collected values.
+/// several blocks is only listed once. Accepting a default answers it for
+/// the whole notebook.
 fn placeholders_to_prompt<'a>(
     code_blocks: impl IntoIterator<Item = &'a str>,
     supplied: &HashMap<String, String>,
@@ -151,8 +150,13 @@ fn run_play(ctx: &Context, args: &PlayArgs, proxy: &mut dyn ShellProxy) -> Resul
         if !input.ends_with('\n') {
             return Ok(0);
         }
-        if !input.trim().is_empty() {
-            values.insert(placeholder.name, input.trim().to_string());
+        let answer = input.trim();
+        if answer.is_empty() {
+            if let Some(default) = placeholder.default {
+                values.insert(placeholder.name, default);
+            }
+        } else {
+            values.insert(placeholder.name, answer.to_string());
         }
     }
 

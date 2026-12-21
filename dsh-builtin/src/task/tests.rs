@@ -74,6 +74,48 @@ fn package_script_names_remain_one_argument() {
 }
 
 #[test]
+fn deno_tasks_preserve_comment_markers_in_strings() {
+    for (file, config) in [
+        (
+            "deno.json",
+            r#"{"tasks":{"docs":"echo https://example.com /* literal */"}}"#,
+        ),
+        (
+            "deno.jsonc",
+            r#"{
+                // A real comment
+                "tasks": {
+                    "docs": "echo \"quoted\" https://example.com /* literal */",
+                    /* another comment */
+                },
+            }"#,
+        ),
+    ] {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join(file), config).unwrap();
+        let tasks = list_tasks_in_dir_for_sources(dir.path(), &["deno"], &empty_runtime()).unwrap();
+        assert!(
+            tasks.iter().any(|task| task.id == "deno:docs"),
+            "{file}: docs was not discovered"
+        );
+    }
+}
+
+#[test]
+fn deno_tasks_reject_malformed_jsonc() {
+    for config in [
+        r#"{"tasks":{"bad":"echo x",,}}"#,
+        r#"{"tasks":{"bad":"echo x"}/*comment"#,
+        r#"{"tasks":{"bad":tr/* comment */ue}}"#,
+    ] {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("deno.jsonc"), config).unwrap();
+        let tasks = list_tasks_in_dir_for_sources(dir.path(), &["deno"], &empty_runtime()).unwrap();
+        assert!(tasks.is_empty(), "accepted invalid JSONC: {config}");
+    }
+}
+
+#[test]
 fn test_detect_cargo_toml() {
     let dir = tempdir().unwrap();
     File::create(dir.path().join("Cargo.toml")).unwrap();

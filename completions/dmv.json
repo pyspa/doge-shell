@@ -1,6 +1,6 @@
 {
   "command": "dmv",
-  "description": "Rename files with your editor",
+  "description": "Batch rename files using glob captures",
   "global_options": [
     {
       "short": "-n",
@@ -15,7 +15,7 @@
     {
       "short": "-f",
       "long": "--force",
-      "description": "Overwrite existing files"
+      "description": "Overwrite existing files except sources and their hard links"
     },
     {
       "short": "-h",
@@ -26,7 +26,7 @@
   "arguments": [
     {
       "name": "pattern",
-      "description": "Pattern matching files to rename (e.g. a glob or regex)",
+      "description": "Glob with optional capture groups, e.g. '(*).txt'",
       "required": true,
       "type": {
         "type": "String"
@@ -34,8 +34,9 @@
     },
     {
       "name": "replacement",
-      "description": "Replacement applied to matched names",
+      "description": "New name using $0 for the match or $1, $2, ... for captures, e.g. '$1.bak'",
       "required": true,
+      "stop_after": true,
       "type": {
         "type": "String"
       }

@@ -804,3 +804,66 @@ files = [
     { path = "backup", content_exact = "" },
     { path = "diagnosis", content_contains = ["warn timing unreadable"], content_not_contains = ["timing missing"] }
 ]
+
+[[case]]
+id = "redirection.dmv-failed-preview-stops-real-rename"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > a.txt
+dmv -n '(*).txt' '$1.bak' 1</dev/null && dmv '(*).txt' '$1.bak' || echo PREVIEW:$?
+dmv -n '(*).missing' '$1.bak' 1</dev/null || echo EMPTY:$?
+dmv -v '(*).txt' '$1.bak' 1</dev/null || echo VERBOSE:$?
+dmv -n '(*).txt' '$1.bak' > preview && echo SAVED
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "PREVIEW:1\nEMPTY:1\nVERBOSE:1\nSAVED\n"
+stderr_contains = ["dmv: write error"]
+files = [
+  { path = "a.txt", content_exact = "keep\n" },
+  { path = "a.bak", exists = false },
+  { path = "preview", content_contains = ["a.txt", "a.bak", "Would rename 1 files"] },
+]
+
+[[case]]
+id = "redirection.saved-command-write-errors-prevent-removal"
+class = "dogesh"
+mode = "command"
+script = '''
+bookmark list 1</dev/null || echo EMPTY_B:$?
+snippet list 1</dev/null || echo EMPTY_S:$?
+bookmark add b 'echo hello' > /dev/null
+snippet add s 'echo world' > /dev/null
+bookmark list 1</dev/null || echo LIST_B:$?
+snippet list 1</dev/null || echo LIST_S:$?
+bookmark b 1</dev/null && bookmark remove b || echo SHOW_B:$?
+snippet s 1</dev/null && snippet remove s || echo SHOW_S:$?
+bookmark b > saved_b && snippet s > saved_s
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "EMPTY_B:1\nEMPTY_S:1\nLIST_B:1\nLIST_S:1\nSHOW_B:1\nSHOW_S:1\n"
+stderr_contains = ["bookmark: write error", "snippet: write error"]
+files = [
+  { path = "saved_b", content_contains = ["Name: b", "Command: echo hello", "Uses: 0"] },
+  { path = "saved_s", content_contains = ["Name: s", "Command: echo world", "Uses: 0"] },
+]
+
+[[case]]
+id = "redirection.set-options-failed-save-keeps-pipefail"
+class = "dogesh"
+mode = "command"
+script = '''
+set -o pipefail
+set +o 1</dev/null && set +o pipefail || echo SAVE:$?
+set -o 1</dev/null || echo LIST:$?
+set +o
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "SAVE:1\nLIST:1\nset -o pipefail\n"
+stderr_contains = ["set: write error"]

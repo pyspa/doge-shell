@@ -1,98 +1,96 @@
 //! Compile a dmv pattern for file selection and replacement captures.
-use super::glob_to_regex;
+use dsh_types::shell_glob::push_bracket_expression;
 use regex::Regex;
 
-pub(super) fn parse_pattern(pattern: &str) -> Result<(String, Regex), String> {
-    let mut glob_pattern = String::new();
-    let mut regex_pattern = String::from("^");
-    let mut chars = pattern.chars().peekable();
-    let mut _capture_count = 0;
-
-    while let Some(ch) = chars.next() {
-        match ch {
-            '(' => {
-                // Start of capture group
-                _capture_count += 1;
-                glob_pattern.push('*');
-                regex_pattern.push('(');
-
-                // Find the matching closing parenthesis
-                let mut paren_count = 1;
-                let mut capture_content = String::new();
-
-                for inner_ch in chars.by_ref() {
-                    if inner_ch == '(' {
-                        paren_count += 1;
-                    } else if inner_ch == ')' {
-                        paren_count -= 1;
-                        if paren_count == 0 {
-                            break;
-                        }
-                    }
-                    capture_content.push(inner_ch);
-                }
-
-                if paren_count != 0 {
-                    return Err("Unmatched parentheses in pattern".to_string());
-                }
-
-                // Convert glob pattern inside parentheses to regex
-                let inner_regex = if capture_content == "**/" && regex_pattern == "^(" {
-                    // The prefix capture is empty for a match in the working directory.
-                    "(?:.*/)?".to_string()
-                } else {
-                    glob_to_regex(&capture_content)?
-                };
-                regex_pattern.push_str(&inner_regex);
-                regex_pattern.push(')');
-            }
-            '*' => {
-                if chars.peek() == Some(&'*') {
-                    chars.next(); // consume second *
-                    glob_pattern.push_str("**");
-                    regex_pattern.push_str(".*");
-                } else {
-                    glob_pattern.push('*');
-                    regex_pattern.push_str("[^/]*");
-                }
-            }
-            '?' => {
-                glob_pattern.push('?');
-                regex_pattern.push_str("[^/]");
-            }
-            '[' => {
-                glob_pattern.push('[');
-                regex_pattern.push('[');
-
-                // Copy character class
-                for class_ch in chars.by_ref() {
-                    glob_pattern.push(class_ch);
-                    regex_pattern.push(class_ch);
-                    if class_ch == ']' {
-                        break;
-                    }
-                }
-            }
-            '.' | '^' | '$' | '+' | '{' | '}' | '|' | '\\' => {
-                // Escape regex special characters
-                glob_pattern.push(ch);
-                regex_pattern.push('\\');
-                regex_pattern.push(ch);
-            }
-            _ => {
-                glob_pattern.push(ch);
-                regex_pattern.push(ch);
-            }
-        }
-    }
-
-    regex_pattern.push('$');
-
+pub(super) fn parse_pattern(pattern: &str) -> Result<Regex, String> {
+    let body = glob_to_regex(pattern)?;
     // A newline is an ordinary filename character for both * and **.
-    let regex = regex::RegexBuilder::new(&regex_pattern)
+    regex::RegexBuilder::new(&format!("^{body}$"))
         .dot_matches_new_line(true)
         .build()
-        .map_err(|e| format!("Invalid pattern: {e}"))?;
+        .map_err(|e| format!("Invalid pattern: {e}"))
+}
 
-    Ok((glob_pattern, regex))
+pub(super) fn glob_to_regex(glob: &str) -> Result<String, String> {
+    let mut regex = String::new();
+    let rest = if let Some(rest) = glob.strip_prefix("(**/)") {
+        // A root-level match captures the empty prefix.
+        regex.push_str("((?:.*/)?)");
+        rest
+    } else {
+        glob
+    };
+    let mut chars = rest.chars().peekable();
+    let mut depth = 0;
+    while let Some(ch) = chars.next() {
+        match ch {
+            // Only the outer parentheses form a capture. Nested pairs are
+            // literal filename characters, as in the original glob syntax.
+            '(' => {
+                if depth > 0 {
+                    regex.push('\\');
+                }
+                regex.push('(');
+                depth += 1;
+            }
+            ')' => {
+                if depth == 0 {
+                    return Err("Unmatched parentheses in pattern".to_string());
+                }
+                depth -= 1;
+                if depth > 0 {
+                    regex.push('\\');
+                }
+                regex.push(')');
+            }
+            '*' if chars.next_if_eq(&'*').is_some() => regex.push_str(".*"),
+            '*' => regex.push_str("[^/]*"),
+            '?' => regex.push_str("[^/]"),
+            '[' => {
+                push_bracket_expression(&mut chars, &mut regex, false)?;
+            }
+            _ => regex.push_str(&regex::escape(&ch.to_string())),
+        }
+    }
+    if depth != 0 {
+        return Err("Unmatched parentheses in pattern".to_string());
+    }
+    Ok(regex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn class_boundaries_are_independent_of_capture_boundaries() {
+        for (class, included, excluded) in [
+            ("[!a]", "日", "a"),
+            ("[!)]", "(", ")"),
+            ("[!]]", "!", "]"),
+            ("[![]", "x", "["),
+            ("[!a&&b]", "x", "&"),
+            ("[!a~~b]", "x", "~"),
+            (r"[!\d]", "3", "d"),
+            ("[![:digit:]]", "a", "1"),
+            ("[--9]", "1", "z"),
+            ("[a!]", "!", "b"),
+            ("[^x]", "y", "x"),
+        ] {
+            let regex = parse_pattern(&format!("{class}({class})")).unwrap();
+            let word = included.repeat(2);
+            assert_eq!(&regex.captures(&word).unwrap()[1], included);
+            assert!(!regex.is_match(&format!("{included}{excluded}")));
+            assert!(!regex.is_match(&format!("{excluded}{included}")));
+        }
+        assert!(parse_pattern("([!a)").is_err());
+    }
+
+    #[test]
+    fn nested_parentheses_are_literal_inside_a_capture() {
+        let regex = parse_pattern("(*)-(a(b)c)").unwrap();
+        let captures = regex.captures("name-a(b)c").unwrap();
+        assert_eq!(&captures[1], "name");
+        assert_eq!(&captures[2], "a(b)c");
+    }
 }

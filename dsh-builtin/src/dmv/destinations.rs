@@ -3,6 +3,25 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+/// The caller has matched two names to one non-directory inode with more
+/// than one link. Compare the names returned by the filesystem itself so a
+/// case or normalization change on APFS still refers to the original entry.
+/// Never follow a final symlink: distinct links can share the same referent.
+pub(super) fn distinct_hard_link(
+    source: &Path,
+    target: &Path,
+    meta: &std::fs::Metadata,
+) -> Result<bool, String> {
+    if meta.is_symlink() {
+        return Ok(true);
+    }
+    let real_name = |path: &Path| {
+        path.canonicalize()
+            .map_err(|err| format!("Cannot resolve {}: {err}", path.display()))
+    };
+    Ok(real_name(source)? != real_name(target)?)
+}
+
 /// Resolve the longest existing directory prefix, leaving the final entry
 /// alone: rename replaces a symlink itself, not the file it points to.
 pub(super) fn resolve_parent(target: &Path) -> Result<PathBuf, String> {
@@ -87,6 +106,43 @@ pub(super) fn check_ancestors(
 mod tests {
     use super::super::check_rename_conflicts;
     use std::fs;
+
+    #[test]
+    fn unrelated_hard_link_allows_case_change_but_not_a_second_entry() {
+        for (from, to) in [("a.txt", "A.txt"), ("aσ", "AΣ"), ("é.txt", "E\u{301}.TXT")] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join(from);
+            let target = dir.path().join(to);
+            let backup = dir.path().join("backup");
+            fs::write(&source, "data").unwrap();
+            fs::hard_link(&source, &backup).unwrap();
+            let plan = [(source.clone(), target.clone())];
+            assert!(
+                check_rename_conflicts(&plan, true).is_ok(),
+                "{from} -> {to}"
+            );
+            assert!(check_rename_conflicts(&[(source.clone(), backup)], true).is_err());
+            if !target.exists() {
+                // On a case-sensitive volume these two names can be distinct links.
+                fs::hard_link(&source, &target).unwrap();
+                assert!(check_rename_conflicts(&plan, true).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn hard_linked_symlinks_are_compared_without_following_them() {
+        use nix::fcntl::{AT_FDCWD, AtFlags};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let target = dir.path().join("target");
+        fs::write(dir.path().join("file"), "data").unwrap();
+        std::os::unix::fs::symlink("file", &source).unwrap();
+        nix::unistd::linkat(AT_FDCWD, &source, AT_FDCWD, &target, AtFlags::empty()).unwrap();
+        assert!(target.is_symlink());
+        assert!(check_rename_conflicts(&[(source, target)], true).is_err());
+    }
 
     #[test]
     fn targets_cannot_depend_on_a_directory_or_link_moved_in_the_batch() {

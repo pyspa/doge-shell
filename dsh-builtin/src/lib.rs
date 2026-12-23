@@ -440,12 +440,27 @@ pub trait ShellProxy:
 
 pub type ProxyFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + 'a>>;
 
+/// Run shell source with the system interpreter. PATH belongs to the commands
+/// in the script. A completed child has a status even when it failed.
 pub(crate) fn dispatch_shell_command<P: shell_capabilities::ShellExecution + ?Sized>(
     ctx: &Context,
     proxy: &mut P,
     command: String,
-) -> Result<()> {
-    proxy.dispatch(ctx, "sh", vec!["-c".to_string(), command])
+) -> Result<dsh_types::ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
+
+    let code = match proxy.dispatch(ctx, "/bin/sh", vec!["-c".to_string(), command]) {
+        Ok(()) => 0,
+        Err(err) => {
+            let Some(task::ChildExit(status)) = err.downcast_ref::<task::ChildExit>() else {
+                return Err(err);
+            };
+            status
+                .code()
+                .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+        }
+    };
+    Ok(dsh_types::ExitStatus::ExitedWith(code))
 }
 
 pub use exit::{exit, exit_description};

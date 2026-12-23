@@ -526,7 +526,7 @@ fn command_dispatches_selected_task_through_shell_without_duplicate_sh() {
     assert_eq!(
         proxy.dispatched,
         vec![(
-            "sh".to_string(),
+            "/bin/sh".to_string(),
             vec![
                 "-c".to_string(),
                 format!(

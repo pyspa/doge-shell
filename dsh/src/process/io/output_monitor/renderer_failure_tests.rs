@@ -2,7 +2,7 @@
 //!
 //! Terminal rendering is best-effort presentation only: once the injected
 //! flush closure fails, the monitor disables rendering for the rest of its
-//! lifetime (sticky `renderer_failed`), keeps draining/capturing/observing,
+//! lifetime (sticky `renderer_error`), keeps draining/capturing/observing,
 //! and still returns `Ok` unless a real read/framing error occurred.
 
 use super::{OutputMonitor, RENDER_FLUSH_BYTES, RUNNING_DRAIN_BUDGET_BYTES};
@@ -40,7 +40,7 @@ async fn output_monitor_completion_renderer_failure_is_sticky_across_running_dra
     monitor
         .drain_ready_now_with_budget(RUNNING_DRAIN_BUDGET_BYTES, &mut flush)
         .expect("renderer failure must not fail the running drain");
-    assert!(monitor.renderer_failed);
+    assert!(monitor.renderer_error.is_some());
     assert_eq!(monitor.captured_output.as_slice(), b"first\n");
     {
         let observed = observer.lock().expect("observer lock");
@@ -55,7 +55,7 @@ async fn output_monitor_completion_renderer_failure_is_sticky_across_running_dra
     monitor
         .drain_ready_now_with_budget(RUNNING_DRAIN_BUDGET_BYTES, &mut no_render)
         .expect("second running drain stays Ok without rendering");
-    assert!(monitor.renderer_failed);
+    assert!(monitor.renderer_error.is_some());
     assert_eq!(monitor.captured_output.as_slice(), b"first\nsecond\n");
     {
         let observed = observer.lock().expect("observer lock");
@@ -110,7 +110,7 @@ async fn output_monitor_completion_renderer_failure_to_eof_drains_after_failure(
         .expect("writer write");
 
     assert_eq!(flush_calls, 1);
-    assert!(monitor.renderer_failed);
+    assert!(monitor.renderer_error.is_some());
     assert_eq!(monitor.captured_output, expected);
     // The tail proves reading continued after the renderer failed.
     assert!(
@@ -140,7 +140,7 @@ async fn output_monitor_completion_renderer_failure_ready_now_is_nonfatal() {
         .finalize_ready_now_with(&mut flush)
         .expect("renderer failure must not fail ReadyNow");
 
-    assert!(monitor.renderer_failed);
+    assert!(monitor.renderer_error.is_some());
     assert_eq!(monitor.captured_output.as_slice(), b"READY\nFRAGMENT");
     assert!(monitor.pending_line.is_empty());
     {
@@ -190,7 +190,7 @@ async fn output_monitor_renderer_failure_preserves_binary_capture() {
         .drain_ready_now_with_budget(RUNNING_DRAIN_BUDGET_BYTES, &mut flush)
         .expect("renderer failure must not fail the drain");
 
-    assert!(monitor.renderer_failed);
+    assert!(monitor.renderer_error.is_some());
     assert_eq!(monitor.captured_output.as_slice(), payload);
     {
         let observed = observer.lock().expect("observer lock");

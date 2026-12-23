@@ -4,80 +4,18 @@
 //! This module is used by both the REPL (for recording) and the timing builtin command (for display).
 
 use chrono::{DateTime, Duration, Utc};
+pub use dsh_builtin::command_timing::CommandStats;
+use dsh_builtin::command_timing::CommandTiming as StoredTiming;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::BufReader;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 use tracing::{debug, warn};
 
 pub const TIMING_SAVE_INTERVAL: StdDuration = StdDuration::from_secs(5);
 pub const TIMING_SAVE_RECORD_THRESHOLD: u64 = 10;
-
-/// Statistics for a single command
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CommandStats {
-    /// The base command name (e.g., "git", "cargo")
-    pub command: String,
-    /// Total number of times the command was executed
-    pub total_calls: u64,
-    /// Total execution time in milliseconds
-    pub total_duration_ms: u64,
-    /// Maximum execution time in milliseconds
-    pub max_duration_ms: u64,
-    /// Minimum execution time in milliseconds
-    pub min_duration_ms: u64,
-    /// Number of failed executions (non-zero exit code)
-    pub failures: u64,
-    /// Last execution timestamp
-    pub last_executed: DateTime<Utc>,
-}
-
-impl CommandStats {
-    /// Create new statistics for a command
-    pub fn new(command: String, duration_ms: u64, success: bool) -> Self {
-        Self {
-            command,
-            total_calls: 1,
-            total_duration_ms: duration_ms,
-            max_duration_ms: duration_ms,
-            min_duration_ms: duration_ms,
-            failures: if success { 0 } else { 1 },
-            last_executed: Utc::now(),
-        }
-    }
-
-    /// Record another execution of this command
-    pub fn record(&mut self, duration_ms: u64, success: bool) {
-        self.total_calls += 1;
-        self.total_duration_ms += duration_ms;
-        self.max_duration_ms = self.max_duration_ms.max(duration_ms);
-        self.min_duration_ms = self.min_duration_ms.min(duration_ms);
-        if !success {
-            self.failures += 1;
-        }
-        self.last_executed = Utc::now();
-    }
-
-    /// Calculate average execution time in milliseconds
-    pub fn average_duration_ms(&self) -> u64 {
-        self.total_duration_ms
-            .checked_div(self.total_calls)
-            .unwrap_or(0)
-    }
-
-    /// Calculate success rate as a percentage
-    pub fn success_rate(&self) -> f64 {
-        if self.total_calls == 0 {
-            100.0
-        } else {
-            ((self.total_calls - self.failures) as f64 / self.total_calls as f64) * 100.0
-        }
-    }
-}
 
 /// Container for all command timing statistics
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -103,6 +41,9 @@ pub struct CommandTiming {
     storage_path: Option<PathBuf>,
     #[serde(skip)]
     reset_epoch: u64,
+    /// A failed initial read must never let a partial session replace the file.
+    #[serde(skip)]
+    storage_load_failed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +85,7 @@ impl CommandTiming {
             generation: 0,
             storage_path: None,
             reset_epoch: 0,
+            storage_load_failed: false,
         }
     }
 
@@ -158,31 +100,32 @@ impl CommandTiming {
         self.storage_path = Some(path);
     }
 
-    /// Load timing data from a file
-    pub fn load_from_file(path: &PathBuf) -> Option<Self> {
-        if !path.exists() {
-            return None;
-        }
+    fn try_load_from_file(path: &Path) -> std::io::Result<Option<Self>> {
+        let mut timing = Self::new_for_path(path.to_owned());
+        let Some(data) = StoredTiming::try_load_from_file(path)? else {
+            return Ok(None);
+        };
+        timing.stats = data.stats;
+        timing.collection_started = data.collection_started;
+        Ok(Some(timing))
+    }
 
-        match File::open(path) {
-            Ok(file) => {
-                let reader = BufReader::new(file);
-                match serde_json::from_reader::<_, CommandTiming>(reader) {
-                    Ok(mut timing) => {
-                        timing.attach_storage_path(path.clone());
-                        timing.mark_clean();
-                        debug!("Loaded command timing from {:?}", path);
-                        Some(timing)
-                    }
-                    Err(e) => {
-                        warn!("Failed to parse timing file: {}", e);
-                        None
-                    }
-                }
-            }
-            Err(e) => {
-                warn!("Failed to open timing file: {}", e);
-                None
+    pub fn load_from_file(path: &PathBuf) -> Option<Self> {
+        Self::try_load_from_file(path).unwrap_or_else(|err| {
+            warn!("Failed to load command timing from {path:?}: {err}");
+            None
+        })
+    }
+
+    fn open_storage(path: PathBuf) -> Self {
+        match Self::try_load_from_file(&path) {
+            Ok(Some(timing)) => timing,
+            Ok(None) => Self::new_for_path(path),
+            Err(err) => {
+                warn!("Cannot load {path:?}, timing saves disabled until reset: {err}");
+                let mut timing = Self::new_for_path(path);
+                timing.storage_load_failed = true;
+                timing
             }
         }
     }
@@ -205,6 +148,11 @@ impl CommandTiming {
     }
 
     fn write_payload(&self, path: &PathBuf) -> std::io::Result<TimingWriteOutcome> {
+        if self.storage_load_failed {
+            return Err(std::io::Error::other(
+                "timing file was not loaded, refusing to overwrite it",
+            ));
+        }
         let expected_epoch = if self.storage_path.as_ref() == Some(path) {
             self.reset_epoch
         } else {
@@ -253,7 +201,7 @@ impl CommandTiming {
 
     pub(crate) fn background_snapshot_if_due(&mut self) -> Option<CommandTimingSnapshot> {
         self.reconcile_configured_storage();
-        if !self.dirty {
+        if !self.dirty || self.storage_load_failed {
             return None;
         }
         let interval_elapsed = self
@@ -288,6 +236,7 @@ impl CommandTiming {
             return;
         }
 
+        self.storage_load_failed = false;
         self.stats.clear();
         self.collection_started = Some(Utc::now());
         self.dirty = false;
@@ -415,7 +364,7 @@ pub fn extract_command_name(input: &str) -> Option<String> {
 ///
 /// Delegates to `dsh_builtin::command_timing`, which every other read/write
 /// of `timing.json` in this file already goes through (`timing_reset_epoch`,
-/// `write_timing_json_if_epoch`, `CommandTiming::load_from_file`) - keeping a
+/// `write_timing_json_if_epoch`, `StoredTiming::try_load_from_file`) - keeping a
 /// second `xdg::BaseDirectories` resolution here let the two drift apart
 /// silently if either one's prefix or filename ever changed.
 pub fn get_timing_file_path() -> Option<PathBuf> {
@@ -428,7 +377,7 @@ pub type SharedCommandTiming = Arc<RwLock<CommandTiming>>;
 /// Create or load the shared timing instance
 pub fn create_shared_timing() -> SharedCommandTiming {
     let timing = if let Some(path) = get_timing_file_path() {
-        CommandTiming::load_from_file(&path).unwrap_or_else(|| CommandTiming::new_for_path(path))
+        CommandTiming::open_storage(path)
     } else {
         CommandTiming::new()
     };
@@ -610,6 +559,63 @@ mod tests {
 
         assert!(!timing.is_dirty());
         assert_eq!(timing.dirty_records, 0);
+    }
+
+    #[test]
+    fn timing_record_does_not_wrap_loaded_counters() {
+        let mut stats = CommandStats::new("demo".into(), u64::MAX, false);
+        stats.total_calls = u64::MAX;
+        stats.failures = u64::MAX;
+        stats.record(1, false);
+        assert_eq!(stats.total_calls, u64::MAX);
+        assert_eq!(stats.failures, u64::MAX);
+        assert_eq!(stats.total_duration_ms, u64::MAX);
+    }
+
+    #[test]
+    fn restoring_an_inaccessible_parent_does_not_enable_timing_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("dogesh");
+        let path = parent.join("timing.json");
+        // A non-directory parent makes opening the file fail even as root.
+        std::fs::write(&parent, b"blocked").unwrap();
+        let mut timing = CommandTiming::open_storage(path.clone());
+        std::fs::remove_file(&parent).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        let original = br#"{"stats":{},"collection_started":null}"#;
+        std::fs::write(&path, original).unwrap();
+
+        for _ in 0..TIMING_SAVE_RECORD_THRESHOLD {
+            timing.record("echo", 0, StdDuration::ZERO);
+        }
+        assert!(timing.background_snapshot_if_due().is_none());
+        assert!(timing.save_to_file(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn unreadable_timing_is_preserved_until_an_explicit_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timing.json");
+        std::fs::write(&path, b"broken").unwrap();
+        let mut timing = CommandTiming::open_storage(path.clone());
+        for _ in 0..TIMING_SAVE_RECORD_THRESHOLD {
+            timing.record("before", 0, StdDuration::ZERO);
+        }
+        assert!(timing.background_snapshot_if_due().is_none());
+        assert!(timing.save_to_file(&path).is_err());
+        assert!(timing.force_save(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+
+        dsh_builtin::command_timing::CommandTiming::new()
+            .save_to_file(&path)
+            .unwrap();
+        timing.reconcile_configured_storage();
+        timing.record("after", 0, StdDuration::ZERO);
+        timing.save_to_file(&path).unwrap();
+        let saved = CommandTiming::load_from_file(&path).unwrap();
+        assert!(saved.get("before").is_none());
+        assert_eq!(saved.get("after").unwrap().total_calls, 1);
     }
 
     #[test]

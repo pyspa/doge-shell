@@ -27,27 +27,11 @@ use async_spawn::{spawn_async_list_job, spawn_whole_plan_background};
 pub(crate) use plan_eval::{PlanEvaluationEnvironment, evaluate_plan_in};
 pub use subshell::execute_with_capture;
 
-/// Keep the stream locked and ordered with earlier buffered writes. Write
-/// directly to its descriptor so an unterminated fragment cannot remain in
-/// stdout's line buffer after a failed flush and leak into a later command.
-fn write_replay(mut stream: impl Write + AsFd, mut bytes: &[u8]) -> std::io::Result<()> {
-    stream.flush()?;
-    while !bytes.is_empty() {
-        match nix::unistd::write(stream.as_fd(), bytes) {
-            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
-            Ok(n) => bytes = &bytes[n..],
-            Err(nix::errno::Errno::EINTR) => continue,
-            Err(err) => return Err(err.into()),
-        }
-    }
-    Ok(())
-}
-
 /// A delivery failure is local to this job. Retain a more specific failure
 /// from the producer and let the caller finish history, hooks and tty cleanup.
 fn replay(stream: impl Write + AsFd, text: &str, status: &mut i32) {
     if !text.is_empty()
-        && let Err(err) = write_replay(stream, text.as_bytes())
+        && let Err(err) = crate::terminal::renderer::write_unbuffered(stream, text.as_bytes(), None)
     {
         debug!("Failed to replay captured output: {err}");
         if *status == 0 {
@@ -481,7 +465,7 @@ pub async fn eval_str(
                     // lifecycle summary. Process-bearing jobs must resolve
                     // via the frozen policy; the tail copy survives only
                     // for process-less jobs.
-                    let exit = crate::shell::job::completed_job_status(&job, state)?;
+                    let exit = crate::shell::job::completed_job_status(ctx, &job, state)?;
                     debug!("job '{}' completed exit_code: {:?}", job.cmd, exit);
                     last_exit_code = exit;
 

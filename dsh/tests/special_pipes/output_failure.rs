@@ -32,6 +32,9 @@ fn replay_failure_is_local() {
         "upstream",
         "reader",
         "gates",
+        "automatic",
+        "automatic-failed",
+        "automatic-builtin",
     ] {
         let home = tempfile::tempdir().unwrap();
         let mut cmd = Command::new(std::env::current_exe().unwrap());
@@ -49,6 +52,10 @@ fn replay_failure_is_local() {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+        if case == "automatic-builtin" {
+            std::fs::create_dir(home.path().join(".git")).unwrap();
+            cmd.env("DOGESH_NO_TERMINAL_CONTROL", "1");
+        }
         // SAFETY: setsid is async-signal-safe and isolates /dev/tty.
         unsafe {
             cmd.pre_exec(|| setsid().map(|_| ()).map_err(io::Error::from));
@@ -66,8 +73,20 @@ fn replay_failure_is_local() {
             continue;
         }
         assert!(home.path().join("finished").is_file(), "{case}");
-        if matches!(case, "capture-out" | "upstream" | "gates") {
+        if matches!(case, "capture-out" | "upstream" | "gates") || case.starts_with("automatic") {
             assert!(!String::from_utf8_lossy(&output.stdout).contains("payload"));
+        }
+        if case.starts_with("automatic") {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("stdout write error"));
+        }
+        if case == "automatic-builtin" {
+            // The child test harness may print its test name on this line.
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout)
+                    .matches("[]\n")
+                    .count(),
+                1
+            );
         }
         if case == "capture-out" {
             assert!(String::from_utf8_lossy(&output.stderr).contains("note"));
@@ -103,6 +122,8 @@ async fn check_case(case: &str) {
         "diagnostic" => ("|: unknown-stage |>", false, 1, None),
         "upstream" => ("|>", true, 7, Some("payload")),
         "reader" => ("|: from-json", false, 7, None),
+        "automatic" | "automatic-builtin" => ("", true, 1, None),
+        "automatic-failed" => ("", true, 7, None),
         _ => unreachable!(),
     };
     let exit = if status == 7 { 7 } else { 0 };
@@ -132,19 +153,36 @@ async fn check_case(case: &str) {
     } else {
         dup2_stderr(w).unwrap();
     }
-    if case == "gates" {
+    if case == "gates" || case.starts_with("automatic") {
         ctx.interactive = false;
+        let producer = if case == "automatic-builtin" {
+            "task --json --source npm"
+        } else {
+            "sh producer.sh"
+        };
         let result = shell
             .eval_str(
                 &mut ctx,
-                "sh producer.sh |> && echo wrong > skipped || echo $? > finished".into(),
+                format!("{producer} {suffix} && echo wrong > skipped || echo $? > finished"),
                 false,
             )
             .await;
         dup2_stdout(out).unwrap();
         assert_eq!(result.unwrap(), 0);
+        if case == "automatic-builtin" {
+            assert_eq!(
+                shell
+                    .eval_str(&mut ctx, producer.into(), false)
+                    .await
+                    .unwrap(),
+                0
+            );
+        }
         assert!(!std::path::Path::new("skipped").exists());
-        assert_eq!(std::fs::read_to_string("finished").unwrap(), "1\n");
+        assert_eq!(
+            std::fs::read_to_string("finished").unwrap(),
+            format!("{status}\n")
+        );
         return;
     }
     let result = shell

@@ -198,7 +198,7 @@ async fn evaluate_foreground_list(
             JobLaunchOutcome::Process(state @ ProcessState::Completed(_, _)) => {
                 // Same frozen-policy status as the top-level loop; the tail
                 // copy survives only for process-less jobs.
-                last_exit_code = super::super::job::completed_job_status(&job, state)?;
+                last_exit_code = super::super::job::completed_job_status(ctx, &job, state)?;
             }
             JobLaunchOutcome::CommandFailed(failure) => {
                 failure.report(ctx);

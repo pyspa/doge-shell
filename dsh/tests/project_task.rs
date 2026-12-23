@@ -1,6 +1,54 @@
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 #[test]
+fn task_never_changes_into_a_lossy_project_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join(OsStr::from_bytes(b"work\xff"));
+    if let Err(err) = fs::create_dir(&original) {
+        // APFS can reject non-UTF-8 directory names.
+        assert!(
+            matches!(err.raw_os_error(), Some(libc::EILSEQ | libc::EINVAL)),
+            "{err}"
+        );
+        return;
+    }
+    let other = dir.path().join("work\u{fffd}");
+    fs::create_dir(&other).unwrap();
+    for project in [&original, &other] {
+        fs::write(
+            project.join("package.json"),
+            r#"{"scripts":{"test":"unused"}}"#,
+        )
+        .unwrap();
+    }
+    let runner = dir.path().join("npm");
+    fs::write(&runner, "#!/bin/sh\npwd > ran\n").unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |cwd: &std::path::Path, script: &str| {
+        Command::new(env!("CARGO_BIN_EXE_dogesh"))
+            .env_clear()
+            .current_dir(cwd)
+            .env("HOME", dir.path())
+            .env("PATH", format!("{}:/bin:/usr/bin", dir.path().display()))
+            .args(["-c", script])
+            .output()
+            .unwrap()
+    };
+    for script in ["task npm:test", "task --source npm --json"] {
+        let output = run(&original, script);
+        assert!(!other.join("ran").exists(), "ran in the wrong project");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("non-UTF-8"));
+        assert!(output.stdout.is_empty());
+    }
+    assert!(run(&other, "task npm:test").status.success());
+    assert!(other.join("ran").exists());
+}
+
+#[test]
 fn task_preserves_arguments_and_child_status() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

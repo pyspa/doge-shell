@@ -213,6 +213,15 @@ prompts; diagnostics go to stderr and failures return a non-zero status. Field
 names use `snake_case`, and optional collections are emitted as empty arrays
 rather than presentation text.
 
+If `timing.json` is missing, `timing` reports empty statistics. If the file
+cannot be read or contains invalid statistics, the report fails. A shell
+that starts with such a file suspends automatic timing saves to preserve it.
+To recover, repair the file and restart the shell, or use `timing --clear`
+to discard the old statistics and resume saving in the current shell.
+
+On Unix, `doctor --json` displays invalid UTF-8 bytes in paths using the
+Unicode replacement character. These paths are for display only.
+
 Focused doctor calls keep the same envelope and add section-specific `details`;
 for example, `doctor safety --json` reports safety configuration while
 `doctor validate --json` reports the selected validation commands.
@@ -603,6 +612,8 @@ projects, activation can overlay `mise --no-hooks env --json`. It never runs
 ### Task Catalog
 
 `task --json` exposes a stable `id/source/name/command/description/cwd` schema.
+Task discovery requires a UTF-8 working directory because the runner uses
+the exact `cwd` string to enter the project.
 Run a task unambiguously with `task <source>:<name> -- <args>`. Static project
 file parsers remain the fallback. When installed, mise, Nx, and Turbo providers
 prefer their official JSON output with a bounded timeout. Results are cached by

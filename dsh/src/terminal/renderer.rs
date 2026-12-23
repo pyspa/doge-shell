@@ -1,5 +1,6 @@
 const DEFAULT_BUFFER_CAPACITY: usize = 4096;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
+use std::os::fd::AsFd;
 
 pub(crate) fn flush_stdout_bytes(bytes: &[u8]) -> io::Result<()> {
     // Escape sequences bypass libtest's capture and land on the terminal that
@@ -13,6 +14,36 @@ pub(crate) fn flush_stdout_bytes(bytes: &[u8]) -> io::Result<()> {
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
     write_all_with_wait(&mut handle, bytes, wait_stdout_writable)
+}
+
+/// Keep the stream locked and ordered with earlier buffered writes. Write
+/// directly to its descriptor so an unterminated fragment cannot remain in
+/// stdout's line buffer after a failed flush and leak into a later command.
+pub(crate) fn write_unbuffered(
+    mut stream: impl Write + AsFd,
+    mut bytes: &[u8],
+    wait_writable: Option<fn() -> io::Result<()>>,
+) -> io::Result<()> {
+    stream.flush()?;
+    while !bytes.is_empty() {
+        match nix::unistd::write(stream.as_fd(), bytes) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(nix::errno::Errno::EAGAIN) if let Some(wait) = wait_writable => wait()?,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Automatic capture must preserve backpressure on nonblocking stdout.
+pub(crate) fn write_script_stdout(bytes: &[u8]) -> io::Result<()> {
+    // The terminal guard must not discard script data sent to pipes or files.
+    if cfg!(test) || (!super::terminal_control_enabled() && io::stdout().is_terminal()) {
+        return Ok(());
+    }
+    write_unbuffered(io::stdout().lock(), bytes, Some(wait_stdout_writable))
 }
 
 fn write_all_with_wait<W, F>(writer: &mut W, mut bytes: &[u8], mut wait: F) -> io::Result<()>

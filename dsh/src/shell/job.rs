@@ -253,10 +253,11 @@ pub(crate) fn final_exit_status(job: &Job) -> Option<i32> {
 /// inconsistency, never silently covered by the tail copy. Process-less
 /// jobs keep the historical tail-copy fallback.
 pub(crate) fn completed_job_status(
+    ctx: &dsh_types::Context,
     job: &Job,
     launch_state: crate::process::ProcessState,
 ) -> Result<i32> {
-    if job.has_process() {
+    let status = if job.has_process() {
         job.final_exit_status().ok_or_else(|| {
             anyhow::anyhow!(
                 "completed job {} ('{}') has no final status",
@@ -268,7 +269,20 @@ pub(crate) fn completed_job_status(
         launch_state
             .shell_exit_code()
             .ok_or_else(|| anyhow::anyhow!("process-less completed job has no exit code"))
+    }?;
+    // Automatic capture has already drained and recorded the producer.
+    // A failed delivery changes only the invocation status, as for |>.
+    if let Some(err) = job
+        .monitors
+        .iter()
+        .find_map(|monitor| monitor.script_stdout_error())
+    {
+        let _ = ctx.write_stderr(&format!("dsh: stdout write error: {err}"));
+        if status == 0 {
+            return Ok(1);
+        }
     }
+    Ok(status)
 }
 
 /// How a completed job's output monitors retire during finalization.

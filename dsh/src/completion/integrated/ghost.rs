@@ -37,7 +37,8 @@ impl IntegratedCompletionEngine {
             return None;
         }
         let parsed_command_line = self.convert_to_parsed_command_line(input, cursor_pos);
-        let (target, completion_dir) = self.completion_target(&parsed_command_line, current_dir)?;
+        let (mut target, completion_dir) =
+            self.completion_target(&parsed_command_line, current_dir)?;
         let request = completion_dir.request(input, 10, cursor_pos);
         let abbr = self.abbr_candidates(&target, current_dir);
         let reference_site = reference::Reference::at_cursor(&parsed_command_line, cursor_pos);
@@ -59,7 +60,9 @@ impl IntegratedCompletionEngine {
         let (replacement_range, mut candidates) = if let Some(candidates) = abbr {
             (source.token_range()?, candidates)
         } else {
-            let range = source.replacement_range(&target)?;
+            let mut range = source.replacement_range(&target);
+            fragments::prepare_features(input, cursor_pos, &mut target, &mut range)?;
+            let range = range?;
             let mut candidates =
                 self.collect_dynamic_candidates_for(&request, &target, CachePolicy::CachedOnly);
             candidates

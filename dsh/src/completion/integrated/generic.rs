@@ -27,8 +27,23 @@ impl GenericCompletion {
 }
 
 // Mixed targets such as git.checkout_target can also be working-tree paths.
-fn provider_owns_values(provider: &str, command: &str, option_value: bool) -> bool {
+fn provider_owns_values(provider: &str, parsed: &ParsedCommandLine, option_value: bool) -> bool {
+    let command = parsed.command.as_str();
+    let path = &parsed.subcommand_path;
     match provider {
+        "cargo.package"
+        | "cargo.bin"
+        | "cargo.example"
+        | "cargo.test"
+        | "cargo.bench"
+        | "cargo.feature"
+        | "cargo.installed_binary" => true,
+        "git.remote" => command == "git" && path.first().is_some_and(|name| name == "remote"),
+        "systemctl.unit" => {
+            command == "systemctl"
+                && path.first().is_some_and(|name| name == "start")
+                && !Path::new(&parsed.completion_query()).is_absolute()
+        }
         "shell.job" | "shell.chat_task" | "git.branch" | "rg.file_type" => true,
         "git.revision" => option_value,
         "shell.env_var" => command == "unset",
@@ -79,7 +94,7 @@ impl IntegratedCompletionEngine {
                 GenericCompletion::SubcommandName
             }
             Some(ArgumentType::Dynamic { provider, .. })
-                if provider_owns_values(&provider, &parsed.command, option_value) =>
+                if provider_owns_values(&provider, parsed, option_value) =>
             {
                 GenericCompletion::DeclaredValues
             }

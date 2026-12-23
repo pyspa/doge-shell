@@ -146,6 +146,18 @@ impl IntegratedCompletionEngine {
             return Vec::new();
         };
 
+        // The installed package cache describes only the default root.
+        if provider == "cargo.installed_binary"
+            && parsed_command_line.source.as_ref().is_some_and(|source| {
+                source
+                    .argv()
+                    .map(|(_, raw)| crate::completion::shell_path::decode_literal_word(raw))
+                    .take_while(|arg| arg != "--")
+                    .any(|arg| arg == "--root" || arg.starts_with("--root="))
+            })
+        {
+            return Vec::new();
+        }
         if provider == "shell.job" {
             return self.collect_shell_job_candidates(&parsed_command_line.current_token);
         }

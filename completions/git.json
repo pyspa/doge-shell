@@ -1639,12 +1639,14 @@
           ]
         },
         {
+          "aliases": ["rm"],
           "name": "remove",
           "description": "Remove a remote",
           "arguments": [
             {
               "name": "name",
               "description": "Remote to remove",
+              "stop_after": true,
               "type": {
                 "type": "Dynamic",
                 "data": {
@@ -1677,12 +1679,14 @@
           ]
         },
         {
+          "options": [{ "short": "-n", "description": "Use cached information" }],
           "name": "show",
           "description": "Show information about remotes",
           "arguments": [
             {
               "name": "remote",
               "description": "Remote to show",
+              "multiple": true,
               "type": {
                 "type": "Dynamic",
                 "data": {
@@ -1700,6 +1704,7 @@
             {
               "name": "remote",
               "description": "Remote to show the URL for",
+              "stop_after": true,
               "type": {
                 "type": "Dynamic",
                 "data": {

@@ -35,6 +35,7 @@ mod candidate;
 mod command_candidates;
 mod dynamic_dispatch;
 mod finalize;
+mod fragments;
 mod generic;
 pub(crate) use generic::GenericCompletion;
 mod ghost;
@@ -468,13 +469,14 @@ impl IntegratedCompletionEngine {
         }
 
         let parsed_command_line = self.convert_to_parsed_command_line(input, cursor_pos);
-        let Some((target, completion_dir)) =
+        let Some((mut target, completion_dir)) =
             self.completion_target(&parsed_command_line, current_dir)
         else {
             return CompletionResult::suppressed();
         };
-        if let Some(result) =
-            self.complete_abbr(input, cursor_pos, &target, current_dir, max_results)
+        if let Some(result) = self
+            .attached_name(input, cursor_pos, &target, max_results)
+            .or_else(|| self.complete_abbr(input, cursor_pos, &target, current_dir, max_results))
         {
             return result;
         }
@@ -488,22 +490,17 @@ impl IntegratedCompletionEngine {
         {
             candidates.truncate(max_results);
             timing.finish(input, "special_token");
-            return CompletionResult {
-                disposition: if candidates.is_empty() {
-                    CompletionDisposition::Suppressed
-                } else {
-                    CompletionDisposition::Allowed
-                },
-                candidates,
-                framework: CompletionFrameworkKind::Skim,
-                replacement_range: Some(range),
-                path_component: None,
-            };
+            return CompletionResult::for_range(candidates, range);
         }
 
         let source_request = CompletionRequest::new(input, current_dir, max_results, cursor_pos);
         let request = completion_dir.request(input, max_results, cursor_pos);
-        let replacement_range = completion_replacement_range(input, cursor_pos, &target);
+        let mut replacement_range = completion_replacement_range(input, cursor_pos, &target);
+        if fragments::prepare_features(input, cursor_pos, &mut target, &mut replacement_range)
+            .is_none()
+        {
+            return CompletionResult::suppressed();
+        }
         let dynamic_generation = self.dynamic.refresh_generation();
         // A request that starts while dynamic data is in flight stays
         // non-cacheable for its lifetime: the refresh may finish after this

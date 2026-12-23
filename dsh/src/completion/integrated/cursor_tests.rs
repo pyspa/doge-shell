@@ -736,3 +736,39 @@ async fn ghost_subcommand_matching_does_not_execute_argument_scripts() {
     );
     assert!(marker.exists());
 }
+
+#[tokio::test]
+async fn completion_accuracy_attached_names_only_offer_long_options() {
+    let engine = cursor_engine();
+    engine.command_completion.lock().add_command(
+        serde_json::from_str(include_str!("../../../../completions/cargo.json")).unwrap(),
+    );
+    let cwd = tempfile::tempdir().unwrap();
+    for (name, prefix) in [
+        ("--", "--"),
+        ("--", "-"),
+        ("--features", "-"),
+        ("--features", "--"),
+    ] {
+        let input = format!("cargo build {name}=alpha");
+        let start = "cargo build ".len();
+        let result = engine
+            .complete(&input, start + prefix.len(), cwd.path(), 100, None)
+            .await;
+        assert!(
+            result.candidates.iter().any(|c| c.text == "--features"),
+            "{result:?}"
+        );
+        assert!(
+            result.candidates.iter().all(|c| c.text.starts_with("--")),
+            "{result:?}"
+        );
+        assert_eq!(
+            result.replacement_range,
+            Some(CompletionReplacementRange {
+                start,
+                end: start + name.len()
+            })
+        );
+    }
+}

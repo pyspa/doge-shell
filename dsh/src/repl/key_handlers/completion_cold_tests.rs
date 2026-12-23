@@ -141,3 +141,157 @@ async fn unrelated_refresh_does_not_delay_synchronous_dynamic_completion() {
         .unwrap();
     assert_eq!(other.disposition, CompletionDisposition::Allowed);
 }
+
+#[tokio::test]
+async fn completion_accuracy_preserves_edits_and_provider_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(cwd.join("solefile-only"), "").unwrap();
+    let cargo = cwd.join("cargo");
+    std::fs::write(
+        &cargo,
+        r#"#!/bin/sh
+echo "$*" >> "$0.log"
+if [ "$1" = install ]; then echo 'zzinstalled v1.0.0:'; else
+echo '{"packages":[{"name":"zzpkg","features":{"alpha":[],"beta":[],"gamma":[]}}]}'
+fi
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = Environment::new_synthetic();
+    env.write().variable_state.paths = vec![cwd.display().to_string()];
+    env.write()
+        .set_shell_var("DOGESH_COMPLETION_FISH_FALLBACK".into(), "off".into());
+    let mut shell = Shell::new(env);
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    repl.terminal_ui.prompt.write().set_current(cwd);
+    for (marked, expected) in [
+        (
+            "rg --context-sep§XX=\"日本 語\" tail",
+            "rg --context-separator§=\"日本 語\" tail",
+        ),
+        (
+            "echo $(rg --context-sep§=KEEP)",
+            "echo $(rg --context-separator§=KEEP)",
+        ),
+        ("cargo build --rel§=bad", "cargo build --rel§=bad"),
+        ("cargo uninstall -p zzp§", "cargo uninstall -p zzp§"),
+        (
+            "cargo uninstall -p zzin§",
+            "cargo uninstall -p zzinstalled§",
+        ),
+        ("cargo uninstall --bin zzp§", "cargo uninstall --bin zzp§"),
+        (
+            "cargo uninstall --root /other zzin§",
+            "cargo uninstall --root /other zzin§",
+        ),
+        (
+            "cargo uninstall -p zzin§ --root=/other",
+            "cargo uninstall -p zzin§ --root=/other",
+        ),
+        (
+            "cargo build -F alpha\\ be§,gamma",
+            "cargo build -F alpha\\ beta§,gamma",
+        ),
+        (
+            "cargo build -F \"alpha\",be§",
+            "cargo build -F \"alpha\",beta§",
+        ),
+        (
+            r#"cargo build -F "be"§,gamma"#,
+            r#"cargo build -F "be"§,gamma"#,
+        ),
+        (
+            r#"cargo build -F "be§",gamma"#,
+            r#"cargo build -F "beta§",gamma"#,
+        ),
+        ("cargo build -F alpha,,be§", "cargo build -F alpha,,beta§"),
+        ("cargo build -F b\"e§\"", "cargo build -F b\"e§\""),
+        (
+            "cargo build --features=alpha,be§XX,gamma",
+            "cargo build --features=alpha,beta§,gamma",
+        ),
+        (
+            "cargo check -F \"alpha be§ gamma\"",
+            "cargo check -F \"alpha beta§ gamma\"",
+        ),
+        ("cargo run -Fbe§", "cargo run -Fbeta§"),
+        (
+            "cargo build --features alpha --fea§",
+            "cargo build --features alpha --features§",
+        ),
+        ("env cargo build -p solefi§", "env cargo build -p solefi§"),
+        (
+            "git remote show upstream solefi§",
+            "git remote show upstream solefi§",
+        ),
+        ("systemctl start solefi§", "systemctl start solefi§"),
+        (
+            "cargo build -p > solefi§",
+            "cargo build -p > solefile-only§",
+        ),
+    ] {
+        repl.input.reset(marked.replace('§', ""));
+        repl.input
+            .move_to(marked.split_once('§').unwrap().0.chars().count());
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), expected.replace('§', ""), "{marked}");
+        assert_eq!(
+            repl.input.cursor(),
+            expected.split_once('§').unwrap().0.chars().count(),
+            "{marked}"
+        );
+        if marked.starts_with("cargo uninstall") {
+            assert_eq!(
+                std::fs::read_to_string(cwd.join("cargo.log")).unwrap(),
+                "install --list\n"
+            );
+        }
+    }
+    // Features and packages have independent metadata cache keys.
+    let calls = std::fs::read_to_string(cwd.join("cargo.log")).unwrap();
+    assert_eq!(
+        calls,
+        "install --list\nmetadata --no-deps --format-version 1\nmetadata --no-deps --format-version 1\n"
+    );
+    for (input, expected) in [
+        ("cargo build --features \"alpha,be", Some("ta")),
+        ("cargo build -p solefi", None),
+    ] {
+        repl.input.reset(input.into());
+        repl.refresh_inline_suggestion(false);
+        assert_eq!(repl.inline_suggestion_suffix(), expected);
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("cargo.log")).unwrap(),
+            calls
+        );
+    }
+}
+
+#[tokio::test]
+async fn completion_accuracy_checks_history_choice() {
+    let mut shell = Shell::new(Environment::new_synthetic());
+    let mut history = crate::history::History::new();
+    history
+        .write_batch(vec![
+            ("rg --color=alwrong earlier".into(), 1),
+            ("rg --color always earlier".into(), 1),
+        ])
+        .unwrap();
+    shell.cmd_history = Some(std::sync::Arc::new(parking_lot::Mutex::new(history)));
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    for (line, suffix) in [("rg --color=alw", "ays"), ("rg --color alw", "ays earlier")] {
+        repl.input.reset(line.into());
+        repl.refresh_inline_suggestion(false);
+        assert_eq!(repl.inline_suggestion_suffix(), Some(suffix));
+    }
+}

@@ -323,6 +323,17 @@ pub(super) fn collect_cargo_dynamic_candidates(
     parsed: &ParsedCommandLine,
     cache_policy: CachePolicy,
 ) -> Vec<EnhancedCandidate> {
+    // Keep the legacy fallback for options without a declared type.
+    if parsed
+        .subcommand_path
+        .first()
+        .is_some_and(|sub| sub == "uninstall")
+        || engine
+            .argument_type_for_completion_context(parsed)
+            .is_some()
+    {
+        return Vec::new();
+    }
     engine
         .dynamic
         .collect_cargo_candidates(parsed, request.current_dir, cache_policy)

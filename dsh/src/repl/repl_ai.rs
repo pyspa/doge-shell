@@ -203,6 +203,7 @@ impl<'a> Repl<'a> {
             .restricted_abbr_at(&completion_input, completion_cursor);
         let history = &mut self.ai_ui.suggestion_manager.engine;
         let history_ref = self.shell.cmd_history.as_ref();
+        let engine = &self.completion_ui.integrated_completion;
         let mut history_suffix = |prefix: &str| {
             if restricted_abbr {
                 return None;
@@ -212,6 +213,9 @@ impl<'a> Repl<'a> {
                 .into_iter()
                 .next()
                 .and_then(|state| state.full.strip_prefix(prefix).map(str::to_owned))
+                .filter(|suffix| {
+                    engine.history_value_allowed(&completion_input, completion_cursor, suffix)
+                })
         };
         let next = if current_input.is_empty() {
             None

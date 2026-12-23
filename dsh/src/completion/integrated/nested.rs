@@ -28,8 +28,9 @@ impl IntegratedCompletionEngine {
         {
             return CompletionResult::suppressed();
         }
-        if let Some(mut result) =
-            self.complete_abbr(input, cursor, &target, current_dir, max_results)
+        if let Some(mut result) = self
+            .attached_name(input, cursor, &target, max_results)
+            .or_else(|| self.complete_abbr(input, cursor, &target, current_dir, max_results))
         {
             if let Some(range) = &mut result.replacement_range {
                 range.start += offset;

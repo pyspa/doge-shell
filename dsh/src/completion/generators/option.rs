@@ -22,6 +22,25 @@ impl OptionGenerator {
         ))
     }
 
+    pub(crate) fn attached_names(
+        command: &CommandCompletion,
+        parsed: &ParsedCommandLine,
+    ) -> Vec<CompletionCandidate> {
+        let mut options = command.option_candidates_for_path(&parsed.subcommand_path);
+        options.retain(|option| {
+            option.expects_value()
+                && option
+                    .long
+                    .as_ref()
+                    .is_some_and(|name| name.starts_with("--"))
+        });
+        // At the cursor between the two dashes the query is just "-".
+        // The normal option matcher also returns short aliases there.
+        let mut names = Self::match_options(&options, parsed, true, Some(command));
+        names.retain(|candidate| candidate.text.starts_with("--"));
+        names
+    }
+
     pub fn generate_long_option_candidates(
         command_completion: &CommandCompletion,
         parsed: &ParsedCommandLine,

@@ -5,6 +5,10 @@
 use super::ShellProxy;
 use dsh_types::{Context, ExitStatus};
 
+fn write_output(ctx: &Context, text: &str) -> ExitStatus {
+    crate::text::output_status(ctx, "out", ctx.write_stdout(text))
+}
+
 /// Built-in out command description
 pub fn description() -> &'static str {
     "Display command output history"
@@ -33,10 +37,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         OutMode::Show(index) => show_output(ctx, proxy, index),
         OutMode::List => list_outputs(ctx, proxy, options.limit),
         OutMode::Clear => clear_outputs(ctx, proxy),
-        OutMode::Help => {
-            let _ = ctx.write_stdout(help_text());
-            ExitStatus::ExitedWith(0)
-        }
+        OutMode::Help => write_output(ctx, help_text()),
     }
 }
 
@@ -115,14 +116,8 @@ fn parse_positive_usize(value: &str, label: &str) -> Result<usize, String> {
 fn show_output(ctx: &Context, proxy: &mut dyn ShellProxy, index: usize) -> ExitStatus {
     let var_name = format!("OUT[{}]", index);
     match proxy.get_var(&var_name) {
-        Some(output) => {
-            if output.is_empty() {
-                let _ = ctx.write_stdout("(empty output)");
-            } else {
-                let _ = ctx.write_stdout(&output);
-            }
-            ExitStatus::ExitedWith(0)
-        }
+        Some(output) if output.is_empty() => write_output(ctx, "(empty output)"),
+        Some(output) => write_output(ctx, &output),
         None => {
             let _ = ctx.write_stderr(&format!("out: no output at index {}", index));
             ExitStatus::ExitedWith(1)
@@ -134,10 +129,10 @@ fn list_outputs(ctx: &Context, proxy: &mut dyn ShellProxy, limit: usize) -> Exit
     let history = proxy.get_full_output_history();
 
     if history.is_empty() {
-        let _ = ctx.write_stdout(
+        return write_output(
+            ctx,
             "No output history available.\nExecute commands with captured output to populate it.",
         );
-        return ExitStatus::ExitedWith(0);
     }
 
     let mut lines = vec![
@@ -171,8 +166,7 @@ fn list_outputs(ctx: &Context, proxy: &mut dyn ShellProxy, limit: usize) -> Exit
         ));
     }
 
-    let _ = ctx.write_stdout(&lines.join("\n"));
-    ExitStatus::ExitedWith(0)
+    write_output(ctx, &lines.join("\n"))
 }
 
 fn preview_line(output: &str, max_chars: usize) -> String {

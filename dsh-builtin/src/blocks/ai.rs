@@ -29,7 +29,8 @@ pub(super) fn fix_block(
     };
     let fixes = deterministic_fixes(&block, proxy);
     if json_output {
-        let _ = ctx.write_stdout(
+        write_output(
+            ctx,
             &serde_json::to_string(&json!({
                 "block": index,
                 "command": block.command,
@@ -37,9 +38,12 @@ pub(super) fn fix_block(
                 "source": "deterministic"
             }))
             .unwrap_or_else(|_| "{}".to_string()),
-        );
+        )
     } else if fixes.is_empty() {
-        let _ = ctx.write_stdout("No deterministic fix found. Retry with `blocks fix <N> --ai`.");
+        write_output(
+            ctx,
+            "No deterministic fix found. Retry with `blocks fix <N> --ai`.",
+        )
     } else {
         let lines = fixes
             .iter()
@@ -47,9 +51,8 @@ pub(super) fn fix_block(
             .map(|(offset, fix)| format!("{}. {}\n   {}", offset + 1, fix.title, fix.replacement))
             .collect::<Vec<_>>()
             .join("\n");
-        let _ = ctx.write_stdout(&lines);
+        write_output(ctx, &lines)
     }
-    ExitStatus::ExitedWith(0)
 }
 pub(super) async fn fix_block_ai(
     ctx: &Context,
@@ -84,7 +87,8 @@ pub(super) async fn fix_block_ai(
     match proxy.ask(messages).await {
         Ok(replacement) => {
             if json_output {
-                let _ = ctx.write_stdout(
+                write_output(
+                    ctx,
                     &serde_json::to_string(&json!({
                         "block": index,
                         "command": block.command,
@@ -96,11 +100,10 @@ pub(super) async fn fix_block_ai(
                         "source": "ai"
                     }))
                     .unwrap_or_else(|_| "{}".to_string()),
-                );
+                )
             } else {
-                let _ = ctx.write_stdout(replacement.trim());
+                write_output(ctx, replacement.trim())
             }
-            ExitStatus::ExitedWith(0)
         }
         Err(err) => {
             let _ = ctx.write_stderr(&format!("blocks: AI fix failed: {err}"));
@@ -140,10 +143,7 @@ pub(super) async fn explain_block_async(
     ];
 
     match proxy.ask(messages).await {
-        Ok(response) => {
-            let _ = ctx.write_stdout(&response);
-            ExitStatus::ExitedWith(0)
-        }
+        Ok(response) => write_output(ctx, &response),
         Err(err) => {
             let _ = ctx.write_stderr(&format!("blocks: AI explanation failed: {err}"));
             ExitStatus::ExitedWith(1)

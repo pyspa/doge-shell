@@ -84,8 +84,7 @@ pub(super) fn compare(
     if output != OutputSelection::Stdout {
         stream(&mut report, "stderr", &left.stderr, &right.stderr);
     }
-    let _ = ctx.write_stdout(report.trim_end_matches('\n'));
-    ExitStatus::ExitedWith(0)
+    super::write_output(ctx, report.trim_end_matches('\n'))
 }
 
 fn header(report: &mut String, label: &str, index: usize, block: &CommandBlock) {

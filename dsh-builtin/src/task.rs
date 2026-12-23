@@ -143,8 +143,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     };
 
     if opts.help {
-        let _ = ctx.write_stdout(help_text());
-        return ExitStatus::ExitedWith(0);
+        return write_output(ctx, help_text().trim_end());
     }
 
     let tasks = match detect_tasks(proxy, opts.source.as_deref()) {
@@ -157,12 +156,14 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
 
     // Named runs must reach the same not-found path even with no candidates.
     if tasks.is_empty() && (opts.target.is_none() || opts.list) {
-        let _ = ctx.write_stdout(if opts.json {
-            "[]"
-        } else {
-            "No tasks detected in current directory.\n"
-        });
-        return ExitStatus::ExitedWith(0);
+        return write_output(
+            ctx,
+            if opts.json {
+                "[]"
+            } else {
+                "No tasks detected in current directory."
+            },
+        );
     }
 
     if opts.list || opts.json {
@@ -203,17 +204,19 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     let filtered = filtered_tasks(&tasks, opts.source.as_deref(), None);
     if filtered.is_empty() {
         if let Some(source) = opts.source {
-            let _ = ctx.write_stdout(&format!("No tasks detected for source '{source}'."));
-        } else {
-            let _ = ctx.write_stdout("No tasks detected in current directory.");
+            return write_output(ctx, &format!("No tasks detected for source '{source}'."));
         }
-        return ExitStatus::ExitedWith(0);
+        return write_output(ctx, "No tasks detected in current directory.");
     }
 
     if !ctx.interactive {
-        let _ = ctx.write_stdout(
+        let status = write_output(
+            ctx,
             "Non-interactive mode; listing tasks. Use `task <source>:<name>` to run one.",
         );
+        if status != ExitStatus::ExitedWith(0) {
+            return status;
+        }
         return print_tasks(ctx, &filtered, false);
     }
 
@@ -399,14 +402,15 @@ fn select_task<'a>(tasks: &'a [Task], source: Option<&str>, target: &str) -> Tas
     }
 }
 
+fn write_output(ctx: &Context, text: &str) -> ExitStatus {
+    crate::text::output_status(ctx, "task", ctx.write_stdout(text))
+}
+
 fn print_tasks(ctx: &Context, tasks: &[&Task], json: bool) -> ExitStatus {
     if json {
         let rows: Vec<Task> = tasks.iter().map(|task| (*task).clone()).collect();
         match serde_json::to_string_pretty(&rows) {
-            Ok(output) => {
-                let _ = ctx.write_stdout(&output);
-                return ExitStatus::ExitedWith(0);
-            }
+            Ok(output) => return write_output(ctx, &output),
             Err(err) => {
                 let _ = ctx.write_stderr(&format!("task: failed to serialize tasks: {err}"));
                 return ExitStatus::ExitedWith(1);
@@ -415,13 +419,11 @@ fn print_tasks(ctx: &Context, tasks: &[&Task], json: bool) -> ExitStatus {
     }
 
     if tasks.is_empty() {
-        let _ = ctx.write_stdout("No tasks matched.");
-        return ExitStatus::ExitedWith(0);
+        return write_output(ctx, "No tasks matched.");
     }
 
     let rows: Vec<Task> = tasks.iter().map(|task| (*task).clone()).collect();
-    let _ = ctx.write_stdout(&Table::new(rows).to_string());
-    ExitStatus::ExitedWith(0)
+    write_output(ctx, &Table::new(rows).to_string())
 }
 
 /// A completed child, distinct from a failure to launch the interpreter.

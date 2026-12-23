@@ -738,3 +738,69 @@ popd > /dev/null && echo RESTORED
 status = 0
 stdout_exact = "VERBOSE:1\nLINES:1\nSINGLE:1\nRESTORED\n"
 stderr_contains = ["dirs: write error"]
+
+[[case]]
+id = "redirection.json-report-write-errors-stop-followup"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir .git
+task --json --source npm 1</dev/null && echo unexpected || echo EMPTY:$?
+echo '{"scripts":{"test":"unused"}}' > package.json
+task --json --source npm 1</dev/null && echo unexpected || echo TASK:$?
+pm status --json 1</dev/null && echo unexpected || echo PM:$?
+doctor display --json 1</dev/null && echo unexpected || echo DOCTOR:$?
+timing --json 1</dev/null && timing --clear || echo TIMING:$?
+timing --slow 1</dev/null 2>&1 || echo TEXT:$?
+task --json --source npm > tasks && echo SAVED
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "EMPTY:1\nTASK:1\nPM:1\nDOCTOR:1\nTIMING:1\nTEXT:1\nSAVED\n"
+stderr_contains = ["task: write error", "pm status error:", "doctor: write error", "timing: write error"]
+files = [{ path = "tasks", content_contains = ["npm:test"] }]
+
+[[case]]
+id = "redirection.timing-failed-read-preserves-original"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir -p "$XDG_DATA_HOME/dogesh"
+echo broken > "$XDG_DATA_HOME/dogesh/timing.json"
+timing --json > backup && timing --clear || echo READ:$?
+cat "$XDG_DATA_HOME/dogesh/timing.json"
+doctor performance > diagnosis
+timing --clear > /dev/null && timing --json > reset && echo RESET
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "READ:1\nbroken\nRESET\n"
+stderr_contains = ["timing: failed to read"]
+files = [
+    { path = "backup", content_exact = "" },
+    { path = "diagnosis", content_contains = ["warn timing unreadable"], content_not_contains = ["timing missing"] },
+    { path = "reset", content_contains = ["summary"] }
+]
+
+[[case]]
+id = "redirection.timing-inaccessible-parent-is-not-missing"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir -p "$XDG_DATA_HOME/dogesh"
+mv "$XDG_DATA_HOME/dogesh" "$XDG_DATA_HOME/previous"
+echo blocked > "$XDG_DATA_HOME/dogesh"
+timing --json > backup || echo READ:$?
+doctor performance > diagnosis
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "READ:1\n"
+stderr_contains = ["timing: failed to read"]
+files = [
+    { path = "backup", content_exact = "" },
+    { path = "diagnosis", content_contains = ["warn timing unreadable"], content_not_contains = ["timing missing"] }
+]

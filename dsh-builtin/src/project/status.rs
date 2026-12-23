@@ -13,7 +13,7 @@ pub(super) fn status(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy)
     let runtime = ProjectProviderRuntime::from_proxy(&*proxy);
     if json_output {
         let status = build_project_status(&context, &projects, &runtime);
-        let _ = ctx.write_stdout(&serde_json::to_string(&status)?);
+        ctx.write_stdout(&serde_json::to_string(&status)?)?;
     } else {
         print_project_status(ctx, proxy, &context, &projects);
         print_provider_status(ctx, &context.project_root, &runtime);

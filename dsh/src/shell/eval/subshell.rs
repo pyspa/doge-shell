@@ -167,7 +167,7 @@ pub(super) async fn capture_bytes(
         }
     };
     let exit_code = match state {
-        ProcessState::Completed(_, _) => crate::shell::job::completed_job_status(job, state)?,
+        ProcessState::Completed(_, _) => crate::shell::job::completed_job_status(ctx, job, state)?,
         ProcessState::Stopped(_, _) => 130,
         ProcessState::Running => {
             anyhow::bail!(

@@ -26,7 +26,7 @@ pub(super) fn print_json_report(
                 "name": runtime.name,
                 "source": runtime.source,
                 "version": runtime.version,
-                "path": runtime.path
+                "path": runtime.path.to_string_lossy()
             })
         })
         .collect::<Vec<_>>();
@@ -38,11 +38,13 @@ pub(super) fn print_json_report(
             })
         })
         .unwrap_or_else(|err| json!({"error": err.to_string()}));
+    // json! panics if Path serialization fails. Only convert paths for
+    // display, after all filesystem operations have used the original bytes.
     let report = json!({
         "section": section.unwrap_or("all"),
-        "cwd": current_dir,
+        "cwd": current_dir.to_string_lossy(),
         "project": {
-            "root": project.project_root,
+            "root": project.project_root.to_string_lossy(),
             "markers": project.project_markers,
             "runtimes": runtimes,
             "tasks": tasks
@@ -56,10 +58,7 @@ pub(super) fn print_json_report(
         "details": details
     });
     match serde_json::to_string(&report) {
-        Ok(output) => {
-            let _ = ctx.write_stdout(&output);
-            ExitStatus::ExitedWith(0)
-        }
+        Ok(output) => crate::text::output_status(ctx, "doctor", ctx.write_stdout(&output)),
         Err(err) => {
             let _ = ctx.write_stderr(&format!("doctor: JSON serialization failed: {err}"));
             ExitStatus::ExitedWith(1)
@@ -152,10 +151,10 @@ pub(super) fn json_section_details(
         Some("project") => {
             let project = project_context::resolve_project_context(current_dir);
             json!({
-                "root": project.project_root,
+                "root": project.project_root.to_string_lossy(),
                 "markers": project.project_markers,
                 "activations": project.activations.iter().map(|activation| {
-                    json!({"kind": activation.kind, "path": activation.path})
+                    json!({"kind": activation.kind, "path": activation.path.to_string_lossy()})
                 }).collect::<Vec<_>>(),
                 "completion": proxy.completion_diagnostics()
             })
@@ -178,7 +177,7 @@ pub(super) fn json_section_details(
                     .and_then(|snapshot| read_version(snapshot, command));
                 json!({
                     "command": command,
-                    "path": resolved,
+                    "path": resolved.as_deref().map(Path::to_string_lossy),
                     "version": version
                 })
             })
@@ -198,18 +197,19 @@ pub(super) fn json_section_details(
             let codex = codex_runtime_skills_dir(proxy);
             let project = crate::chatgpt::skills::project_skills_root(current_dir);
             let project_agents = crate::chatgpt::skills::project_agents_skills_root(current_dir);
+            let skill_dir = |path: &Path| json!({"path": path.to_string_lossy(), "entries": count_skill_dirs(path)});
             json!({
-                "dsh_runtime": json!({"path": dsh, "entries": count_skill_dirs(&dsh)}),
-                "project_runtime": project.as_ref().map(|path| json!({"path": path, "entries": count_skill_dirs(path)})),
+                "dsh_runtime": skill_dir(&dsh),
+                "project_runtime": project.as_deref().map(skill_dir),
                 // The interop root feeds the prompt as well; tooling reading
                 // only `project_runtime` concluded a checkout shipped none.
-                "project_agents_runtime": project_agents.as_ref().map(|path| json!({"path": path, "entries": count_skill_dirs(path)})),
-                "codex_runtime": codex.as_ref().map(|path| json!({"path": path, "entries": count_skill_dirs(path)}))
+                "project_agents_runtime": project_agents.as_deref().map(skill_dir),
+                "codex_runtime": codex.as_deref().map(skill_dir)
             })
         }
         Some("setup") => {
             let root = crate::config_paths::config_home();
-            json!({"config_root": json!({"path": root, "exists": root.is_dir()})})
+            json!({"config_root": json!({"path": root.to_string_lossy(), "exists": root.is_dir()})})
         }
         None => json!({
             "kind": "summary",
@@ -246,7 +246,7 @@ pub(super) fn json_safety_details(
             "safe": base_url_safe
         },
         "envrc": {
-            "path": envrc,
+            "path": envrc.to_string_lossy(),
             "exists": envrc_exists,
             "allowed": envrc_allowed
         }
@@ -262,16 +262,16 @@ pub(super) fn json_dev_details(
     };
     let snapshot = proxy.command_runtime_snapshot().ok();
     let Some(snapshot) = snapshot.as_ref() else {
-        return json!({"repo_root": repo_root, "error": "runtime-snapshot-unavailable"});
+        return json!({"repo_root": repo_root.to_string_lossy(), "error": "runtime-snapshot-unavailable"});
     };
     match changed_paths(snapshot, &repo_root) {
         Ok(paths) => json!({
-            "repo_root": repo_root,
-            "changed_files": paths,
+            "repo_root": repo_root.to_string_lossy(),
+            "changed_files": paths.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
             "commands": validation_commands_for_paths(&paths),
             "notes": notes_for_paths(&paths)
         }),
-        Err(err) => json!({"repo_root": repo_root, "error": err}),
+        Err(err) => json!({"repo_root": repo_root.to_string_lossy(), "error": err}),
     }
 }
 
@@ -306,7 +306,7 @@ pub(super) fn json_hooks_details(proxy: &mut dyn ShellProxy) -> serde_json::Valu
             // runner's load-time pinning.
             let snapshot = proxy.command_runtime_snapshot().ok();
             json!({
-            "config": path,
+            "config": path.to_string_lossy(),
             "turn_budget_ms": turn_budget,
             "hooks": hooks.all().iter().map(|hook| json!({
                 "id": hook.id,
@@ -323,6 +323,6 @@ pub(super) fn json_hooks_details(proxy: &mut dyn ShellProxy) -> serde_json::Valu
             })).collect::<Vec<_>>()
             })
         }
-        Err(err) => json!({"config": path, "error": err}),
+        Err(err) => json!({"config": path.to_string_lossy(), "error": err}),
     }
 }

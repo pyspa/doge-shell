@@ -12,12 +12,14 @@ pub(super) fn detect_tasks_in_dir(
 ) -> Result<TaskDiscoverySummary> {
     let project = project_context::resolve_project_context(current_dir);
     let current_dir = project.project_root.as_path();
-    let cwd = current_dir.display().to_string();
+    // TaskInfo.cwd is reused as the argument to cd. Replacing invalid bytes
+    // with U+FFFD could select an entirely different, existing project.
+    let cwd = task_cwd(current_dir)?;
     let project_tasks = if any_source_enabled(source_filter, &["mise", "taskfile", "turbo", "nx"]) {
         discover_provider_tasks(current_dir, runtime, mode, source_filter)?
             .into_iter()
             .filter(|task| source_enabled(source_filter, &task.source))
-            .map(|task| TaskInfo::new(task.source, task.name, task.command, cwd.clone()))
+            .map(|task| TaskInfo::new(task.source, task.name, task.command, cwd))
             .collect::<Vec<_>>()
     } else {
         Vec::new()
@@ -34,7 +36,7 @@ pub(super) fn detect_tasks_in_dir(
                 "go",
                 name,
                 format!("go {name} ./..."),
-                module.display().to_string(),
+                task_cwd(module)?,
             ));
         }
     }
@@ -52,7 +54,7 @@ pub(super) fn detect_tasks_in_dir(
                     manager.clone(),
                     name.clone(),
                     format!("{} run {}", manager, shell_quote(name)),
-                    cwd.clone(),
+                    cwd,
                 );
                 task.description = scripts
                     .get(name)
@@ -67,12 +69,7 @@ pub(super) fn detect_tasks_in_dir(
     if source_enabled(source_filter, "cargo") && current_dir.join("Cargo.toml").exists() {
         // Standard cargo commands
         for cmd in ["build", "run", "test", "check", "clippy", "fmt", "doc"] {
-            tasks.push(TaskInfo::new(
-                "cargo",
-                cmd,
-                format!("cargo {cmd}"),
-                cwd.clone(),
-            ));
+            tasks.push(TaskInfo::new("cargo", cmd, format!("cargo {cmd}"), cwd));
         }
     }
 
@@ -108,7 +105,7 @@ pub(super) fn detect_tasks_in_dir(
                             "gradle",
                             name.clone(),
                             format!("{command_name} {name}"),
-                            cwd.clone(),
+                            cwd,
                         ));
                     }
                 }
@@ -141,7 +138,7 @@ pub(super) fn detect_tasks_in_dir(
                             "make",
                             target.clone(),
                             format!("make {target}"),
-                            cwd.clone(),
+                            cwd,
                         ));
                     }
                 }
@@ -173,7 +170,7 @@ pub(super) fn detect_tasks_in_dir(
                 "deno",
                 name.clone(),
                 format!("deno task {name}"),
-                cwd.clone(),
+                cwd,
             ));
         }
     }
@@ -198,12 +195,7 @@ pub(super) fn detect_tasks_in_dir(
                 {
                     let text = String::from_utf8_lossy(&output.stdout);
                     for name in text.split_whitespace() {
-                        tasks.push(TaskInfo::new(
-                            "just",
-                            name,
-                            format!("just {name}"),
-                            cwd.clone(),
-                        ));
+                        tasks.push(TaskInfo::new("just", name, format!("just {name}"), cwd));
                     }
                 }
             }
@@ -216,6 +208,12 @@ pub(super) fn detect_tasks_in_dir(
         deferred_sources: dedup_strings(deferred_sources),
     })
 }
+
+fn task_cwd(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| anyhow::anyhow!("non-UTF-8 task working directory: {path:?}"))
+}
+
 pub(super) fn source_enabled(source_filter: Option<&[&str]>, source: &str) -> bool {
     source_filter.is_none_or(|sources| sources.contains(&source))
 }

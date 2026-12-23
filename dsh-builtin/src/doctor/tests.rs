@@ -32,6 +32,40 @@ fn json_test_options(section: &str) -> DoctorOptions {
 }
 
 #[test]
+fn json_reports_render_non_utf8_paths_as_display_text() {
+    use std::ffi::OsStr;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    // A synthetic cwd exercises the JSON boundary even on filesystems
+    // that can't create such directory entries.
+    let cwd = Path::new(OsStr::from_bytes(b"/project-\xff"));
+    let mut proxy = TestProxy::default();
+    let sink = std::fs::File::create("/dev/null").unwrap();
+    let pid = nix::unistd::getpid();
+    let mut ctx = Context::new_safe(pid, pid, false);
+    ctx.outfile = sink.as_raw_fd();
+    for section in ["project", "safety", "skills"] {
+        let observer = ObservedOutput::shared(8192);
+        ctx.output_observer = Some(observer.clone());
+        let options = json_test_options(section);
+        assert_eq!(
+            print_json_report(&ctx, &mut proxy, cwd, &options),
+            ExitStatus::ExitedWith(0)
+        );
+        let report: serde_json::Value = serde_json::from_str(&observed_stdout(&observer)).unwrap();
+        assert_eq!(report["cwd"], "/project-\u{fffd}");
+        assert_eq!(report["section"], section);
+        if section == "safety" {
+            assert_eq!(
+                report["details"]["envrc"]["path"],
+                "/project-\u{fffd}/.envrc"
+            );
+        }
+    }
+}
+
+#[test]
 fn mask_secret_hides_prefix() {
     assert_eq!(mask_secret(Some("abcdef".to_string())), "***cdef");
     assert_eq!(mask_secret(None), "missing");

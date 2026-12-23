@@ -58,9 +58,9 @@ pub(super) fn config_details(proxy: &dyn EffectiveConfigCapability) -> Value {
     let skills = crate::config_paths::skills_dir();
     let effective = effective_values(proxy);
     let mut details = json!({
-        "config": {"path": config, "exists": config.is_file(), "load_status": load_status},
+        "config": {"path": config.to_string_lossy(), "exists": config.is_file(), "load_status": load_status},
         "runtime_skills": {
-            "path": skills, "exists": skills.is_dir(),
+            "path": skills.to_string_lossy(), "exists": skills.is_dir(),
             "entries": fs::read_dir(&skills).map(|entries| entries.count()).unwrap_or(0)
         },
         "effective": effective

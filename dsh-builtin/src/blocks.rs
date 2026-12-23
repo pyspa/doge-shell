@@ -13,6 +13,10 @@ use export::{export_blocks, export_blocks_ai};
 #[cfg(test)]
 use export::{parse_numbered_descriptions, select_blocks_for_export};
 
+fn write_output(ctx: &Context, text: &str) -> ExitStatus {
+    crate::text::output_status(ctx, "blocks", ctx.write_stdout(text))
+}
+
 pub fn description() -> &'static str {
     "List and inspect session command blocks"
 }
@@ -66,10 +70,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         }
         BlocksMode::Clear => clear_blocks(ctx, proxy),
         BlocksMode::Tui => open_tui(ctx, proxy),
-        BlocksMode::Help => {
-            let _ = ctx.write_stdout(help_text());
-            ExitStatus::ExitedWith(0)
-        }
+        BlocksMode::Help => write_output(ctx, help_text()),
     }
 }
 
@@ -122,10 +123,7 @@ pub fn command_async<'a>(
             BlocksMode::Explain(index) => explain_block_async(ctx, proxy, index).await,
             BlocksMode::Clear => clear_blocks(ctx, proxy),
             BlocksMode::Tui => open_tui(ctx, proxy),
-            BlocksMode::Help => {
-                let _ = ctx.write_stdout(help_text());
-                ExitStatus::ExitedWith(0)
-            }
+            BlocksMode::Help => write_output(ctx, help_text()),
         }
     })
 }
@@ -509,12 +507,14 @@ fn list_blocks(
     }
     let blocks = proxy.get_command_blocks();
     if blocks.is_empty() {
-        let _ = ctx.write_stdout(if json_output {
-            "[]"
-        } else {
-            "No command blocks available."
-        });
-        return ExitStatus::ExitedWith(0);
+        return write_output(
+            ctx,
+            if json_output {
+                "[]"
+            } else {
+                "No command blocks available."
+            },
+        );
     }
 
     if json_output {
@@ -538,9 +538,10 @@ fn list_blocks(
                 })
             })
             .collect::<Vec<_>>();
-        let _ =
-            ctx.write_stdout(&serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_string()));
-        return ExitStatus::ExitedWith(0);
+        return write_output(
+            ctx,
+            &serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_string()),
+        );
     }
 
     let mut lines = vec![
@@ -574,8 +575,7 @@ fn list_blocks(
         ));
     }
 
-    let _ = ctx.write_stdout(&lines.join("\n"));
-    ExitStatus::ExitedWith(0)
+    write_output(ctx, &lines.join("\n"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -625,17 +625,10 @@ fn show_block(
     };
 
     match output {
-        OutputSelection::Stdout => {
-            let _ = ctx.write_stdout(&block.stdout);
-        }
-        OutputSelection::Stderr => {
-            let _ = ctx.write_stdout(&block.stderr);
-        }
-        OutputSelection::All => {
-            let _ = ctx.write_stdout(&format_block(index, &block));
-        }
+        OutputSelection::Stdout => write_output(ctx, &block.stdout),
+        OutputSelection::Stderr => write_output(ctx, &block.stderr),
+        OutputSelection::All => write_output(ctx, &format_block(index, &block)),
     }
-    ExitStatus::ExitedWith(0)
 }
 
 fn print_command(ctx: &Context, proxy: &mut dyn ShellProxy, index: usize) -> ExitStatus {
@@ -643,8 +636,7 @@ fn print_command(ctx: &Context, proxy: &mut dyn ShellProxy, index: usize) -> Exi
         let _ = ctx.write_stderr(&format!("blocks: no block at index {index}"));
         return ExitStatus::ExitedWith(1);
     };
-    let _ = ctx.write_stdout(&block.command);
-    ExitStatus::ExitedWith(0)
+    write_output(ctx, &block.command)
 }
 
 fn rerun_block(ctx: &Context, proxy: &mut dyn ShellProxy, index: usize) -> ExitStatus {

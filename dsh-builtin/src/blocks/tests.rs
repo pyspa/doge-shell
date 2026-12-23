@@ -202,6 +202,47 @@ fn export_without_output_prints_markdown() {
     assert!(snapshot.stdout.contains("```sh\ncargo test\n```"));
 }
 
+#[tokio::test]
+async fn block_output_errors_fail_without_mutating_the_session() {
+    use std::os::fd::AsRawFd;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("read-only");
+    std::fs::write(&path, "").unwrap();
+    let reader = std::fs::File::open(path).unwrap();
+    let diagnostics = tempfile::tempfile().unwrap();
+    let mut ctx = Context::new_safe(nix::unistd::getpid(), nix::unistd::getpid(), true);
+    ctx.interactive = false;
+    ctx.outfile = reader.as_raw_fd();
+    ctx.errfile = diagnostics.as_raw_fd();
+    let mut proxy = blocks_proxy(export_fixture());
+    for command_line in [
+        "blocks list",
+        "blocks list --json",
+        "blocks show 1 --stdout",
+        "blocks show 1 --stderr",
+        "blocks show 1",
+        "blocks command 1",
+        "blocks export --last 1",
+        "blocks diff 1 2",
+        "blocks fix 1 --json",
+        "blocks explain 1",
+    ] {
+        let observer = ObservedOutput::shared(4096);
+        ctx.output_observer = Some(observer.clone());
+        let argv = command_line.split_whitespace().map(String::from).collect();
+        let status = command_async(&ctx, argv, &mut proxy).await;
+        assert_eq!(status, ExitStatus::ExitedWith(1), "{command_line}");
+        let snapshot = observer.lock().unwrap().snapshot();
+        assert!(
+            snapshot.stderr.contains("blocks: write error"),
+            "{command_line}: {snapshot:?}"
+        );
+    }
+    assert_eq!(proxy.command_blocks.len(), 3);
+    assert!(proxy.requested_eval.is_empty());
+}
+
 #[test]
 fn numbered_descriptions_parse_and_tolerate_noise() {
     let parsed = parse_numbered_descriptions(

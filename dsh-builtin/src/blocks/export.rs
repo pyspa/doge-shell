@@ -101,10 +101,7 @@ fn write_runbook(
                 ExitStatus::ExitedWith(1)
             }
         },
-        None => {
-            let _ = ctx.write_stdout(&markdown);
-            ExitStatus::ExitedWith(0)
-        }
+        None => write_output(ctx, &markdown),
     }
 }
 pub(super) async fn export_blocks_ai(

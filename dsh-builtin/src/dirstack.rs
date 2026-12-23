@@ -143,8 +143,7 @@ fn pushd<P: ShellNavigation + ShellEnvironment + ?Sized>(
     }
     let result = match argv.get(1).map(|s| s.as_str()) {
         Some("-h") | Some("--help") => {
-            ctx.write_stdout(PUSHD_USAGE).ok();
-            return ExitStatus::ExitedWith(0);
+            return crate::text::output_status(ctx, "pushd", ctx.write_stdout(PUSHD_USAGE));
         }
         // `pushd` with no argument swaps the top two entries.
         None => {
@@ -163,7 +162,7 @@ fn pushd<P: ShellNavigation + ShellEnvironment + ?Sized>(
     };
 
     match result {
-        Ok(_) => print_stack(ctx, proxy, DirsFormat::default()),
+        Ok(_) => report_stack_change(ctx, proxy),
         Err(err) => {
             ctx.write_stderr(&format!("pushd: {err}")).ok();
             ExitStatus::ExitedWith(1)
@@ -239,8 +238,7 @@ fn popd<P: ShellNavigation + ShellEnvironment + ?Sized>(
     }
     let index = match argv.get(1).map(|s| s.as_str()) {
         Some("-h") | Some("--help") => {
-            ctx.write_stdout(POPD_USAGE).ok();
-            return ExitStatus::ExitedWith(0);
+            return crate::text::output_status(ctx, "popd", ctx.write_stdout(POPD_USAGE));
         }
         None => 0,
         Some(arg) => match parse_stack_index(arg) {
@@ -280,7 +278,7 @@ fn popd<P: ShellNavigation + ShellEnvironment + ?Sized>(
         proxy.dir_stack_set(stack);
     }
 
-    print_stack(ctx, proxy, DirsFormat::default())
+    report_stack_change(ctx, proxy)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -321,8 +319,7 @@ fn dirs<P: ShellNavigation + ShellEnvironment + ?Sized>(
     }
 
     if help {
-        ctx.write_stdout(DIRS_USAGE).ok();
-        return ExitStatus::ExitedWith(0);
+        return crate::text::output_status(ctx, "dirs", ctx.write_stdout(DIRS_USAGE));
     }
     if clear {
         // Validate every argument before mutating the stack. Keep the cwd.
@@ -330,14 +327,24 @@ fn dirs<P: ShellNavigation + ShellEnvironment + ?Sized>(
         proxy.dir_stack_set(stack.into_iter().take(1).collect());
         return ExitStatus::ExitedWith(0);
     }
-    print_stack(ctx, proxy, format)
+    crate::text::output_status(ctx, "dirs", print_stack(ctx, proxy, format))
+}
+
+// pushd and popd have already changed the stack. Their status reflects
+// navigation, even when the confirmation cannot be displayed.
+fn report_stack_change<P: ShellNavigation + ShellEnvironment + ?Sized>(
+    ctx: &Context,
+    proxy: &mut P,
+) -> ExitStatus {
+    let _ = print_stack(ctx, proxy, DirsFormat::default());
+    ExitStatus::ExitedWith(0)
 }
 
 fn print_stack<P: ShellNavigation + ShellEnvironment + ?Sized>(
     ctx: &Context,
     proxy: &mut P,
     format: DirsFormat,
-) -> ExitStatus {
+) -> anyhow::Result<()> {
     let stack = stack_or_cwd(proxy);
     let home = if format.long {
         None
@@ -352,17 +359,17 @@ fn print_stack<P: ShellNavigation + ShellEnvironment + ?Sized>(
 
     if format.verbose {
         for (index, entry) in entries.iter().enumerate() {
-            ctx.write_stdout(&format!("{index:>2}  {entry}")).ok();
+            ctx.write_stdout(&format!("{index:>2}  {entry}"))?;
         }
     } else if format.one_per_line {
         for entry in &entries {
-            ctx.write_stdout(entry).ok();
+            ctx.write_stdout(entry)?;
         }
     } else {
-        ctx.write_stdout(&entries.join(" ")).ok();
+        ctx.write_stdout(&entries.join(" "))?;
     }
 
-    ExitStatus::ExitedWith(0)
+    Ok(())
 }
 
 /// Replaces a leading `$HOME` with `~`. Only whole path components match, so

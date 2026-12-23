@@ -690,3 +690,51 @@ echo new > ~"tim"; cat victim '~tim'
 status = 0
 stdout_exact = "keep\nnew\n"
 stderr_exact = ""
+
+# A successful open does not imply a successful write. Make stdout read-only
+# without relying on a particular platform's disk-full device.
+[[case]]
+id = "redirection.out-write-error-prevents-history-clear"
+class = "dogesh"
+mode = "command"
+script = '''
+echo payload |>
+out 1</dev/null && out --clear || echo SHOW:$?
+out --list 1</dev/null || echo LIST:$?
+out --list > saved && echo SAVED
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["SHOW:1", "LIST:1", "SAVED"]
+stdout_not_contains = ["Cleared"]
+stderr_contains = ["out: write error"]
+files = [{ path = "saved", content_contains = ["payload"] }]
+
+[[case]]
+id = "redirection.blocks-write-error-gates-clear"
+class = "dogesh"
+mode = "command"
+script = "blocks list --json 1</dev/null && blocks clear || echo BLOCKS:$?; blocks list --json"
+
+[case.expect]
+status = 0
+stdout_exact = "BLOCKS:1\n[]\n"
+stderr_contains = ["blocks: write error"]
+
+[[case]]
+id = "redirection.dirs-write-error-preserves-stack"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir sub && pushd sub > /dev/null
+dirs -v 1</dev/null && dirs -c || echo VERBOSE:$?
+dirs -p 1</dev/null || echo LINES:$?
+dirs 1</dev/null 2>&1 || echo SINGLE:$?
+popd > /dev/null && echo RESTORED
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "VERBOSE:1\nLINES:1\nSINGLE:1\nRESTORED\n"
+stderr_contains = ["dirs: write error"]

@@ -395,6 +395,25 @@ fn check_target(
     target: &Path,
     force: bool,
 ) -> Result<(), String> {
+    // Path components normalize away trailing slashes and "/.", but rename
+    // sees the original spelling. Reject invalid plans before any mkdir or move.
+    let bytes = target.as_os_str().as_encoded_bytes();
+    let last = bytes.rsplit(|&b| b == b'/').find(|part| !part.is_empty());
+    if matches!(last, None | Some(b"." | b"..")) {
+        return Err(format!("Invalid rename destination: {}", target.display()));
+    }
+    if bytes.ends_with(b"/")
+        && !source
+            .symlink_metadata()
+            .map_err(|e| format!("Cannot inspect source {}: {e}", source.display()))?
+            .is_dir()
+    {
+        return Err(format!(
+            "Trailing slash requires a directory source: {}",
+            target.display()
+        ));
+    }
+
     match fs::symlink_metadata(target) {
         Ok(meta)
             if sources
@@ -624,6 +643,35 @@ mod tests {
             (at("b-x"), at("b/x")),
         ];
         assert!(check_rename_conflicts(&plan, true).is_err());
+    }
+
+    #[test]
+    fn reject_invalid_destinations_before_creating_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("x-.txt");
+        fs::write(&source, "data").unwrap();
+        let (_, matcher) = parse_pattern("x-(*).txt").unwrap();
+        for replacement in ["out/sub/$1", "out/sub/.", "out/sub/..", "out/sub/./"] {
+            let target = generate_replacement(&source, &matcher, replacement)
+                .unwrap()
+                .unwrap();
+            for force in [false, true] {
+                let plan = [(source.clone(), target.clone())];
+                assert!(
+                    check_rename_conflicts(&plan, force).is_err(),
+                    "{replacement}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn directory_source_allows_trailing_slash() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("folder");
+        fs::create_dir(&source).unwrap();
+        let plan = [(source, dir.path().join("new/"))];
+        assert!(check_rename_conflicts(&plan, false).is_ok());
     }
 
     #[test]

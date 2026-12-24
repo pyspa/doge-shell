@@ -19,6 +19,10 @@ pub struct Cli {
     )]
     pub command_args: Vec<String>,
 
+    /// Allow leading ! chat shortcuts in -c commands and piped input.
+    #[arg(long)]
+    pub allow_chat: bool,
+
     /// Lisp script to execute
     #[arg(short, long)]
     pub lisp: Option<String>,
@@ -164,6 +168,7 @@ mod tests {
     #[test]
     fn run_mode_limits_interactive_services_to_interactive_and_notebook() {
         let base = Cli {
+            allow_chat: false,
             command: None,
             command_args: Vec::new(),
             background_worker: false,

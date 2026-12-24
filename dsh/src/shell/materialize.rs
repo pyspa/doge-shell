@@ -316,6 +316,20 @@ async fn expand_stage(
             );
         }
     }
+    // Check the selected, expanded command (including aliases and quoted
+    // flags), before a later successful job can mask an unsupported mode.
+    let command = if argv.first().is_some_and(|cmd| cmd == "nopty") {
+        &argv[1..]
+    } else {
+        &argv[..]
+    };
+    if let [cmd, operands @ ..] = command
+        && cmd == "set"
+        && !host.environment.read().invocation().interactive
+        && let Err(message) = dsh_builtin::validate_set_options(operands)
+    {
+        return Err(super::BatchInputError(format!("set: {message}")).into());
+    }
     let mut env_overrides = Vec::with_capacity(stage.env_overrides.len());
     // Assignments expand left to right, each seeing the earlier ones
     // (`X=a Y=$X`). The earlier values are only staged for expansion and
@@ -369,6 +383,23 @@ pub fn materialize_job<'a>(
 ) -> Pin<Box<dyn Future<Output = Result<MaterializeOutcome>> + 'a>> {
     Box::pin(async move {
         let mut resources = ExecutionResources::new();
+        if let [stage] = planned.stages.as_slice()
+            && let Some(body) = stage.group()
+        {
+            // Smart Pipe attaches its synthetic source after parsing.
+            if planned.pipeline_source.is_some() {
+                anyhow::bail!("syntax error: a group cannot receive a smart pipe");
+            }
+            let status = super::substitution::run_group(shell, ctx, body).await?;
+            return Ok(MaterializeOutcome::NoCommand(Box::new(
+                NoCommandMaterialization {
+                    assignments: Vec::new(),
+                    redirects: Vec::new(),
+                    last_command_substitution_status: Some(status),
+                    resources,
+                },
+            )));
+        }
         let mut expanded = Vec::with_capacity(planned.stages.len());
         let isolated = planned.stages.len() + usize::from(planned.pipeline_source.is_some()) >= 2;
         // Each stage starts from the same parent state; the runtime stays borrowed.

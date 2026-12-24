@@ -48,7 +48,21 @@ use tracing::{debug, warn};
 pub const APP_NAME: &str = "dogesh";
 pub const SHELL_TERMINAL: c_int = STDIN_FILENO;
 
+/// A batch must not continue reading after an unsupported input construct.
+#[derive(Debug)]
+pub(crate) struct BatchInputError(pub String);
+
+impl std::fmt::Display for BatchInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BatchInputError {}
+
 pub struct Shell {
+    /// CLI policy only. Embedded callers explicitly manage their own input.
+    pub(crate) reject_chat_shortcuts: bool,
     pub(crate) background_context:
         Option<Arc<dyn dsh_builtin::shell_capabilities::BackgroundTaskContext>>,
     pub(crate) task_history: crate::background_task::supervisor::History,
@@ -151,6 +165,7 @@ impl Shell {
             pid,
             pgid,
             cmd_history: None,
+            reject_chat_shortcuts: false,
             allow_saved_history_query: false,
             path_history: None,
             wait_jobs: Vec::new(),

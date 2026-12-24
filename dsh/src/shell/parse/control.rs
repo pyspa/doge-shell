@@ -9,28 +9,16 @@ use anyhow::Result;
 use pest::Parser as _;
 use pest::iterators::{Pair, Pairs};
 
-/// A rejected control header whose body could follow on stdin. The pipe
-/// reader must stop before treating those lines as independent commands.
-#[derive(Debug)]
-pub(crate) struct OpenControl(&'static str);
-
-impl std::fmt::Display for OpenControl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "syntax error: unsupported control keyword `{}`", self.0)
-    }
-}
-
-impl std::error::Error for OpenControl {}
-
 pub(super) fn validate(input: &str, pairs: Pairs<'_, Rule>) -> Result<()> {
     let Some(keyword) = pairs.flatten().find_map(|pair| keyword(&pair)) else {
         return Ok(());
     };
 
+    let message = format!("syntax error: unsupported control keyword `{keyword}`");
     if has_open_control(input) {
-        return Err(OpenControl(keyword).into());
+        return Err(crate::shell::BatchInputError(message).into());
     }
-    anyhow::bail!("syntax error: unsupported control keyword `{keyword}`")
+    anyhow::bail!(message)
 }
 
 fn keyword(pair: &Pair<'_, Rule>) -> Option<&'static str> {

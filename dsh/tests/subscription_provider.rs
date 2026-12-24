@@ -36,6 +36,8 @@ fn run(script: &str, interactive: bool, extra: &[(&str, &str)]) -> std::process:
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // This fixture explicitly exercises the offline chat provider.
+    command.arg("--allow-chat");
     if !interactive {
         command.args(["-c", script]);
     }

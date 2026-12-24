@@ -36,6 +36,27 @@ fn assign(
     ExitStatus::ExitedWith(0)
 }
 
+/// Shared by the builtin and batch evaluation, which must stop the
+/// script on unsupported option requests. Setter values may start with '-'.
+pub fn validate_set_options(operands: &[String]) -> Result<(), String> {
+    let Some((flag, rest)) = operands.split_first() else {
+        return Ok(());
+    };
+    match flag.as_str() {
+        "-h" | "--help" => Ok(()),
+        "-o" | "+o" => match rest {
+            [] => Ok(()),
+            [name] if ShellOption::parse(name).is_some() => Ok(()),
+            [name] => Err(format!("{name}: unknown option")),
+            _ => Err("too many arguments".into()),
+        },
+        "-x" | "--export" if rest.len() == 2 => Ok(()),
+        "-x" | "--export" => Err("-x: unsupported option (xtrace is not implemented; use `-x KEY VALUE` for the legacy export setter)".into()),
+        _ if flag.starts_with(['-', '+']) => Err(format!("{flag}: unsupported option")),
+        _ => Ok(()),
+    }
+}
+
 /// Built-in set command implementation.
 ///
 /// Canonical option-control forms:
@@ -57,6 +78,10 @@ pub fn command(ctx: &Context, args: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     let cmd_name = args.first().cloned().unwrap_or_else(|| "set".to_string());
     let operands: &[String] = args.get(1..).unwrap_or(&[]);
 
+    if let Err(message) = validate_set_options(operands) {
+        let _ = ctx.write_stderr(&format!("{cmd_name}: {message}"));
+        return ExitStatus::ExitedWith(1);
+    }
     if let Some((flag, rest)) = operands.split_first() {
         // Once a setter has consumed its key, even "-h" is a value.
         if flag == "-h" || flag == "--help" {
@@ -66,20 +91,7 @@ pub fn command(ctx: &Context, args: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             return handle_option_control(ctx, proxy, &cmd_name, *flag == "-o", rest);
         }
         if *flag == "-x" || *flag == "--export" {
-            // Legacy exported-variable setter needs exactly KEY VALUE.
-            // A bare `set -x` is an unsupported option, not a silent success.
-            if let [key, value] = rest {
-                return assign(ctx, proxy, key, value, true);
-            }
-            let _ = ctx.write_stderr(&format!(
-                "{cmd_name}: -x: unsupported option (xtrace is not implemented; use `-x KEY VALUE` for the legacy export setter)"
-            ));
-            return ExitStatus::ExitedWith(1);
-        }
-        // Any other leading dash/plus is an unsupported `set` form.
-        if flag.starts_with('-') || flag.starts_with('+') {
-            let _ = ctx.write_stderr(&format!("{cmd_name}: {flag}: unsupported option"));
-            return ExitStatus::ExitedWith(1);
+            return assign(ctx, proxy, &rest[0], &rest[1], true);
         }
     }
 

@@ -34,7 +34,6 @@ mod control;
 mod parameter;
 mod redirect;
 
-pub(crate) use control::OpenControl;
 use redirect::parse_redirect;
 pub(crate) use redirect::planned_to_concrete;
 
@@ -111,6 +110,17 @@ pub(super) fn parse_logical_input(
 /// `Rule::commands` itself stays tolerant (REPL highlighting and completion
 /// rely on partial parses); only the execution path uses this helper.
 fn parse_commands_strict(input: &str) -> Result<pest::iterators::Pairs<'_, Rule>> {
+    // Scan before strict parsing: even a leading redirect can fail to
+    // produce a commands pair. Quoted text, shifts and comments stay data.
+    if input.contains("<<")
+        && ShellParser::parse(Rule::comment_scan, input)
+            .is_ok_and(|pairs| pairs.flatten().any(|p| p.as_rule() == Rule::scan_heredoc))
+    {
+        return Err(super::BatchInputError(
+            "syntax error: unsupported here-document or here-string (<<)".into(),
+        )
+        .into());
+    }
     let pairs = ShellParser::parse(Rule::commands, input)
         .map_err(|e| anyhow::anyhow!("syntax error: {e}"))?;
 
@@ -697,6 +707,23 @@ fn build_jobs(ctx: &mut ParseContext, pair: Pair<Rule>, jobs: &mut Vec<PlannedJo
                     "missing rule {:?} {:?}",
                     inner_pair.as_rule(),
                     inner_pair.as_str()
+                );
+            }
+        }
+    }
+    // Validate here, including nested plans, before executing any prefix.
+    if let Some(job) = jobs.last() {
+        for stage in &job.stages {
+            if stage.group().is_some()
+                && (stage.argv.len() != 1
+                    || !stage.redirects.is_empty()
+                    || !stage.env_overrides.is_empty()
+                    || job.stages.len() != 1
+                    || job.capture_output
+                    || !job.struct_pipe_exprs.is_empty())
+            {
+                anyhow::bail!(
+                    "syntax error: only standalone (list) groups are supported; use $(...) for substitution"
                 );
             }
         }

@@ -45,6 +45,22 @@ Use `|` for text pipelines or [`|:` for structured data](structured-pipelines.md
 The shell also supports redirection, command substitution, process
 substitution (`<(...)` and `>(...)`) and integer arithmetic in `$((...))`.
 
+### Batch input and compatibility
+
+- A standalone `(list)` runs in an isolated shell and writes directly to
+  stdout. Its exit status controls `&&` and `||`. Use `$(...)` to substitute
+  output. Group arguments, outer redirects and pipelines are unsupported.
+- Here-documents and here-strings are unsupported. An unquoted `<<` operator
+  stops script input before any following lines can run as commands.
+- In `-c` and piped input, unsupported `set` options such as `-e` and `-u`
+  stop the batch. Use `set -o pipefail` for pipeline status. Ordinary
+  command failures still allow subsequent commands.
+- Leading `!` introduces chat, not logical negation. At the prompt this
+  works directly. For noninteractive chat explicitly opt in with
+  `dogesh --allow-chat -c '! explain pipes'` or `dogesh --allow-chat` when
+  piping input. Configured chat may send prompts to your provider.
+  Background `!&` still requires an interactive terminal.
+
 ### Column completion after `|:`
 
 Press Tab in the first or a later stage to complete a `where` left operand, a `sort` column

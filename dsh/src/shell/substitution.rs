@@ -71,6 +71,30 @@ pub fn capture_subshell_plan_stdout<'a>(
     mode: PlanExecMode,
     _confirm: ConfirmFn,
 ) -> Pin<Box<dyn Future<Output = Result<CapturedSubstitution>> + 'a>> {
+    run_subshell(shell, parent_ctx, plan, mode, true)
+}
+
+/// A standalone group inherits stdout directly. In particular, its output
+/// is never decoded, split into fields or looked up as a command name.
+pub(super) async fn run_group(
+    shell: &mut impl ExpansionHost,
+    ctx: &Context,
+    plan: &ExecutionPlan,
+) -> Result<i32> {
+    Ok(
+        run_subshell(shell, ctx, plan, PlanExecMode::Subshell, false)
+            .await?
+            .exit_code,
+    )
+}
+
+fn run_subshell<'a>(
+    shell: &'a mut impl ExpansionHost,
+    parent_ctx: &'a Context,
+    plan: &'a ExecutionPlan,
+    mode: PlanExecMode,
+    capture: bool,
+) -> Pin<Box<dyn Future<Output = Result<CapturedSubstitution>> + 'a>> {
     Box::pin(async move {
         // The helper may interact with the terminal (`helper_confirm` reads
         // `/dev/tty`, nested bodies can run interactive commands), so run it
@@ -79,8 +103,10 @@ pub fn capture_subshell_plan_stdout<'a>(
         // runs, unit tests, helpers running nested substitutions); nothing
         // in this function prompts, so pausing cannot swallow a dialog.
         let _raw_pause = crate::repl::terminal_state::RawModePause::new();
-        let (read_end, write_end) =
-            crate::process::io::cloexec_pipe().context("failed to create substitution pipe")?;
+        let pipe = capture
+            .then(crate::process::io::cloexec_pipe)
+            .transpose()
+            .context("failed to create substitution pipe")?;
         let (status_read, status_write) =
             crate::process::io::cloexec_pipe().context("failed to create status pipe")?;
 
@@ -94,7 +120,9 @@ pub fn capture_subshell_plan_stdout<'a>(
             PlanSignalPolicy::Normal,
             ChildStdio {
                 stdin: parent_ctx.infile,
-                stdout: write_end.as_raw_fd(),
+                stdout: pipe
+                    .as_ref()
+                    .map_or(parent_ctx.outfile, |(_, write)| write.as_raw_fd()),
                 stderr: parent_ctx.errfile,
             },
             shell.runtime().pgid,
@@ -102,38 +130,38 @@ pub fn capture_subshell_plan_stdout<'a>(
         )?;
         // The helper owns the write ends now (dup'd to its stdout/status
         // fd); closing ours lets the readers see EOF when the helper exits.
-        drop(write_end);
         drop(status_write);
 
-        let output = tokio::task::spawn_blocking(move || {
+        // Even without a capture pipe the verdict read may wait for the
+        // entire group. Keep both blocking reads off the async executor.
+        let (output, verdict) = tokio::task::spawn_blocking(move || {
             use std::io::Read as _;
-            let mut file = std::fs::File::from(read_end);
             let mut buf = Vec::new();
-            file.read_to_end(&mut buf).map(|_| buf)
+            if let Some((read_end, write_end)) = pipe {
+                drop(write_end);
+                std::fs::File::from(read_end).read_to_end(&mut buf)?;
+            }
+            let mut verdict = [0u8; 1];
+            let mut file = std::fs::File::from(status_read);
+            let _ = file.read_exact(&mut verdict);
+            Ok::<_, std::io::Error>((buf, verdict[0]))
         })
         .await
         .context("command substitution reader failed")?
         .context("failed to read command substitution output")?;
 
-        // The one-byte verdict distinguishes denial from empty output: the
-        // helper wrote it just before exiting, so it is always available by
-        // now (EOF when the helper died first means "ran", not "denied").
-        // Verdict first: a denial is authorization state, never an exit code,
-        // so `D` must stay `AuthorizationCancelled` even though the helper
-        // also exits 130.
-        let mut verdict = [0u8; 1];
-        let verdict_len = {
-            use std::io::Read as _;
-            let mut file = std::fs::File::from(status_read);
-            file.read(&mut verdict).unwrap_or(0)
-        };
-        if verdict_len == 1 && verdict[0] == b'D' {
-            // Reap before returning so the helper never lingers as a zombie.
-            let _ = crate::process::wait_pid_job(producer, false);
+        // Preserve typed failures across nested helpers. The child has
+        // already printed the specific diagnostic for a batch error.
+        let waited = crate::process::wait_pid_job(producer, false);
+        if verdict == b'D' {
             return Err(anyhow::anyhow!(AuthorizationCancelled));
         }
-        if verdict_len == 1 && verdict[0] == b'E' {
-            let _ = crate::process::wait_pid_job(producer, false);
+        if verdict == b'B' {
+            return Err(
+                super::BatchInputError("stopping batch after subshell error".into()).into(),
+            );
+        }
+        if verdict == b'E' {
             anyhow::bail!("isolated substitution helper failed");
         }
 
@@ -143,7 +171,7 @@ pub fn capture_subshell_plan_stdout<'a>(
         // wait mapping. Only `Completed` yields a status — `NoChild`
         // (ECHILD) is wait ownership, not an exit code, and every other
         // observation is an infrastructure error, never a synthesized status.
-        let exit_code = match crate::process::wait_pid_job(producer, false) {
+        let exit_code = match waited {
             Ok(WaitPidObservation::State(_, state @ ProcessState::Completed(_, _))) => state
                 .shell_exit_code()
                 .context("completed substitution helper has no exit code")?,

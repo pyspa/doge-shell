@@ -109,3 +109,33 @@ script = "({{FALSE}}) && echo SHOULD_NOT_RUN; ({{FALSE}}) || echo RECOVERED"
 status = 0
 stdout_contains = ["RECOVERED"]
 stdout_not_contains = ["SHOULD_NOT_RUN"]
+
+[[case]]
+id = "list.group-output-is-data"
+class = "posix"
+mode = "command"
+script = "X=parent; (X=child; echo echo WRONG; echo $X; exit 7); echo $?:$X"
+[case.expect]
+status = 0
+stdout_exact = "echo WRONG\nchild\n7:parent\n"
+stderr_exact = ""
+
+[[case]]
+id = "list.group-preserves-directory-and-words"
+class = "dogesh"
+mode = "command"
+script = "here=$(pwd); (cd /; pwd); test \"$(pwd)\" = \"$here\" && echo pre(echo inner)post; echo $(echo OK)"
+[case.expect]
+status = 0
+stdout_exact = "/\npreinnerpost\nOK\n"
+stderr_exact = ""
+
+[[case]]
+id = "list.group-unsupported-pipeline"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE; (echo echo WRONG) | cat"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]

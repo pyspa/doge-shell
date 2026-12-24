@@ -76,8 +76,11 @@ pub async fn run_shell() -> ExitCode {
         };
     }
     // RunMode is the invocation authority, even when a script inherits a TTY.
-    env.write().invocation.interactive = run_mode.needs_interactive_services();
+    let interactive_input =
+        run_mode.needs_interactive_services() && isatty(io::stdin().as_fd()).unwrap_or(false);
+    env.write().invocation.interactive = interactive_input;
     let mut shell = Shell::new(env);
+    shell.reject_chat_shortcuts = !interactive_input && !cli.allow_chat;
     shell.allow_saved_history_query = matches!(run_mode, RunMode::Command { .. });
     let mut startup_tasks = StartupBackgroundTasks::default();
 
@@ -603,14 +606,14 @@ impl Read for ScriptFile {
     }
 }
 
-/// Stop reading on explicit exit or an unsupported control header. The
+/// Stop reading on explicit exit, an open control header or a fatal batch error. The
 /// evaluator has already published the status in either case.
 async fn run_piped_command(repl: &mut Repl<'_>, ctx: &mut Context, input: &str) -> bool {
     debug!("Processing pipe input: {}", input);
     if let Err(err) = repl.shell.eval_str(ctx, input.to_string(), false).await {
         eprint!("Error executing '{input}': ");
         display_user_error(&err, true);
-        if err.is::<crate::shell::parse::OpenControl>() {
+        if err.is::<crate::shell::BatchInputError>() {
             return true;
         }
     }

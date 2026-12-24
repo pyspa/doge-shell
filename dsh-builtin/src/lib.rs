@@ -105,6 +105,7 @@ mod reload;
 pub mod runtime_spawn;
 pub mod serve;
 mod set;
+pub use set::validate_set_options;
 mod skim_runner;
 mod snippet;
 pub mod task;

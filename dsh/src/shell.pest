@@ -224,7 +224,9 @@ comment_scan = { scan_token* ~ EOI }
 line_continuation = { "\\" ~ "\n" }
 scan_escape = _{ line_continuation | escape_sequence }
 scan_token = _{ sp | NEWLINE | comment | line_continuation | scan_struct | scan_word | scan_operator }
-scan_operator = _{ ";" | "&" | "|" | "<" | ">" | ")" }
+// Lexical marker only. Never treat a here-document body as more commands.
+scan_heredoc = { "<<" }
+scan_operator = _{ scan_heredoc | ";" | "&" | "|" | "<" | ">" | ")" }
 scan_struct = _{ "|" ~ line_continuation* ~ ":" ~ (sp | line_continuation)* ~ linebreak? ~ (scan_lisp | struct_pipe_dsl)? }
 scan_lisp = _{ "(" ~ (scan_lisp | (!("(" | ")") ~ ANY))* ~ (")" | EOI) }
 scan_word = { scan_part+ }

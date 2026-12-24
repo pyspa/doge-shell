@@ -104,6 +104,13 @@ pub async fn eval_str(
     }
 
     if let Some(rest) = crate::ai_task_input::chat_prompt(&input) {
+        // !& has its own mandatory TTY check. Bare ! retains the local
+        // "message content required" diagnostic without contacting AI.
+        if shell.reject_chat_shortcuts && !rest.trim_start().is_empty() {
+            return Err(super::BatchInputError(
+                "leading ! is not shell negation in dogesh; use --allow-chat before -c or piped input for chat".into(),
+            ).into());
+        }
         let _raw_pause = ctx
             .interactive
             .then(crate::repl::terminal_state::RawModePause::new);

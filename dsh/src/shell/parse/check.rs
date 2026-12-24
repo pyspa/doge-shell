@@ -37,7 +37,8 @@ pub(crate) fn check_input(source: &str, single_command: bool) -> Result<(), Stri
 
 fn check_logical_input(source: &str, line_base: usize) -> Result<(), String> {
     let joined = join_continued_lines(source);
-    let input = if crate::shell::eval::is_smart_pipe_input(&joined) {
+    let smart_pipe = crate::shell::eval::is_smart_pipe_input(&joined);
+    let input = if smart_pipe {
         joined.trim_start_matches(SHELL_WHITESPACE)[1..].trim_start_matches(SHELL_WHITESPACE)
     } else {
         joined.as_ref()
@@ -91,7 +92,7 @@ fn check_logical_input(source: &str, line_base: usize) -> Result<(), String> {
         }
     }
     // Build even skipped and nested jobs, as execution planning does.
-    build_commands(&mut ParseContext::new(), root.clone()).map_err(|err| {
+    let plan = build_commands(&mut ParseContext::new(), root.clone()).map_err(|err| {
         // Only on failure, locate the innermost rejected command.
         let mut offset = 0;
         let mut limit = input.len();
@@ -110,6 +111,17 @@ fn check_logical_input(source: &str, line_base: usize) -> Result<(), String> {
         }
         diagnostic(offset, format!("{err}; see help syntax"))
     })?;
+    // Only the first job receives the synthetic source at execution time.
+    if smart_pipe
+        && let Some(first) = plan.iter_jobs().next()
+        && let [stage] = first.stages.as_slice()
+        && stage.group().is_some()
+    {
+        return Err(diagnostic(
+            0,
+            "syntax error: a group cannot receive a smart pipe; use a standalone group".into(),
+        ));
+    }
     Ok(())
 }
 

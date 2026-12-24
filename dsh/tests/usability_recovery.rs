@@ -741,7 +741,7 @@ fn command_queries_preserve_status_and_only_report_executables() {
 #[test]
 fn check_smart_pipe_uses_logical_lines_and_original_columns() {
     let dir = tempfile::tempdir().unwrap();
-    for text in ["| cat", "  | cat | cat", "|"] {
+    for text in ["| cat", "  | cat | cat", "|", "| cat; (echo ok)"] {
         let out = run(&dir, &["--check", "-c", text]);
         assert!(out.status.success(), "{out:?}");
     }
@@ -766,6 +766,13 @@ fn check_smart_pipe_uses_logical_lines_and_original_columns() {
         let out = run(&dir, &["--check", "-c", invalid]);
         assert_eq!(out.status.code(), Some(2), "{out:?}");
     }
+    let out = run(&dir, &["--check", "-c", "| (echo ok)"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        message.contains("-c:1:3:") && message.contains("smart pipe"),
+        "{out:?}"
+    );
 }
 
 #[test]

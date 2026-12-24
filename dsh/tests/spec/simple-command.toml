@@ -439,3 +439,118 @@ cat out one two && echo "$X"
 [case.expect]
 status = 0
 stdout_exact = "abc\n"
+
+[[case]]
+id = "simple-command.dmv-negated-classes-select-the-same-files-as-globs"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > a1.txt
+echo keep > b0.txt
+echo move > b1.txt
+echo move > 日2.txt
+echo [!a][!0].txt
+dmv '[!a]([!0]).txt' 'moved-$1'
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "b1.txt 日2.txt\n"
+stderr_exact = ""
+files = [
+  { path = "a1.txt", content_exact = "keep\n" },
+  { path = "b0.txt", content_exact = "keep\n" },
+  { path = "moved-1", content_exact = "move\n" },
+  { path = "moved-2", content_exact = "move\n" },
+]
+
+[[case]]
+id = "simple-command.dmv-rejects-a-hard-link-no-op-before-moving-files"
+class = "dogesh"
+mode = "command"
+script = '''
+echo first > a.txt
+echo second > b.txt
+ln b.txt b.bak
+dmv -nf '(*).txt' '$1.bak' || echo PREVIEW:$?
+dmv -f '(*).txt' '$1.bak'
+'''
+
+[case.expect]
+status = 1
+stdout_exact = "PREVIEW:1\n"
+stderr_contains = ["hard link"]
+files = [
+  { path = "a.txt", content_exact = "first\n" },
+  { path = "a.bak", exists = false },
+  { path = "b.txt", content_exact = "second\n" },
+  { path = "b.bak", content_exact = "second\n" },
+]
+
+[[case]]
+id = "simple-command.saved-commands-preserve-exit-status"
+class = "dogesh"
+mode = "command"
+script = '''
+bookmark add b 'exit 37' > /dev/null
+snippet add s 'exit 23' > /dev/null
+bookmark run b > /dev/null || echo BOOKMARK:$?
+snippet run s > /dev/null || echo SNIPPET:$?
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "BOOKMARK:37\nSNIPPET:23\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.saved-command-interpreter-independent-of-path"
+class = "dogesh"
+mode = "command"
+script = """bookmark add b 'printf "%s" "$PATH"' > /dev/null; PATH=missing; bookmark run b"""
+
+[case.expect]
+status = 0
+stdout_contains = ["\nmissing"]
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.dmv-class-members-are-not-regex-operators"
+class = "dogesh"
+mode = "command"
+script = '''
+touch a.txt b.txt '&.txt' c.txt
+dmv '([!a&&b]).txt' '$1.bak' && dmv '[!a&&b].txt' unexpected
+'''
+
+[case.expect]
+status = 0
+stderr_exact = ""
+files = [
+  { path = "a.txt", exists = true },
+  { path = "b.txt", exists = true },
+  { path = "&.txt", exists = true },
+  { path = "c.bak", exists = true },
+  { path = "unexpected", exists = false },
+]
+
+[[case]]
+id = "simple-command.dmv-keeps-an-unrelated-hard-link-on-case-change"
+class = "dogesh"
+mode = "command"
+script = """
+echo keep > a.txt; ln a.txt backup
+echo unicode > aσ; ln aσ other
+dmv -f a.txt A.txt && dmv -f aσ AΣ && echo *
+"""
+
+[case.expect]
+status = 0
+stdout_exact = "A.txt AΣ backup other\n"
+stderr_exact = ""
+files = [
+  { path = "A.txt", content_exact = "keep\n" },
+  { path = "backup", content_exact = "keep\n" },
+  { path = "AΣ", content_exact = "unicode\n" },
+  { path = "other", content_exact = "unicode\n" },
+]

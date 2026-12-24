@@ -3,7 +3,7 @@
 //! text through the shell dispatcher without trimming shell whitespace.
 
 use super::ShellProxy;
-use crate::text::truncate_preview;
+use crate::text::{output_status, truncate_preview};
 use dsh_types::{Context, ExitStatus};
 use std::borrow::Cow;
 use tabled::{Table, Tabled};
@@ -125,8 +125,7 @@ Examples:
   snippet add test "cargo test --all"
   snippet run deploy
   snippet list"#;
-    ctx.write_stdout(help).ok();
-    ExitStatus::ExitedWith(0)
+    output_status(ctx, "snippet", ctx.write_stdout(help))
 }
 
 /// List all snippets in a formatted table
@@ -137,9 +136,9 @@ fn list_all_snippets(ctx: &Context, proxy: &mut dyn ShellProxy) -> ExitStatus {
     };
 
     if snippets.is_empty() {
-        ctx.write_stdout("No snippets defined. Use 'snippet add <name> <command>' to create one.")
-            .ok();
-        return ExitStatus::ExitedWith(0);
+        let result = ctx
+            .write_stdout("No snippets defined. Use 'snippet add <name> <command>' to create one.");
+        return output_status(ctx, "snippet", result);
     }
 
     let entries: Vec<SnippetEntry> = snippets
@@ -153,8 +152,7 @@ fn list_all_snippets(ctx: &Context, proxy: &mut dyn ShellProxy) -> ExitStatus {
         .collect();
 
     let table = Table::new(entries).to_string();
-    ctx.write_stdout(&table).ok();
-    ExitStatus::ExitedWith(0)
+    output_status(ctx, "snippet", ctx.write_stdout(&table))
 }
 
 /// Show a specific snippet's details
@@ -164,15 +162,12 @@ fn show_specific_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) 
         Err(error) => return database_error(ctx, error),
     };
     if let Some(snippet) = entry {
-        ctx.write_stdout(&format!("Name: {}", snippet.name)).ok();
-        ctx.write_stdout(&format!("Command: {}", snippet.command))
-            .ok();
+        let mut details = format!("Name: {}\nCommand: {}", snippet.name, snippet.command);
         if let Some(desc) = snippet.description {
-            ctx.write_stdout(&format!("Description: {}", desc)).ok();
+            details.push_str(&format!("\nDescription: {desc}"));
         }
-        ctx.write_stdout(&format!("Uses: {}", snippet.use_count))
-            .ok();
-        ExitStatus::ExitedWith(0)
+        details.push_str(&format!("\nUses: {}", snippet.use_count));
+        output_status(ctx, "snippet", ctx.write_stdout(&details))
     } else {
         ctx.write_stderr(&format!("snippet: no snippet named '{name}'"))
             .ok();
@@ -257,7 +252,7 @@ fn run_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitSta
         ctx.write_stdout(&format!("▶ Running: {}", snippet.command))
             .ok();
         match crate::dispatch_shell_command(ctx, proxy, snippet.command) {
-            Ok(_) => ExitStatus::ExitedWith(0),
+            Ok(status) => status,
             Err(e) => {
                 ctx.write_stderr(&format!("snippet: execution failed: {e}"))
                     .ok();
@@ -406,7 +401,7 @@ mod tests {
         assert_eq!(
             proxy.dispatched,
             vec![(
-                "sh".to_string(),
+                "/bin/sh".to_string(),
                 vec!["-c".to_string(), "echo hello".to_string()]
             )]
         );

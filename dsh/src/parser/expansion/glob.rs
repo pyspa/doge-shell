@@ -1,4 +1,5 @@
 //! Expand braces and walk pathname components while preserving quoted text.
+use dsh_types::shell_glob::{push_bracket_expression, take_posix_class};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tracing::debug;
@@ -90,31 +91,6 @@ impl std::fmt::Display for NonUtf8GlobMatch {
 }
 
 impl std::error::Error for NonUtf8GlobMatch {}
-
-/// After a nested `[`, consume the same class syntax as globset. It consumes
-/// the inner `:]` even for unknown names of up to eight lowercase letters.
-/// Name lookup must not affect where the outer bracket expression ends.
-fn take_posix_class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
-    let mut end = chars.clone();
-    // Only an unquoted colon opens a POSIX class. Within it, quoting
-    // letters or the terminating colon does not change the class name.
-    end.next_if_eq(&':')?;
-    let mut name = String::new();
-    loop {
-        end.next_if_eq(&'\\');
-        if end.next_if_eq(&':').is_some() {
-            break;
-        }
-        if name.len() == 8 {
-            return None;
-        }
-        let ch = end.next_if(char::is_ascii_lowercase)?;
-        name.push(ch);
-    }
-    end.next_if_eq(&']')?;
-    *chars = end;
-    Some(name)
-}
 
 /// Shell brace expansion is complete. Protect any remaining literal braces
 /// from globmatch's alternate syntax. Normalize quoted separators and dots
@@ -352,72 +328,7 @@ fn character_pattern(part: &str, bytes: bool) -> Result<(String, bool), String> 
             }
             '?' => pattern.push_str(any),
             '[' => {
-                let negated = chars.next_if(|c| matches!(c, '!' | '^')).is_some();
-                if bytes && negated {
-                    pattern.push_str(r"(?:(?-u:[\x80-\xFF])|");
-                }
-                pattern.push('[');
-                if negated {
-                    pattern.push('^');
-                }
-                // An initial ']' is a class member. Keep ranges and POSIX
-                // classes, escaping regex set operators such as && and ~~.
-                let mut first = true;
-                let mut range_end = false;
-                loop {
-                    let member = chars.next().ok_or("unclosed bracket expression")?;
-                    if !first && member == ']' {
-                        pattern.push(']');
-                        if bytes && negated {
-                            pattern.push(')');
-                        }
-                        break;
-                    }
-                    if member == '\\' {
-                        quoted_class = true;
-                        let literal = chars.next().ok_or("missing class member")?;
-                        pattern.push_str(&regex::escape(&literal.to_string()));
-                        first = false;
-                        range_end = false;
-                        continue;
-                    }
-                    // In [--9] the first hyphen is the lower endpoint and
-                    // the second is the operator. A trailing '-' is literal.
-                    if member == '-' && !first && !range_end && chars.peek() != Some(&']') {
-                        pattern.push('-');
-                        range_end = true;
-                        continue;
-                    }
-                    first = false;
-                    if member == '['
-                        && !range_end
-                        && let Some(name) = take_posix_class(&mut chars)
-                    {
-                        // Unknown classes contribute a literal '[' in globset.
-                        if matches!(
-                            name.as_str(),
-                            "alnum"
-                                | "alpha"
-                                | "blank"
-                                | "cntrl"
-                                | "digit"
-                                | "graph"
-                                | "lower"
-                                | "print"
-                                | "punct"
-                                | "space"
-                                | "upper"
-                                | "xdigit"
-                        ) {
-                            pattern.push_str(&format!("[:{name}:]"));
-                        } else {
-                            pattern.push_str(r"\[");
-                        }
-                        continue;
-                    }
-                    pattern.push_str(&regex::escape(&member.to_string()));
-                    range_end = false;
-                }
+                quoted_class |= push_bracket_expression(&mut chars, &mut pattern, bytes)?;
             }
             _ => pattern.push_str(&regex::escape(&ch.to_string())),
         }

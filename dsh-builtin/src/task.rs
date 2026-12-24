@@ -443,16 +443,8 @@ fn execute_task(
         task.source, task.name, command
     ));
     match crate::dispatch_shell_command(ctx, proxy, command) {
-        Ok(_) => ExitStatus::ExitedWith(0),
+        Ok(status) => status,
         Err(e) => {
-            if let Some(ChildExit(status)) = e.downcast_ref::<ChildExit>() {
-                use std::os::unix::process::ExitStatusExt;
-                return ExitStatus::ExitedWith(
-                    status
-                        .code()
-                        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
-                );
-            }
             let _ = ctx.write_stderr(&format!("Execution failed: {}", e));
             ExitStatus::ExitedWith(1)
         }

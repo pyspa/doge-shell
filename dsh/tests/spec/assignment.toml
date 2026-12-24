@@ -201,3 +201,38 @@ echo "$Y|${DSH_EXTRA-unset}"
 [case.expect]
 status = 0
 stdout_exact = "one DSH_EXTRA=extra|unset\n"
+
+[[case]]
+id = "assignment.set-rejects-invalid-keys-before-export"
+class = "dogesh"
+mode = "command"
+script = '''
+set '' value || echo EMPTY:$?
+set 1BAD value || echo DIGIT:$?
+set -x bad-name value || echo DASH:$?
+set --export 'DSH_BAD=wrong' value || echo EQUALS:$?
+echo 'echo CHILD:$DSH_BAD' > show.sh
+{{SH}} show.sh
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "EMPTY:1\nDIGIT:1\nDASH:1\nEQUALS:1\nCHILD:\n"
+stderr_contains = ["set: invalid variable name"]
+
+[[case]]
+id = "assignment.set-accepts-help-flags-as-values"
+class = "dogesh"
+mode = "command"
+script = '''
+set LOCAL_FLAG --help
+set -x EXPORTED_FLAG -h
+echo LOCAL:$LOCAL_FLAG
+echo 'echo CHILD:$EXPORTED_FLAG' > show.sh
+{{SH}} show.sh
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "LOCAL:--help\nCHILD:-h\n"
+stderr_exact = ""

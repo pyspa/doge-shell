@@ -46,8 +46,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, _proxy: &mut dyn ShellProxy) ->
     };
 
     if matches.opt_present("h") {
-        show_help(ctx);
-        return ExitStatus::ExitedWith(0);
+        return show_help(ctx);
     }
 
     if matches.free.len() != 2 {
@@ -65,17 +64,15 @@ pub fn command(ctx: &Context, argv: Vec<String>, _proxy: &mut dyn ShellProxy) ->
     let force = matches.opt_present("f");
 
     match execute_dmv(ctx, pattern, replacement, dry_run, verbose, force) {
-        Ok(count) => {
-            if verbose {
-                if dry_run {
-                    ctx.write_stdout(&format!("Would rename {count} files"))
-                        .ok();
-                } else {
-                    ctx.write_stdout(&format!("Renamed {count} files")).ok();
-                }
-            }
-            ExitStatus::ExitedWith(0)
+        Ok(count) if verbose => {
+            let action = if dry_run { "Would rename" } else { "Renamed" };
+            crate::text::output_status(
+                ctx,
+                "dmv",
+                ctx.write_stdout(&format!("{action} {count} files")),
+            )
         }
+        Ok(_) => ExitStatus::ExitedWith(0),
         Err(e) => {
             ctx.write_stderr(&format!("dmv: {e}")).ok();
             ExitStatus::ExitedWith(1)
@@ -83,7 +80,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, _proxy: &mut dyn ShellProxy) ->
     }
 }
 
-fn show_help(ctx: &Context) {
+fn show_help(ctx: &Context) -> ExitStatus {
     let help_text = r#"dmv - batch file renaming utility
 
 Usage: dmv [options] pattern replacement
@@ -102,6 +99,7 @@ Pattern Syntax:
   Use (**/) to capture their relative directory (including its final slash).
   ? matches any single character
   [abc] matches any character in the set
+  [!abc] matches any character outside the set
   
 Replacement Syntax:
   Use $1, $2, etc. to reference capture groups from the pattern
@@ -115,13 +113,13 @@ Examples:
   dmv '(**/)(*).jpg' '$1new-$2.jpg' # Captured paths are relative to the working directory
 
 For safety, targets cannot be inside a source or another target.
-Even with -f, a hard link to another source cannot be replaced. A directory
+Even with -f, a hard link to a source cannot be replaced. A directory
 can only replace an empty directory or move to a new name.
 
 Note: A replacement without a $N reference is a literal name, so every match
 would rename to the same file. Use capture groups to keep names distinct.
 "#;
-    ctx.write_stdout(help_text).ok();
+    crate::text::output_status(ctx, "dmv", ctx.write_stdout(help_text.trim_end()))
 }
 
 fn execute_dmv(
@@ -135,24 +133,22 @@ fn execute_dmv(
     // The scan visits each directory separately and matches basenames.
     let captured = pattern.strip_prefix("(**/)");
     let tail = captured.or_else(|| pattern.strip_prefix("**/"));
-    let (mut glob_pattern, capture_regex) = parse_pattern(tail.unwrap_or(pattern))?;
-    if tail.is_some() {
-        glob_pattern.insert_str(0, "**/");
-    }
+    let capture_regex = parse_pattern(tail.unwrap_or(pattern))?;
     let path_capture = if captured.is_some() {
         let root =
             std::env::current_dir().map_err(|e| format!("Failed to get current directory: {e}"))?;
-        Some((root, parse_pattern(pattern)?.1))
+        Some((root, parse_pattern(pattern)?))
     } else {
         None
     };
 
     // Find all matching files
-    let matches = find_matching_files(&capture_regex, glob_pattern.starts_with("**/"))?;
+    let matches = find_matching_files(&capture_regex, tail.is_some())?;
 
     if matches.is_empty() {
         if verbose {
-            ctx.write_stdout("No files match the pattern").ok();
+            ctx.write_stdout("No files match the pattern")
+                .map_err(|err| format!("write error: {err}"))?;
         }
         return Ok(0);
     }
@@ -187,21 +183,13 @@ fn execute_dmv(
     let mut count = 0;
     for (old_path, new_path) in &rename_ops {
         if verbose {
-            if dry_run {
-                ctx.write_stdout(&format!(
-                    "Would rename: {} -> {}",
-                    old_path.display(),
-                    new_path.display()
-                ))
-                .ok();
-            } else {
-                ctx.write_stdout(&format!(
-                    "Renaming: {} -> {}",
-                    old_path.display(),
-                    new_path.display()
-                ))
-                .ok();
-            }
+            let action = if dry_run { "Would rename" } else { "Renaming" };
+            ctx.write_stdout(&format!(
+                "{action}: {} -> {}",
+                old_path.display(),
+                new_path.display()
+            ))
+            .map_err(|err| format!("write error: {err}"))?;
         }
 
         if !dry_run {
@@ -229,41 +217,6 @@ fn execute_dmv(
     }
 
     Ok(count)
-}
-
-fn glob_to_regex(glob: &str) -> Result<String, String> {
-    let mut regex = String::new();
-    let mut chars = glob.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        match ch {
-            '*' => {
-                if chars.peek() == Some(&'*') {
-                    chars.next();
-                    regex.push_str(".*");
-                } else {
-                    regex.push_str("[^/]*");
-                }
-            }
-            '?' => regex.push_str("[^/]"),
-            '[' => {
-                regex.push('[');
-                for class_ch in chars.by_ref() {
-                    regex.push(class_ch);
-                    if class_ch == ']' {
-                        break;
-                    }
-                }
-            }
-            '.' | '^' | '$' | '+' | '{' | '}' | '|' | '\\' | '(' | ')' => {
-                regex.push('\\');
-                regex.push(ch);
-            }
-            _ => regex.push(ch),
-        }
-    }
-
-    Ok(regex)
 }
 
 fn find_matching_files(matcher: &Regex, recursive: bool) -> Result<Vec<PathBuf>, String> {
@@ -434,6 +387,18 @@ fn check_target(
         Ok(meta) => {
             let source_meta = fs::symlink_metadata(source)
                 .map_err(|e| format!("Cannot inspect source {}: {e}", source.display()))?;
+            // rename(2) silently leaves both names in place for hard links
+            // to the same file. Reject that plan before any other file moves.
+            if !meta.is_dir()
+                && meta.nlink() > 1
+                && (meta.dev(), meta.ino()) == (source_meta.dev(), source_meta.ino())
+                && destinations::distinct_hard_link(source, target, &meta)?
+            {
+                return Err(format!(
+                    "Target is a hard link to the source: {}",
+                    target.display()
+                ));
+            }
             if source_meta.is_dir() != meta.is_dir() {
                 return Err(format!(
                     "Cannot rename between directory and non-directory: {}",
@@ -479,11 +444,11 @@ fn check_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pattern::glob_to_regex;
 
     #[test]
     fn test_parse_pattern() {
-        let (glob, regex) = parse_pattern("(*).txt").unwrap();
-        assert_eq!(glob, "*.txt");
+        let regex = parse_pattern("(*).txt").unwrap();
         assert!(regex.is_match("test.txt"));
         assert!(!regex.is_match("test.doc"));
 
@@ -492,14 +457,14 @@ mod tests {
     }
 
     fn pattern_match(text: &str, pattern: &str) -> bool {
-        parse_pattern(pattern).unwrap().1.is_match(text)
+        parse_pattern(pattern).unwrap().is_match(text)
     }
 
     #[test]
     fn double_star_matches_newlines_in_filenames() {
         let name = "first\nsecond.txt";
         assert!(pattern_match(name, "**.txt"));
-        let (_, matcher) = parse_pattern("(**).txt").unwrap();
+        let matcher = parse_pattern("(**).txt").unwrap();
         assert_eq!(&matcher.captures(name).unwrap()[1], "first\nsecond");
     }
 
@@ -516,7 +481,7 @@ mod tests {
     fn invalid_utf8_match_never_becomes_a_different_filename() {
         use std::os::unix::ffi::OsStrExt;
         let source = Path::new(std::ffi::OsStr::from_bytes(b"odd\xff.txt"));
-        let (_, pattern) = parse_pattern("(*).txt").unwrap();
+        let pattern = parse_pattern("(*).txt").unwrap();
         let error = generate_replacement(source, &pattern, "$1.bak").unwrap_err();
         assert!(error.contains("UTF-8"), "{error}");
         let valid = Path::new("odd�.txt");
@@ -524,7 +489,7 @@ mod tests {
             generate_replacement(valid, &pattern, "$1.bak").unwrap(),
             Some(PathBuf::from("odd�.bak"))
         );
-        let (_, other) = parse_pattern("(valid).txt").unwrap();
+        let other = parse_pattern("(valid).txt").unwrap();
         assert_eq!(
             generate_replacement(source, &other, "$1.bak").unwrap(),
             None
@@ -543,8 +508,8 @@ mod tests {
     #[test]
     fn test_parse_pattern_complex() {
         // Test recursive pattern
-        let (glob, regex) = parse_pattern("(**/)(*).jpg").unwrap();
-        assert_eq!(glob, "**.jpg");
+        let regex = parse_pattern("(**/)(*).jpg").unwrap();
+        assert!(regex.is_match("photo.jpg"));
         assert!(regex.is_match("dir/subdir/photo.jpg"));
 
         let captures = regex.captures("path/to/image.jpg").unwrap();
@@ -583,7 +548,7 @@ mod tests {
 
     #[test]
     fn replacements_do_not_reinterpret_dollars_in_source_names() {
-        let (_, regex) = parse_pattern("(*)-(*).txt").unwrap();
+        let regex = parse_pattern("(*)-(*).txt").unwrap();
         let path = Path::new("a$2-b.txt");
         let result = generate_replacement(path, &regex, "$1.$2-$0").unwrap();
         assert_eq!(result, Some(PathBuf::from("a$2.b-a$2-b.txt")));
@@ -591,7 +556,7 @@ mod tests {
 
     #[test]
     fn replacement_uses_the_entire_capture_number() {
-        let (_, regex) = parse_pattern("(?)(?)(?)(?)(?)(?)(?)(?)(?)(?)").unwrap();
+        let regex = parse_pattern("(?)(?)(?)(?)(?)(?)(?)(?)(?)(?)").unwrap();
         let path = Path::new("abcdefghij");
         let result = generate_replacement(path, &regex, "$10_$1-$11").unwrap();
         assert_eq!(result, Some(PathBuf::from("j_a-$11")));
@@ -650,7 +615,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("x-.txt");
         fs::write(&source, "data").unwrap();
-        let (_, matcher) = parse_pattern("x-(*).txt").unwrap();
+        let matcher = parse_pattern("x-(*).txt").unwrap();
         for replacement in ["out/sub/$1", "out/sub/.", "out/sub/..", "out/sub/./"] {
             let target = generate_replacement(&source, &matcher, replacement)
                 .unwrap()

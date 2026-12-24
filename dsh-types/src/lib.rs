@@ -31,6 +31,7 @@ pub mod project;
 pub mod quick_fix;
 pub mod safety_policy;
 pub mod schedule;
+pub mod shell_glob;
 pub mod shell_options;
 pub mod shell_variable;
 pub mod snippet;

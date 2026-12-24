@@ -47,7 +47,6 @@ pub(crate) fn smart_pipe_source_data(shell: &Shell) -> String {
 /// evaluator calls this, never the substitution/subshell path.
 pub(crate) fn reject_session_bound_background(
     job: &Job,
-    shell: &Shell,
 ) -> Result<(), CommandMaterializationFailure> {
     let Some(head) = job.process.as_deref() else {
         return Ok(());
@@ -60,14 +59,19 @@ pub(crate) fn reject_session_bound_background(
     let JobProcess::Builtin(builtin) = head else {
         return Ok(());
     };
-    let reexecable = matches!(
-        dsh_builtin::background_builtin_mode(&builtin.name),
-        Some(dsh_builtin::BackgroundBuiltinMode::Reexec)
-    ) && !shell.lisp_engine.borrow().is_export(&builtin.name);
-    if reexecable {
+    if can_reexec(&builtin.name) {
         return Ok(());
     }
     Err(CommandMaterializationFailure::background_builtin_requires_parent(&builtin.name))
+}
+
+// Dispatch selects a registered builtin before any same-named Lisp
+// export. Lisp-only commands therefore have no registered re-exec policy.
+fn can_reexec(name: &str) -> bool {
+    matches!(
+        dsh_builtin::background_builtin_mode(name),
+        Some(dsh_builtin::BackgroundBuiltinMode::Reexec)
+    )
 }
 
 /// Whole-pipeline preflight: any multi-stage pipeline containing a
@@ -75,7 +79,6 @@ pub(crate) fn reject_session_bound_background(
 /// reproduce, or an unknown policy) is rejected before any stage spawns.
 pub(crate) fn reject_session_bound_pipeline(
     job: &Job,
-    shell: &Shell,
 ) -> Result<(), CommandMaterializationFailure> {
     let Some(head) = job.process.as_deref() else {
         return Ok(());
@@ -85,17 +88,12 @@ pub(crate) fn reject_session_bound_pipeline(
     }
     let mut current = Some(head);
     while let Some(process) = current {
-        if let JobProcess::Builtin(builtin) = process {
-            let requires_parent = match dsh_builtin::background_builtin_mode(&builtin.name) {
-                Some(dsh_builtin::BackgroundBuiltinMode::Reexec) => false,
-                Some(dsh_builtin::BackgroundBuiltinMode::ParentSessionRequired) => true,
-                None => true,
-            } || shell.lisp_engine.borrow().is_export(&builtin.name);
-            if requires_parent {
-                return Err(
-                    CommandMaterializationFailure::pipeline_builtin_requires_parent(&builtin.name),
-                );
-            }
+        if let JobProcess::Builtin(builtin) = process
+            && !can_reexec(&builtin.name)
+        {
+            return Err(
+                CommandMaterializationFailure::pipeline_builtin_requires_parent(&builtin.name),
+            );
         }
         current = process.next_process();
     }
@@ -148,14 +146,12 @@ mod tests {
 
     #[test]
     fn single_foreground_builtin_needs_no_rejection() {
-        let shell = Shell::new(crate::environment::Environment::new());
         let job = builtin_job(vec![reexec_builtin("cd")], nix::unistd::Pid::from_raw(0));
-        assert!(reject_session_bound_pipeline(&job, &shell).is_ok());
+        assert!(reject_session_bound_pipeline(&job).is_ok());
     }
 
     #[test]
     fn pipeline_positions_all_reject_session_bound_builtins() {
-        let shell = Shell::new(crate::environment::Environment::new());
         let pgid = nix::unistd::Pid::from_raw(0);
         // First, middle, and last positions each reject.
         for job in [
@@ -166,7 +162,7 @@ mod tests {
             ),
             builtin_job(vec![external("true"), session_builtin("jobs")], pgid),
         ] {
-            let err = reject_session_bound_pipeline(&job, &shell)
+            let err = reject_session_bound_pipeline(&job)
                 .expect_err("session-bound pipeline must reject");
             assert!(err.message.contains("cannot run in a pipeline"));
             assert_eq!(err.exit_code, 1);
@@ -188,8 +184,7 @@ mod tests {
             vec!["isolation-lisp-probe".to_string()],
         ));
         let job = builtin_job(vec![external("true"), lisp_stage], pgid);
-        let err =
-            reject_session_bound_pipeline(&job, &shell).expect_err("Lisp pipeline must reject");
+        let err = reject_session_bound_pipeline(&job).expect_err("Lisp pipeline must reject");
         assert!(err.message.contains("cannot run in a pipeline"));
     }
 

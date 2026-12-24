@@ -21,7 +21,7 @@ pub(super) fn validate(input: &str, pairs: Pairs<'_, Rule>) -> Result<()> {
     anyhow::bail!(message)
 }
 
-fn keyword(pair: &Pair<'_, Rule>) -> Option<&'static str> {
+pub(super) fn keyword(pair: &Pair<'_, Rule>) -> Option<&'static str> {
     if pair.as_rule() != Rule::argv0 {
         return None;
     }

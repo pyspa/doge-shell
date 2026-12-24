@@ -554,3 +554,33 @@ files = [
   { path = "AΣ", content_exact = "unicode\n" },
   { path = "other", content_exact = "unicode\n" },
 ]
+
+[[case]]
+id = "simple-command.command-builtin"
+class = "posix"
+mode = "command"
+script = "command -v cd; command -- echo 'a b' 'x;y' | cat; command -v dsh_missing_phase2 || echo missing"
+[case.expect]
+status = 0
+stdout_exact = "cd\na b x;y\nmissing\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.command-strict"
+class = "dogesh"
+mode = "command"
+script = "command set -e; echo AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "simple-command.type-all"
+class = "dogesh"
+mode = "command"
+script = "type -a cd; type dsh_missing_phase2"
+[case.expect]
+status = 1
+stdout_contains = ["cd is a shell builtin"]
+stderr_contains = ["dsh_missing_phase2"]

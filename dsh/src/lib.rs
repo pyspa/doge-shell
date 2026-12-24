@@ -157,7 +157,13 @@ impl std::fmt::Display for ShellExit {
 impl std::error::Error for ShellExit {}
 
 pub fn lib_main() -> ExitCode {
-    let background_worker = std::env::args_os().any(|arg| arg == "--__dsh-background-worker");
+    use clap::Parser;
+    let cli = cli::Cli::parse();
+    // The syntax checker needs neither a writable log directory nor a runtime.
+    if let Some(file) = &cli.check {
+        return run_modes::check_input(file, cli.command.as_deref());
+    }
+    let background_worker = cli.background_worker;
     if !background_worker && let Err(err) = init_tracing() {
         eprintln!("Failed to initialize tracing: {err}");
         return ExitCode::FAILURE;
@@ -173,7 +179,7 @@ pub fn lib_main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    rt.block_on(run_shell())
+    rt.block_on(run_modes::run_with_cli(cli))
 }
 
 fn install_panic_hook(background_worker: bool) {

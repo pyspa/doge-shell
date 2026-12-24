@@ -45,6 +45,35 @@ Use `|` for text pipelines or [`|:` for structured data](structured-pipelines.md
 The shell also supports redirection, command substitution, process
 substitution (`<(...)` and `>(...)`) and integer arithmetic in `$((...))`.
 
+### Finding and running commands
+
+Use `command -v NAME` for a quiet presence check. It prints the first
+match as an alias definition, a builtin or exported Lisp name, or a path.
+An unknown name sets status 1. With multiple names any missing name sets
+status 1. Use `type NAME` or `command -V NAME` for a description and
+`type -a NAME` to list matches in lookup order, including other executables
+on PATH. Queries use the current shell's state. An isolated helper does
+not load the parent session's Lisp functions.
+
+`command NAME [ARG...]` skips aliases, exported Lisp functions and automatic
+directory changes. Builtins retain precedence over external executables.
+Use an explicit pathname to bypass a builtin too. Use `command -- NAME`
+if the name starts with a dash.
+
+### Checking input
+
+- `dogesh --no-config -c 'command -v git'` skips startup config.lisp and
+  MCP configuration. It still inherits environment variables.
+- `dogesh --check -c 'echo ok && pwd'`, `dogesh --check FILE` and
+  `dogesh --check < FILE` check shell syntax without loading configuration,
+  starting commands, expanding substitutions or opening redirect targets.
+  Place flags before `-c`. Status 0 means accepted syntax, 1 indicates
+  an input read error and 2 indicates invalid syntax or arguments.
+- Diagnostics use one-based line and column numbers. The checker examines
+  skipped branches too. It cannot predict alias rewrites, dynamic arguments,
+  command availability or runtime failures.
+- See `help syntax` and `help compatibility` at the prompt.
+
 ### Batch input and compatibility
 
 - A standalone `(list)` runs in an isolated shell and writes directly to

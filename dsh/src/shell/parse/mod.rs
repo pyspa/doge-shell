@@ -30,6 +30,8 @@ use std::sync::Arc;
 use tracing::{debug, warn};
 
 mod arithmetic;
+mod check;
+pub(crate) use check::check_input;
 mod control;
 mod parameter;
 mod redirect;
@@ -179,6 +181,7 @@ pub(super) fn export_assignment(
 ) -> Option<(String, PlannedWord)> {
     // assemble_job removes one leading nopty before builtin dispatch.
     let command_index = usize::from(argv.first().is_some_and(|cmd| cmd == "nopty"));
+    let command_index = command_index + dsh_builtin::command_prefix_len(&argv[command_index..]);
     if argv.get(command_index).is_some_and(|cmd| cmd == "export") && word.source.contains('=') {
         plan_assignment(&word.source)
     } else {

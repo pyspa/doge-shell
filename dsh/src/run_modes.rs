@@ -23,9 +23,37 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tracing::debug;
 
-pub async fn run_shell() -> ExitCode {
-    let cli = Cli::parse();
+pub(crate) fn check_input(file: &Path, command: Option<&[String]>) -> ExitCode {
+    let (label, source) = match command {
+        Some([script]) if file == Path::new("-") => ("-c".into(), Ok(script.clone())),
+        Some(_) => {
+            eprintln!("dogesh: use --check [FILE] or --check -c TEXT");
+            return ExitCode::from(2);
+        }
+        None if file == Path::new("-") => ("stdin".into(), io::read_to_string(io::stdin())),
+        None => (file.display().to_string(), std::fs::read_to_string(file)),
+    };
+    let source = match source {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("dogesh: {label}: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match crate::shell::parse::check_input(&source, command.is_some()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{label}:{err}");
+            ExitCode::from(2)
+        }
+    }
+}
 
+pub async fn run_shell() -> ExitCode {
+    run_with_cli(Cli::parse()).await
+}
+
+pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
     // Internal re-exec helper (background builtins, isolated subshells).
     // Runs before everything: no config.lisp, no history, no MCP, no
     // notebook, no lifecycle activation. The helper is an execution detail
@@ -38,6 +66,10 @@ pub async fn run_shell() -> ExitCode {
             status: cli.internal_status_fd,
         };
         return crate::process::reexec::run_internal_helper(fds).await;
+    }
+
+    if let Some(file) = &cli.check {
+        return check_input(file, cli.command.as_deref());
     }
 
     // Handle subcommands
@@ -138,7 +170,7 @@ pub async fn run_shell() -> ExitCode {
     // Load config.lisp to initialize aliases, variables, and other settings
     // Enable startup mode to prevent blocking MCP server connections
     shell.environment.write().startup_mode = true;
-    {
+    if !cli.no_config {
         use dsh_builtin::effective_config::ConfigLoadStatus;
         let engine = shell.lisp_engine.borrow();
         if let Err(e) = engine.run_config_lisp()
@@ -155,7 +187,9 @@ pub async fn run_shell() -> ExitCode {
 
     if run_mode.needs_interactive_services() {
         // MCP connections and executable discovery are interactive services.
-        shell.reload_mcp_config();
+        if !cli.no_config {
+            shell.reload_mcp_config();
+        }
 
         // Prewarm executable names in the background for command prefix search.
         // The ticket binds both disk and live scan results to the PATH snapshot

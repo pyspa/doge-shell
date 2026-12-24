@@ -375,7 +375,8 @@ impl LispEngine {
     }
 
     pub fn is_export(&self, name: &str) -> bool {
-        if let Ok(Value::Lambda(l)) = self.run(name) {
+        // Looking up a command must never evaluate its name as Lisp source.
+        if let Some(Value::Lambda(l)) = self.env.borrow().get(&Symbol::from(name)) {
             l.export
         } else {
             false

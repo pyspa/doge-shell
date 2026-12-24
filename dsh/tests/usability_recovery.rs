@@ -589,3 +589,208 @@ fn doctor_display_uses_child_environment_without_changing_it() {
     assert_eq!(configured["details"]["status"], "configured");
     assert!(configured["details"]["suggestion"].is_null());
 }
+
+#[test]
+fn discovery_matches_alias_builtin_lisp_and_path_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config/dogesh/config.lisp");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        config,
+        r#"(alias "cd" "echo alias")
+(fn probe () (print "from-lisp"))"#,
+    )
+    .unwrap();
+    for bin in ["first", "second"] {
+        std::fs::create_dir(dir.path().join(bin)).unwrap();
+        for name in ["probe", "cd"] {
+            let file = dir.path().join(bin).join(name);
+            std::fs::write(&file, format!("#!/bin/sh\necho {bin}\n")).unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let out = run_with_env(
+        &dir,
+        &[
+            "-c",
+            "command -v cd probe; type -a cd probe; command cd . && /bin/echo ok; probe; command probe; command -v ./first/probe",
+        ],
+        &[("PATH".as_ref(), "first:second".as_ref())],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "alias cd='echo alias'\nprobe\ncd is aliased to 'echo alias'\ncd is a shell builtin\ncd is first/cd\ncd is second/cd\nprobe is an exported Lisp function\nprobe is first/probe\nprobe is second/probe\nok\nfrom-lisp\nfirst\n./first/probe\n"
+    );
+}
+
+#[test]
+fn no_config_and_check_skip_user_startup_and_check_never_executes() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config/dogesh/config.lisp");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, r#"(alias "hello" "echo loaded")"#).unwrap();
+    assert_eq!(command(&dir, "hello").stdout, b"loaded\n");
+    let clean = run(
+        &dir,
+        &["--no-config", "-c", "command -v hello || echo clean"],
+    );
+    assert!(clean.status.success(), "{clean:?}");
+    assert_eq!(clean.stdout, b"clean\n");
+    std::fs::write(config, "(unknown-fixture-function)").unwrap();
+    let valid = "echo $(echo sub > sub) > out; (echo group > group); cat <(echo proc > proc)";
+    let out = run(&dir, &["--check", "-c", valid]);
+    assert!(
+        out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
+        "{out:?}"
+    );
+    for name in ["sub", "out", "group", "proc"] {
+        assert!(!dir.path().join(name).exists());
+    }
+    std::fs::write(
+        dir.path().join("input.dsh"),
+        "echo ok\ncat <<EOF\necho body\nEOF\n",
+    )
+    .unwrap();
+    let bad = run(&dir, &["--check", "input.dsh"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let msg = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        msg.contains("input.dsh:2:5") && msg.contains("printf"),
+        "{msg}"
+    );
+    assert!(bad.stdout.is_empty());
+}
+
+#[test]
+fn check_stdin_and_compatibility_guidance() {
+    for (script, location, hint) in [
+        ("echo ok\n  set -eu\n", "2:7", "pipefail"),
+        ("echo ok\n  ! false\n", "2:3", "--allow-chat"),
+        ("echo ok\n!& task", "2:1", "interactive terminal"),
+        ("echo ok\n(foo) > f; (x) > g", "2:1", "standalone"),
+        ("echo ok\n(set -e)", "2:6", "pipefail"),
+        ("echo ok\nset -e \"$args\"", "2:5", "pipefail"),
+        ("echo ok\n(echo a) > out", "2:1", "standalone"),
+        ("echo ok\n  if true; then echo yes; fi\n", "2:3", "bash"),
+        ("echo ok\necho あ |\n", "2:8", "help syntax"),
+    ] {
+        let out =
+            common::run_dsh_with_input(["--check"], Some(script.as_bytes()), DEFAULT_CASE_TIMEOUT);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.stdout.is_empty() && msg.contains(location) && msg.contains(hint),
+            "{msg}"
+        );
+    }
+    let out = common::run_command("help syntax; help compatibility");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for item in [
+        "--check",
+        "--no-config",
+        "command -v",
+        "type -a",
+        "--allow-chat",
+        "pipefail",
+    ] {
+        assert!(text.contains(item), "{text}");
+    }
+}
+
+#[test]
+fn check_handles_continuations_without_creating_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(&dir, &["--check", "-c", "echo ok\n echo \\\n  ${#v}"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("-c:3:3:"),
+        "{out:?}"
+    );
+    let valid = run(
+        &dir,
+        &[
+            "--check",
+            "-c",
+            "echo '<<' $((2 << 1)) # <<END\nset -x KEY \"$value\"",
+        ],
+    );
+    assert!(valid.status.success(), "{valid:?}");
+    assert!(!dir.path().join("state/dogesh/debug.log").exists());
+}
+
+#[test]
+fn command_queries_preserve_status_and_only_report_executables() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("not-executable"), "text").unwrap();
+    let out = command(&dir, "command -v cd ./not-executable");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.stdout, b"cd\n");
+    assert!(out.stderr.is_empty());
+    let script = dir.path().join("exit-code");
+    std::fs::write(&script, "#!/bin/sh\nexit 42\n").unwrap();
+    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = command(
+        &dir,
+        "command -V cd; command -v cd | cat; command command -- ./exit-code",
+    );
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+    assert_eq!(out.stdout, b"cd is a shell builtin\ncd\n");
+}
+
+#[test]
+fn check_smart_pipe_uses_logical_lines_and_original_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    for text in ["| cat", "  | cat | cat", "|"] {
+        let out = run(&dir, &["--check", "-c", text]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let script = "echo hi\n  | cat > unseen\n  | echo あ &&\n  echo ok\n";
+    std::fs::write(dir.path().join("smart.dsh"), script).unwrap();
+    let out = run(&dir, &["--check", "smart.dsh"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!dir.path().join("unseen").exists());
+    let out =
+        common::run_dsh_with_input(["--check"], Some(script.as_bytes()), DEFAULT_CASE_TIMEOUT);
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+    let out = common::run_dsh_with_input(
+        ["--check"],
+        Some(b"echo hi\n  | cat <<EOF\n"),
+        DEFAULT_CASE_TIMEOUT,
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("stdin:2:9:"),
+        "{out:?}"
+    );
+    for invalid in ["|| cat", "|> cat"] {
+        let out = run(&dir, &["--check", "-c", invalid]);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+}
+
+#[test]
+fn command_pipeline_uses_builtin_policy_even_with_same_name_lisp() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config/dogesh/config.lisp");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(config, r#"(fn cd () (print "shadow"))"#).unwrap();
+    let out = command(&dir, "command cd . | cat");
+    assert!(
+        out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn check_chat_marker_only_at_the_start_of_a_logical_input() {
+    let dir = tempfile::tempdir().unwrap();
+    for text in [
+        "true || !echo test",
+        "echo ok; !echo test",
+        "| !echo test",
+        "echo \"!foo\"",
+    ] {
+        let out = run(&dir, &["--check", "-c", text]);
+        assert!(out.status.success(), "{out:?}");
+    }
+}

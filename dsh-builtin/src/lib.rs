@@ -24,6 +24,8 @@ mod ai_watch;
 
 pub mod agent;
 mod alias;
+mod discovery;
+pub use discovery::command_prefix_len;
 mod background;
 mod bg;
 mod blocks;
@@ -226,6 +228,7 @@ pub trait ShellProxy:
     + shell_capabilities::CommandBlockPairCapability
     + shell_capabilities::SavedEntryCapability
     + shell_capabilities::ProcessEnvironmentCapability
+    + shell_capabilities::CommandLookup
 {
     /// Initiates shell exit process
     fn exit_shell(&mut self);

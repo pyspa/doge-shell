@@ -19,6 +19,15 @@ pub struct Cli {
     )]
     pub command_args: Vec<String>,
 
+    /// Skip startup config.lisp and MCP configuration.
+    #[arg(long)]
+    pub no_config: bool,
+
+    /// Check syntax without startup or execution. Read FILE, stdin, or -c TEXT.
+    #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "-",
+          conflicts_with_all = ["lisp", "notebook", "allow_chat", "internal_exec_fd"])]
+    pub check: Option<PathBuf>,
+
     /// Allow leading ! chat shortcuts in -c commands and piped input.
     #[arg(long)]
     pub allow_chat: bool,
@@ -168,6 +177,8 @@ mod tests {
     #[test]
     fn run_mode_limits_interactive_services_to_interactive_and_notebook() {
         let base = Cli {
+            no_config: false,
+            check: None,
             allow_chat: false,
             command: None,
             command_args: Vec::new(),

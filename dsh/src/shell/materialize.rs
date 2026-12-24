@@ -153,17 +153,21 @@ fn build_stage_process(
     env_overrides: Vec<(String, String)>,
     execution_environment: crate::process::stage_environment::StageEnvironment,
 ) -> Result<JobProcess, CommandMaterializationFailure> {
+    let mut argv = argv;
+    let prefix = dsh_builtin::command_prefix_len(&argv);
+    argv.drain(..prefix);
     let cmd = argv[0].clone();
-    if !env_overrides.is_empty()
-        && (dsh_builtin::get_handler(&cmd).is_some() || shell.lisp_engine.borrow().is_export(&cmd))
-    {
+    let handler = dsh_builtin::get_handler(&cmd);
+    let lisp = prefix == 0 && handler.is_none() && shell.lisp_engine.borrow().is_export(&cmd);
+    if !env_overrides.is_empty() && (handler.is_some() || lisp) {
         return Err(CommandMaterializationFailure::builtin_env_prefix(&cmd));
     }
-    let stage = if let Some(handler) = dsh_builtin::get_handler(&cmd) {
+    let stage = if let Some(handler) = handler {
         StageProcess::Builtin(BuiltinProcess::new_handler(cmd, handler, argv))
-    } else if shell.lisp_engine.borrow().is_export(&cmd) {
+    } else if lisp {
         StageProcess::Builtin(BuiltinProcess::new(cmd, dsh_builtin::lisp::run, argv))
-    } else if argv.len() == 1
+    } else if prefix == 0
+        && argv.len() == 1
         && crate::dirs::is_dir(&cmd)
         && execution_environment
             .environment(&shell.environment)
@@ -258,7 +262,7 @@ pub(crate) fn assemble_job(
         job.has_process(),
         "assemble_job called with no runnable stage"
     );
-    super::pipeline_isolation::reject_session_bound_pipeline(&job, shell)?;
+    super::pipeline_isolation::reject_session_bound_pipeline(&job)?;
     Ok(job)
 }
 
@@ -323,6 +327,7 @@ async fn expand_stage(
     } else {
         &argv[..]
     };
+    let command = &command[dsh_builtin::command_prefix_len(command)..];
     if let [cmd, operands @ ..] = command
         && cmd == "set"
         && !host.environment.read().invocation().interactive

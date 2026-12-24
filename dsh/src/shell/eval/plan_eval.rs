@@ -159,7 +159,7 @@ async fn evaluate_foreground_list(
         // so `false && jobs &` stays silent. Pipelines already passed the
         // whole-pipeline preflight during materialization.
         if env == PlanEvaluationEnvironment::AsyncList
-            && let Err(failure) = reject_session_bound_background(&job, shell)
+            && let Err(failure) = reject_session_bound_background(&job)
         {
             let _ = ctx.write_stderr(&failure.message);
             last_exit_code = failure.exit_code;

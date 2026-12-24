@@ -8,6 +8,7 @@ mod external;
 
 mod agent_policy;
 mod command_blocks;
+mod command_lookup;
 mod effective_config;
 #[cfg(test)]
 mod effective_config_tests;

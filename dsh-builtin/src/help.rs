@@ -18,6 +18,23 @@ struct HelpTopic {
     related: &'static [&'static str],
 }
 
+const SYNTAX: &str = "syntax
+  dogesh --check [FILE]  Check a script or stdin without running it.
+  dogesh --check -c 'echo ok && pwd'
+  dogesh --no-config -c 'command -v git'  Skip config.lisp and MCP startup.
+  Use ; or a newline between commands, && and || for conditional execution.
+  Use | for text, |: for structured data, < for input and > or >> for output.
+  Use $(...) for command substitution and standalone (...) for an isolated group.
+  See help compatibility for differences from Bash.";
+
+const COMPATIBILITY: &str = "compatibility
+  command -v NAME reports the first match. type -a NAME lists all matches.
+  command NAME skips aliases, Lisp functions and automatic directory changes.
+  Use set -o pipefail for pipeline status. set -e and set -u are unsupported.
+  Use printf with a pipe or redirect a file instead of << or <<<.
+  Leading ! starts chat, not negation. Use --allow-chat before -c to opt in.
+  Use bash for Bash control statements and functions. See help syntax.";
+
 const KEY_SHORTCUTS: &str = concat!(
     "Default keyboard shortcuts\n\n",
     "  Ctrl+R              Search history\n",
@@ -359,6 +376,8 @@ fn help_output(args: &[String]) -> Result<String, String> {
         [flag] if flag == "-s" || flag == "--search" => {
             Err("--search requires a keyword".to_string())
         }
+        [query] if query == "syntax" => Ok(SYNTAX.into()),
+        [query] if query == "compatibility" => Ok(COMPATIBILITY.into()),
         [query] if query == "keys" => Ok(KEY_SHORTCUTS.to_string()),
         [query] => {
             if should_search_category(query) {
@@ -386,7 +405,7 @@ fn command_list_output() -> String {
     for (cmd, description) in commands {
         output.push_str(&format!("{:<16} {}\n", cmd, description));
     }
-    output.push_str("\nUse `help <command>` for details, `help keys` for keyboard shortcuts, or `help --search <keyword>` to search.\n");
+    output.push_str("\nUse `help syntax` or `help compatibility` for shell syntax, `help <command>` for details, `help keys` for keyboard shortcuts, or `help --search <keyword>` to search.\n");
     output
 }
 
@@ -489,6 +508,8 @@ fn help_usage() -> &'static str {
         "Examples:\n",
         "  help doctor\n",
         "  help keys\n",
+        "  help syntax\n",
+        "  help compatibility\n",
         "  help project\n",
         "  help --search ai\n",
     )

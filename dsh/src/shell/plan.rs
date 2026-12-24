@@ -140,6 +140,19 @@ pub struct PlannedCommand {
 }
 
 impl PlannedCommand {
+    /// Only a complete parenthesized command word denotes a group.
+    /// Parentheses inside argument words retain substitution semantics.
+    pub(crate) fn group(&self) -> Option<&ExecutionPlan> {
+        match self.argv.first()?.parts.as_slice() {
+            [WordPart::Substitution { substitution, .. }]
+                if substitution.kind == PlannedSubstitutionKind::Subshell =>
+            {
+                Some(&substitution.plan)
+            }
+            _ => None,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.argv.is_empty() && self.redirects.is_empty() && self.env_overrides.is_empty()
     }

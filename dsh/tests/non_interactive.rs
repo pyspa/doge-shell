@@ -318,3 +318,22 @@ fn script_stdin_resumes_after_a_child_reads_lines_and_part_of_a_line() {
         assert!(output.stderr.is_empty(), "{output:?}");
     }
 }
+
+#[test]
+fn unsupported_heredoc_stops_regular_file_input() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("script");
+    std::fs::write(&path, "cat <<'END'\necho BODY\nEND\necho AFTER\n").unwrap();
+    let output = common::run_dsh(
+        [
+            "-c",
+            "\"$0\" < \"$1\"",
+            env!("CARGO_BIN_EXE_dogesh"),
+            path.to_str().unwrap(),
+        ],
+        Duration::from_secs(5),
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported here-document"));
+}

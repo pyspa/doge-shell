@@ -43,7 +43,7 @@ does not guarantee entitlement. See [subscription details](../docs/design/ai/sub
 
 For a noninteractive request, set `AI_CHAT_PROVIDER=chatgpt_subscription` and
 `AI_CHAT_SUBSCRIPTION_MODEL=<catalog-slug>` in the invoking environment (or
-`config.lisp`), then run `dogesh -c '! hello'` after user-operated sign-in.
+`config.lisp`), then run `dogesh --allow-chat -c '! hello'` after user-operated sign-in.
 
 ### OpenCode Go / Zen
 

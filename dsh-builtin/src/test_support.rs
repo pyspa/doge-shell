@@ -971,3 +971,9 @@ impl crate::shell_capabilities::EffectiveConfigCapability for TestShellProxy {
         self.effective_config
     }
 }
+
+impl crate::shell_capabilities::CommandLookup for TestShellProxy {
+    fn command_matches(&self, _: &str, _: bool) -> Vec<crate::shell_capabilities::CommandMatch> {
+        Vec::new()
+    }
+}

@@ -146,6 +146,22 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
             ),
         ),
         // Core shell commands
+        (
+            "command",
+            new(
+                crate::discovery::query,
+                "Locate commands or bypass aliases and Lisp functions",
+                Reexec,
+            ),
+        ),
+        (
+            "type",
+            new(
+                crate::discovery::query,
+                "Describe command resolution",
+                Reexec,
+            ),
+        ),
         ("exit", new(exit, exit_description(), ParentSessionRequired)),
         ("cd", new(cd::command, cd::description(), Reexec)),
         (

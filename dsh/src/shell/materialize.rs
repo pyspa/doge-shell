@@ -153,17 +153,21 @@ fn build_stage_process(
     env_overrides: Vec<(String, String)>,
     execution_environment: crate::process::stage_environment::StageEnvironment,
 ) -> Result<JobProcess, CommandMaterializationFailure> {
+    let mut argv = argv;
+    let prefix = dsh_builtin::command_prefix_len(&argv);
+    argv.drain(..prefix);
     let cmd = argv[0].clone();
-    if !env_overrides.is_empty()
-        && (dsh_builtin::get_handler(&cmd).is_some() || shell.lisp_engine.borrow().is_export(&cmd))
-    {
+    let handler = dsh_builtin::get_handler(&cmd);
+    let lisp = prefix == 0 && handler.is_none() && shell.lisp_engine.borrow().is_export(&cmd);
+    if !env_overrides.is_empty() && (handler.is_some() || lisp) {
         return Err(CommandMaterializationFailure::builtin_env_prefix(&cmd));
     }
-    let stage = if let Some(handler) = dsh_builtin::get_handler(&cmd) {
+    let stage = if let Some(handler) = handler {
         StageProcess::Builtin(BuiltinProcess::new_handler(cmd, handler, argv))
-    } else if shell.lisp_engine.borrow().is_export(&cmd) {
+    } else if lisp {
         StageProcess::Builtin(BuiltinProcess::new(cmd, dsh_builtin::lisp::run, argv))
-    } else if argv.len() == 1
+    } else if prefix == 0
+        && argv.len() == 1
         && crate::dirs::is_dir(&cmd)
         && execution_environment
             .environment(&shell.environment)
@@ -258,7 +262,7 @@ pub(crate) fn assemble_job(
         job.has_process(),
         "assemble_job called with no runnable stage"
     );
-    super::pipeline_isolation::reject_session_bound_pipeline(&job, shell)?;
+    super::pipeline_isolation::reject_session_bound_pipeline(&job)?;
     Ok(job)
 }
 
@@ -316,6 +320,21 @@ async fn expand_stage(
             );
         }
     }
+    // Check the selected, expanded command (including aliases and quoted
+    // flags), before a later successful job can mask an unsupported mode.
+    let command = if argv.first().is_some_and(|cmd| cmd == "nopty") {
+        &argv[1..]
+    } else {
+        &argv[..]
+    };
+    let command = &command[dsh_builtin::command_prefix_len(command)..];
+    if let [cmd, operands @ ..] = command
+        && cmd == "set"
+        && !host.environment.read().invocation().interactive
+        && let Err(message) = dsh_builtin::validate_set_options(operands)
+    {
+        return Err(super::BatchInputError(format!("set: {message}")).into());
+    }
     let mut env_overrides = Vec::with_capacity(stage.env_overrides.len());
     // Assignments expand left to right, each seeing the earlier ones
     // (`X=a Y=$X`). The earlier values are only staged for expansion and
@@ -369,6 +388,23 @@ pub fn materialize_job<'a>(
 ) -> Pin<Box<dyn Future<Output = Result<MaterializeOutcome>> + 'a>> {
     Box::pin(async move {
         let mut resources = ExecutionResources::new();
+        if let [stage] = planned.stages.as_slice()
+            && let Some(body) = stage.group()
+        {
+            // Smart Pipe attaches its synthetic source after parsing.
+            if planned.pipeline_source.is_some() {
+                anyhow::bail!("syntax error: a group cannot receive a smart pipe");
+            }
+            let status = super::substitution::run_group(shell, ctx, body).await?;
+            return Ok(MaterializeOutcome::NoCommand(Box::new(
+                NoCommandMaterialization {
+                    assignments: Vec::new(),
+                    redirects: Vec::new(),
+                    last_command_substitution_status: Some(status),
+                    resources,
+                },
+            )));
+        }
         let mut expanded = Vec::with_capacity(planned.stages.len());
         let isolated = planned.stages.len() + usize::from(planned.pipeline_source.is_some()) >= 2;
         // Each stage starts from the same parent state; the runtime stays borrowed.

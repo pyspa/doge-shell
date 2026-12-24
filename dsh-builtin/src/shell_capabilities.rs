@@ -1,8 +1,7 @@
-//! Narrow capability boundaries for builtin implementations.
-//!
-//! [`crate::ShellProxy`] remains the public compatibility facade. Every proxy
-//! automatically implements these traits, while new builtin helpers and tests
-//! can depend on only the operations they actually need.
+//! Narrow builtin capabilities behind the [`crate::ShellProxy`] compatibility facade.
+
+mod command_lookup;
+pub use command_lookup::{CommandLookup, CommandMatch};
 
 use crate::chatgpt::McpManager;
 use crate::{CoreShellAction, ProxyFuture, ShellProxy};

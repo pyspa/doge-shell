@@ -125,3 +125,152 @@ echo $(words)
 status = 0
 stdout_contains = ["if for while"]
 stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.heredoc-stdin"
+class = "dogesh"
+mode = "interactive"
+script = """
+cat <<'END'
+echo BODY > body
+END
+echo AFTER
+"""
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+files = [{ path = "body", exists = false }]
+
+[[case]]
+id = "unsupported-control.strict-command"
+class = "dogesh"
+mode = "command"
+script = "set -euo pipefail; false | true; echo AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "unsupported-control.strict-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "set -e\nfalse\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "unsupported-control.bang-command"
+class = "dogesh"
+mode = "command"
+script = "! false"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["--allow-chat"]
+
+[[case]]
+id = "unsupported-control.bang-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "! false\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["--allow-chat"]
+
+[[case]]
+id = "unsupported-control.heredoc-leading-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "<<-END cat\necho BODY\nEND\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+
+[[case]]
+id = "unsupported-control.heredoc-command"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE; cat <<END\necho BODY\nEND"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+
+[[case]]
+id = "unsupported-control.shift-and-literals"
+class = "dogesh"
+mode = "interactive"
+script = """
+echo '<<END' "<<" $((2 << 2)) # <<TAG
+echo OK
+"""
+[case.expect]
+status = 0
+stdout_exact = "<<END << 8\nOK\n"
+stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.strict-expanded"
+class = "dogesh"
+mode = "command"
+script = "opt=-u; set $opt; echo AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "unsupported-control.strict-long"
+class = "dogesh"
+mode = "interactive"
+script = "set -o errexit\necho AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unknown option"]
+
+[[case]]
+id = "unsupported-control.skipped-strict-and-normal-failure"
+class = "dogesh"
+mode = "command"
+script = "false && set -e; false; echo OK; false || echo RECOVER; set -x KEY -e; echo VALUE:$KEY"
+[case.expect]
+status = 0
+stdout_exact = "OK\nRECOVER\nVALUE:-e\n"
+stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.bang-continuation"
+class = "dogesh"
+mode = "command"
+script = "\\\n  ! false; echo AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["--allow-chat"]
+
+[[case]]
+id = "unsupported-control.strict-group-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "(set -e)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "unsupported-control.strict-substitution-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "var=$(set -e)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]

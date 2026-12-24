@@ -389,3 +389,29 @@ fn input_stash_survives_an_intervening_command_on_owned_pty() {
     );
     assert_eq!(count(&shell.bytes, prompt), 3);
 }
+
+#[test]
+fn prompt_keeps_chat_and_rejects_heredoc_paste_as_one_input() {
+    let root = tempfile::tempdir().unwrap();
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell.master.write_all(b"! hello\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+    assert!(count(&shell.bytes, b"AI_CHAT_API_KEY") > 0);
+    assert_eq!(count(&shell.bytes, b"--allow-chat"), 0);
+    shell
+        .master
+        .write_all(b"\x1b[200~cat <<END\necho BODY > body\nEND\necho AFTER > after\x1b[201~\r")
+        .unwrap();
+    shell.pump(|b| count(b, prompt) == 3);
+    assert!(count(&shell.bytes, b"unsupported here-document") > 0);
+    assert!(!root.path().join("body").exists());
+    assert!(!root.path().join("after").exists());
+    shell.master.write_all(b"echo ok > recovered\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 4);
+    assert_eq!(
+        fs::read_to_string(root.path().join("recovered")).unwrap(),
+        "ok\n"
+    );
+}

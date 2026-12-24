@@ -549,20 +549,27 @@ fn late_stderr_to_regular_file_survives_parent_exit() {
 
 #[test]
 fn nested_async_child_survives_subshell_helper_exit() {
+    check_nested_child(false);
+}
+
+#[test]
+fn nested_async_child_keeps_command_substitution_capture_open() {
+    check_nested_child(true);
+}
+
+fn check_nested_child(capture: bool) {
     let _guard = common::serial_guard();
-    let mut parent = spawn_parent(
-        "( sleep 30 & echo $! > nested.pid; mkfifo sync.fifo; echo ready > subshell.ready; head -n 1 sync.fifo > /dev/null )",
-        Stdio::null(),
-        Stdio::null(),
+    let prefix = if capture { "out=$" } else { "" };
+    let command = format!(
+        "{prefix}( sleep 30 & echo $! > nested.pid; mkfifo sync.fifo; echo ready > subshell.ready; head -n 1 sync.fifo > /dev/null )"
     );
+    let mut parent = spawn_parent(&command, Stdio::null(), Stdio::null());
     // Handshake, not wall-clock: the subshell publishes the nested pid, then
     // blocks in `head` on the FIFO until this test sends one line. The
     // subshell therefore cannot exit before the explicit release below, so
     // the original-parent read is synchronized rather than inferred from a
-    // fixed observation window. The nested helper inherits the
-    // subshell's capture pipe, so the top shell's EOF wait legitimately
-    // lasts until the nested child goes away (pipe lifetime, not process
-    // waiting). The contract is that the nested async child outlives the
+    // fixed observation window. Only a command substitution gives the
+    // nested helper a capture pipe. In both cases the child outlives the
     // subshell helper. The identity of the process that adopts the orphan
     // is deliberately not part of this test: POSIX does not require PID 1,
     // and Linux child subreapers may become the new parent.
@@ -589,18 +596,25 @@ fn nested_async_child_survives_subshell_helper_exit() {
     );
     drop(release);
     survivor.assert_alive();
-    parent.assert_running(
-        "top shell must remain blocked until the nested capture writer is released",
-    );
-    // Releasing the nested child closes the last capture-pipe write end:
-    // the top shell then EOFs and exits 0 without any further wait.
+    if capture {
+        parent.assert_running(
+            "top shell must remain blocked until the nested capture writer is released",
+        );
+    } else {
+        // Standalone groups inherit stdout. No capture writer holds the
+        // top shell open after the group exits.
+        assert!(parent.wait_exit(Duration::from_secs(10)).success());
+        survivor.assert_alive();
+    }
     // Observe the group while the helper is known alive so the leak guard
     // below checks the real group even if group assumptions ever change.
     let nested_group = Pid::from_raw(pgid_of(nested).unwrap_or(nested.as_raw()));
     survivor.cleanup();
     poll_no_group_sleep(nested_group, Duration::from_secs(10));
-    let status = parent.wait_exit(Duration::from_secs(15));
-    assert!(status.success(), "parent must exit 0 after nested cleanup");
+    if capture {
+        let status = parent.wait_exit(Duration::from_secs(15));
+        assert!(status.success(), "parent must exit 0 after nested cleanup");
+    }
 }
 
 #[test]

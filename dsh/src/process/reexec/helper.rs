@@ -389,6 +389,20 @@ async fn run_helper_plan(
             report_status_byte(status_fd, b'D');
             Ok(130)
         }
+        Err(err) if err.is::<crate::shell::BatchInputError>() => {
+            // Synchronous callers must stop reading the enclosing script.
+            // An ordinary exit 1 (e.g. false) must remain recoverable.
+            eprintln!("dogesh: {err:#}");
+            if matches!(
+                plan_request.mode,
+                PlanExecMode::Subshell | PlanExecMode::CommandSubstitution
+            ) {
+                report_status_byte(status_fd, b'B');
+            } else {
+                report_status_byte(status_fd, b'A');
+            }
+            Ok(1)
+        }
         Err(err)
             if crate::shell::parameter_expand::is_parameter_expansion_error(&err)
                 || crate::shell::arithmetic::is_arithmetic_expansion_error(&err) =>

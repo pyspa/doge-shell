@@ -739,6 +739,31 @@ fn command_queries_preserve_status_and_only_report_executables() {
 }
 
 #[test]
+fn check_keeps_nested_quoted_lines_together() {
+    let grouped = b"echo \"$((echo one); echo two)\"\n| cat\necho \"$((echo one # don't\n); echo two)\"\n| cat\n";
+    let out = common::run_dsh_with_input(["--check"], Some(grouped), DEFAULT_CASE_TIMEOUT);
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+
+    let pid = b"echo \"$$(\"\n| cat\necho \"$${\"\n| cat\n";
+    let out = common::run_dsh_with_input(["--check"], Some(pid), DEFAULT_CASE_TIMEOUT);
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+
+    let script = "echo \"$(echo \"start\n! literal\nend\")\"\n";
+    let out =
+        common::run_dsh_with_input(["--check"], Some(script.as_bytes()), DEFAULT_CASE_TIMEOUT);
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+
+    let invalid = format!("{script}set -e\n");
+    let out =
+        common::run_dsh_with_input(["--check"], Some(invalid.as_bytes()), DEFAULT_CASE_TIMEOUT);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("stdin:4:5:"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn check_smart_pipe_uses_logical_lines_and_original_columns() {
     let dir = tempfile::tempdir().unwrap();
     for text in ["| cat", "  | cat | cat", "|", "| cat; (echo ok)"] {

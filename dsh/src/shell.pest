@@ -229,9 +229,12 @@ scan_heredoc = { "<<" }
 scan_operator = _{ scan_heredoc | ";" | "&" | "|" | "<" | ">" | ")" }
 scan_struct = _{ "|" ~ line_continuation* ~ ":" ~ (sp | line_continuation)* ~ linebreak? ~ (scan_lisp | struct_pipe_dsl)? }
 scan_lisp = _{ "(" ~ (scan_lisp | (!("(" | ")") ~ ANY))* ~ (")" | EOI) }
+// Consume both bytes of the PID special variable before considering a
+// substitution or parameter opener at the next dollar sign.
+scan_pid = _{ "$" ~ line_continuation* ~ "$" }
 scan_word = { scan_part+ }
 scan_part = _{
-    scan_arithmetic | scan_parameter | scan_substitution | scan_process
+    scan_pid | scan_arithmetic | scan_parameter | scan_substitution | scan_process
     | scan_group | scan_double | scan_single | scan_escape
     | (!(sp | NEWLINE | ";" | "&" | "|" | "<" | ">" | "(" | ")" | "$" | "\"" | "'" | "\\") ~ ANY)
     | "$" | "\\"
@@ -241,23 +244,30 @@ scan_substitution = { "$" ~ line_continuation* ~ "(" ~ scan_substitution_body ~ 
 scan_substitution_body = { scan_body }
 scan_process = { ("<" | ">") ~ line_continuation* ~ "(" ~ scan_body ~ (")" | EOI) }
 scan_group = { "(" ~ scan_body ~ (")" | EOI) }
-scan_single = _{ "'" ~ ("\\'" | (!"'" ~ ANY))* ~ ("'" | EOI) }
-scan_double = _{ "\"" ~ (scan_arithmetic | scan_quoted_parameter | scan_substitution
-    | scan_escape | (!"\"" ~ ANY))* ~ ("\"" | EOI) }
+// Continuation uses the entire quote span, including nested shell bodies.
+scan_unclosed_quote = { EOI }
+scan_single = { "'" ~ ("\\'" | (!"'" ~ ANY))* ~ ("'" | scan_unclosed_quote) }
+scan_double = { "\"" ~ (scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
+    | scan_escape | (!"\"" ~ ANY))* ~ ("\"" | scan_unclosed_quote) }
 scan_quoted_parameter = { "$" ~ line_continuation* ~ "{" ~ scan_quoted_parameter_contents ~ ("}" | EOI) }
-scan_quoted_parameter_contents = _{ (scan_arithmetic | scan_quoted_parameter | scan_substitution
+scan_quoted_parameter_contents = _{ (scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
     | scan_single | scan_double | scan_escape | (!"}" ~ ANY))* }
 scan_parameter = { "$" ~ line_continuation* ~ "{" ~ scan_parameter_tail }
 scan_parameter_tail = _{ scan_parameter_contents ~ ("}" | EOI) }
-scan_parameter_contents = _{ (scan_arithmetic | scan_parameter | scan_substitution
+scan_parameter_contents = _{ (scan_pid | scan_arithmetic | scan_parameter | scan_substitution
     | scan_process | (&subshell ~ scan_group) | scan_single | scan_double
     | scan_escape | (!"}" ~ ANY))* }
 scan_arithmetic_end = _{ ")" ~ line_continuation* ~ ")" }
-scan_arithmetic = { "$" ~ line_continuation* ~ "(" ~ line_continuation* ~ "("
-    ~ (scan_arithmetic | scan_quoted_parameter | scan_substitution
+// Resolve the ambiguous $(( prefix in execution order before accepting an
+// unfinished arithmetic expression. Otherwise a quote in a group comment
+// can swallow the rest of a complete command substitution up to EOI.
+scan_grouped_substitution = _{ &"$((" ~ !arithmetic_expansion ~ command_subst }
+scan_arithmetic = { !scan_grouped_substitution
+    ~ "$" ~ line_continuation* ~ "(" ~ line_continuation* ~ "("
+    ~ (scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
     | scan_single | scan_double | scan_escape | scan_arithmetic_paren
-    | (!scan_arithmetic_end ~ ANY))* ~ (scan_arithmetic_end | EOI) }
-scan_arithmetic_paren = _{ "(" ~ (scan_arithmetic | scan_quoted_parameter | scan_substitution
+    | (!")" ~ ANY))* ~ (scan_arithmetic_end | EOI) }
+scan_arithmetic_paren = _{ "(" ~ (scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
     | scan_single | scan_double | scan_escape | scan_arithmetic_paren
     | (!("(" | ")") ~ ANY))* ~ (")" | EOI) }
 

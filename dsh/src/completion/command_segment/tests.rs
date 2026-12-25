@@ -144,6 +144,16 @@ fn completion_scope_selects_only_live_command_substitution_bodies() {
             "echo $(echo $(one); rg --context-§)",
             Some("echo $(one); rg --context-"),
         ),
+        (
+            r#"echo "$(one)"$(rg --context-§)"tail""#,
+            Some("rg --context-"),
+        ),
+        (
+            r#"echo "$(echo "$(rg --context-§)")""#,
+            Some("rg --context-"),
+        ),
+        (r#"echo "$$(rg --context-§)""#, None),
+        (r#"echo "$$$(rg --context-§)""#, Some("rg --context-")),
         ("echo $(echo $(rg --context-§))", Some("rg --context-")),
         ("echo \"$\\\n(rg --context-§)\"", Some("rg --context-")),
         ("echo '$(rg --context-§", None),
@@ -165,6 +175,7 @@ fn completion_scope_selects_only_live_command_substitution_bodies() {
     for marked in [
         "echo $§(rg)",
         "echo $(rg)§",
+        r#"echo "$(rg)"tail§"#,
         "echo $((1+$(rg --context-§)))",
         "echo ${X:-$(rg --context-§)}",
         r#"echo "${X:-$(rg --context-§)}""#,

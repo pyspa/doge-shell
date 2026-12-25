@@ -584,3 +584,81 @@ script = "type -a cd; type dsh_missing_phase2"
 status = 1
 stdout_contains = ["cd is a shell builtin"]
 stderr_contains = ["dsh_missing_phase2"]
+
+[[case]]
+id = "simple-command.multiline-nested-quoted-substitution"
+class = "posix"
+mode = "interactive"
+script = '''
+echo "$(echo "start
+echo BODY > marker
+end")"
+echo AFTER
+'''
+[case.expect]
+status = 0
+stdout_exact = "start\necho BODY > marker\nend\nAFTER\n"
+stderr_exact = ""
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "simple-command.multiline-quoted-parameter-operand"
+class = "dogesh"
+mode = "interactive"
+script = '''
+echo "${DSH_UNSET_MULTILINE:-"start
+echo BODY > marker
+end"}"
+echo AFTER
+'''
+[case.expect]
+status = 0
+stdout_exact = "start\necho BODY > marker\nend\nAFTER\n"
+stderr_exact = ""
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "simple-command.quoted-pid-before-literal-openers"
+class = "dogesh"
+mode = "interactive"
+script = '''
+echo "$$("
+| cat
+echo "$${"
+| cat
+echo "$$$(echo "start
+end")"
+echo AFTER
+'''
+[case.expect]
+status = 0
+stdout_contains = ["(\n", "{\n", "start\nend\nAFTER\n"]
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.quoted-substitution-starting-with-group"
+class = "dogesh"
+mode = "interactive"
+script = '''
+echo "$((echo one); echo two)"
+| cat
+echo "$((1 + (2 * 3)))"
+'''
+[case.expect]
+status = 0
+stdout_exact = "one\ntwo\none\ntwo\n7\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.quoted-group-comment-before-smart-pipe"
+class = "dogesh"
+mode = "interactive"
+script = '''
+echo "$((echo one # don't
+); echo two)"
+| cat
+'''
+[case.expect]
+status = 0
+stdout_exact = "one\ntwo\none\ntwo\n"
+stderr_exact = ""

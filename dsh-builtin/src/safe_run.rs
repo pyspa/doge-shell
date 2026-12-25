@@ -391,6 +391,200 @@ fn deterministic_command_warning(command: &str) -> Option<&'static str> {
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SafeRunRequest {
+    full_command: String,
+    dispatch_command: String,
+    dispatch_argv: Vec<String>,
+}
+
+impl SafeRunRequest {
+    fn from_argv(argv: &[String]) -> Result<Self, String> {
+        if argv.len() < 2 {
+            return Err(
+                "Usage: safe-run <command> [args...]\n       safe-run -- <command-string>"
+                    .to_string(),
+            );
+        }
+
+        if argv[1] == "--" {
+            let full_command = argv[2..].join(" ");
+            if full_command.trim().is_empty() {
+                return Err("Usage: safe-run -- <command-string>".to_string());
+            }
+            return Ok(Self {
+                dispatch_command: full_command.clone(),
+                full_command,
+                dispatch_argv: Vec::new(),
+            });
+        }
+
+        Ok(Self {
+            full_command: argv[1..].join(" "),
+            dispatch_command: argv[1].clone(),
+            dispatch_argv: argv[2..].to_vec(),
+        })
+    }
+}
+
+fn inspect_and_run(
+    ctx: &Context,
+    proxy: &mut dyn ShellProxy,
+    client: &ChatGptClient,
+    full_command: &str,
+) -> ExitStatus {
+    let bold = "\x1b[1m";
+    let reset = "\x1b[0m";
+    let green = "\x1b[32m";
+    let red = "\x1b[31m";
+    let yellow = "\x1b[33m";
+    let cyan = "\x1b[36m";
+
+    // `capture_command` actually runs `full_command` (via `sh -c`) to collect
+    // its output - the same real execution as the dispatch below, just with
+    // stdout held back for review. It needs the same gate.
+    if !confirm_with_safety_guard(ctx, proxy, full_command) {
+        return ExitStatus::ExitedWith(1);
+    }
+
+    ctx.write_stderr("Capturing output for inspection...").ok();
+
+    // Capture the output
+    let (exit_code, stdout, stderr) = match proxy.capture_command(ctx, full_command) {
+        Ok(res) => res,
+        Err(e) => {
+            ctx.write_stderr(&format!("safe-run: Failed to capture output: {}", e))
+                .ok();
+            return ExitStatus::ExitedWith(1);
+        }
+    };
+
+    if !stderr.is_empty() {
+        ctx.write_stderr(&format!("\n--- STDERR ---\n{}", stderr))
+            .ok();
+    }
+
+    if stdout.is_empty() {
+        ctx.write_stderr(&format!("\n{yellow}--- No STDOUT captured ---{reset}"))
+            .ok();
+        ExitStatus::ExitedWith(exit_code)
+    } else {
+        // Initialize robust static analysis
+        let dangerous_patterns = [
+            ("rm -rf", "Recursive deletion"),
+            ("mkfs", "Filesystem formatting"),
+            ("dd if=", "Low-level disk access"),
+            (":(){ :|:& };:", "Fork bomb"),
+            ("chmod 777", "Insecure permissions"),
+            ("wget ", "Remote download"),
+            ("curl ", "Remote download"),
+            ("| sh", "Pipe to shell"),
+            ("| bash", "Pipe to shell"),
+            ("> /dev/sd", "Device overwriting"),
+            ("> /dev/nvme", "Device overwriting"),
+            ("mv /", "Root directory modification"),
+        ];
+
+        let mut static_warnings = Vec::new();
+        for (pattern, desc) in dangerous_patterns.iter() {
+            if stdout.contains(pattern) {
+                static_warnings.push(format!("Found '{}' ({})", pattern, desc));
+            }
+        }
+
+        // Byte slicing here panicked on any captured output whose 8000th byte
+        // landed inside a multi-byte character - a Japanese install script was
+        // enough. `truncate_middle` also keeps the tail, which is where a
+        // script hides what it actually does.
+        const PREVIEW_LIMIT: usize = 8000;
+        let preview = truncate_middle(&stdout, PREVIEW_LIMIT);
+
+        if !static_warnings.is_empty() {
+            ctx.write_stderr(&format!(
+                 "\n{yellow}[!] Static Analysis Warning: Potential dangerous patterns detected in content:{reset}",
+                 yellow=yellow, reset=reset
+             )).ok();
+            for warn in &static_warnings {
+                ctx.write_stderr(&format!(" - {}", warn)).ok();
+            }
+        }
+
+        ctx.write_stderr("\nAnalyzing captured content...").ok();
+
+        let system_prompt = r#"You are a code auditor. Analyze the following captured output (which might be a script intended for execution).
+Check for malicious code, backdoors, or dangerous operations.
+Format your response as valid JSON:
+{
+  "risk_level": "SAFE" | "CAUTION" | "DANGEROUS",
+  "explanation": "Concise analysis of the content"
+}
+"#;
+        let verdict = request_verdict(
+            proxy,
+            client,
+            system_prompt,
+            &format!("Analyze this content:\n```\n{}\n```", preview),
+        );
+        let risk = verdict.risk;
+        let explanation = verdict.explanation;
+
+        let risk_color = match risk.to_uppercase().as_str() {
+            "SAFE" => green,
+            "DANGEROUS" => red,
+            "CAUTION" => yellow,
+            _ => reset,
+        };
+
+        ctx.write_stderr(&format!(
+            "\n{cyan}--- Content Preview ({} chars) ---{reset}\n{}\n{cyan}--- End Preview ---{reset}",
+             preview.len(),
+             truncate_middle(&preview, 2000),
+             cyan=cyan, reset=reset
+        )).ok();
+
+        ctx.write_stderr(&format!(
+            "\n{bold}Content Analysis:{reset}\nRate: {}{}{reset}\nExplanation: {}",
+            risk_color, risk, explanation
+        ))
+        .ok();
+
+        let prompt_msg = if risk != "SAFE" {
+            format!(
+                "Content Risk: {}!!!!\nExecute {}release output to stdout{}?",
+                risk, cyan, reset
+            )
+        } else {
+            format!(
+                "Content Risk: SAFE.\nExecute {}release output to stdout{}?",
+                cyan, reset
+            )
+        };
+
+        match proxy.confirm_action(&prompt_msg) {
+            Ok(true) => {
+                if !stdout.is_empty() {
+                    // Through `ctx`, not the real stdout directly: a raw
+                    // `print!` here skipped the output observer and any
+                    // redirect/pipe target, so a captured, approved script's
+                    // output never reached `out`/`tm`, `OutputHistory`, or
+                    // `safe-run ... > file`. `write_stdout` appends its own
+                    // `\n`, so trim what `sh -c` already left on the end.
+                    ctx.write_stdout(stdout.trim_end_matches('\n')).ok();
+                }
+                ExitStatus::ExitedWith(exit_code)
+            }
+            Ok(false) => {
+                ctx.write_stderr("Aborted (output discarded).").ok();
+                ExitStatus::ExitedWith(1)
+            }
+            Err(e) => {
+                ctx.write_stderr(&format!("Error: {}", e)).ok();
+                ExitStatus::ExitedWith(1)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,199 +786,5 @@ mod tests {
             deterministic_command_warning("curl -o out.tar.gz https://x.test/a.tar.gz"),
             None
         );
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SafeRunRequest {
-    full_command: String,
-    dispatch_command: String,
-    dispatch_argv: Vec<String>,
-}
-
-impl SafeRunRequest {
-    fn from_argv(argv: &[String]) -> Result<Self, String> {
-        if argv.len() < 2 {
-            return Err(
-                "Usage: safe-run <command> [args...]\n       safe-run -- <command-string>"
-                    .to_string(),
-            );
-        }
-
-        if argv[1] == "--" {
-            let full_command = argv[2..].join(" ");
-            if full_command.trim().is_empty() {
-                return Err("Usage: safe-run -- <command-string>".to_string());
-            }
-            return Ok(Self {
-                dispatch_command: full_command.clone(),
-                full_command,
-                dispatch_argv: Vec::new(),
-            });
-        }
-
-        Ok(Self {
-            full_command: argv[1..].join(" "),
-            dispatch_command: argv[1].clone(),
-            dispatch_argv: argv[2..].to_vec(),
-        })
-    }
-}
-
-fn inspect_and_run(
-    ctx: &Context,
-    proxy: &mut dyn ShellProxy,
-    client: &ChatGptClient,
-    full_command: &str,
-) -> ExitStatus {
-    let bold = "\x1b[1m";
-    let reset = "\x1b[0m";
-    let green = "\x1b[32m";
-    let red = "\x1b[31m";
-    let yellow = "\x1b[33m";
-    let cyan = "\x1b[36m";
-
-    // `capture_command` actually runs `full_command` (via `sh -c`) to collect
-    // its output - the same real execution as the dispatch below, just with
-    // stdout held back for review. It needs the same gate.
-    if !confirm_with_safety_guard(ctx, proxy, full_command) {
-        return ExitStatus::ExitedWith(1);
-    }
-
-    ctx.write_stderr("Capturing output for inspection...").ok();
-
-    // Capture the output
-    let (exit_code, stdout, stderr) = match proxy.capture_command(ctx, full_command) {
-        Ok(res) => res,
-        Err(e) => {
-            ctx.write_stderr(&format!("safe-run: Failed to capture output: {}", e))
-                .ok();
-            return ExitStatus::ExitedWith(1);
-        }
-    };
-
-    if !stderr.is_empty() {
-        ctx.write_stderr(&format!("\n--- STDERR ---\n{}", stderr))
-            .ok();
-    }
-
-    if stdout.is_empty() {
-        ctx.write_stderr(&format!("\n{yellow}--- No STDOUT captured ---{reset}"))
-            .ok();
-        ExitStatus::ExitedWith(exit_code)
-    } else {
-        // Initialize robust static analysis
-        let dangerous_patterns = [
-            ("rm -rf", "Recursive deletion"),
-            ("mkfs", "Filesystem formatting"),
-            ("dd if=", "Low-level disk access"),
-            (":(){ :|:& };:", "Fork bomb"),
-            ("chmod 777", "Insecure permissions"),
-            ("wget ", "Remote download"),
-            ("curl ", "Remote download"),
-            ("| sh", "Pipe to shell"),
-            ("| bash", "Pipe to shell"),
-            ("> /dev/sd", "Device overwriting"),
-            ("> /dev/nvme", "Device overwriting"),
-            ("mv /", "Root directory modification"),
-        ];
-
-        let mut static_warnings = Vec::new();
-        for (pattern, desc) in dangerous_patterns.iter() {
-            if stdout.contains(pattern) {
-                static_warnings.push(format!("Found '{}' ({})", pattern, desc));
-            }
-        }
-
-        // Byte slicing here panicked on any captured output whose 8000th byte
-        // landed inside a multi-byte character - a Japanese install script was
-        // enough. `truncate_middle` also keeps the tail, which is where a
-        // script hides what it actually does.
-        const PREVIEW_LIMIT: usize = 8000;
-        let preview = truncate_middle(&stdout, PREVIEW_LIMIT);
-
-        if !static_warnings.is_empty() {
-            ctx.write_stderr(&format!(
-                 "\n{yellow}[!] Static Analysis Warning: Potential dangerous patterns detected in content:{reset}",
-                 yellow=yellow, reset=reset
-             )).ok();
-            for warn in &static_warnings {
-                ctx.write_stderr(&format!(" - {}", warn)).ok();
-            }
-        }
-
-        ctx.write_stderr("\nAnalyzing captured content...").ok();
-
-        let system_prompt = r#"You are a code auditor. Analyze the following captured output (which might be a script intended for execution).
-Check for malicious code, backdoors, or dangerous operations.
-Format your response as valid JSON:
-{
-  "risk_level": "SAFE" | "CAUTION" | "DANGEROUS",
-  "explanation": "Concise analysis of the content"
-}
-"#;
-        let verdict = request_verdict(
-            proxy,
-            client,
-            system_prompt,
-            &format!("Analyze this content:\n```\n{}\n```", preview),
-        );
-        let risk = verdict.risk;
-        let explanation = verdict.explanation;
-
-        let risk_color = match risk.to_uppercase().as_str() {
-            "SAFE" => green,
-            "DANGEROUS" => red,
-            "CAUTION" => yellow,
-            _ => reset,
-        };
-
-        ctx.write_stderr(&format!(
-            "\n{cyan}--- Content Preview ({} chars) ---{reset}\n{}\n{cyan}--- End Preview ---{reset}",
-             preview.len(),
-             truncate_middle(&preview, 2000),
-             cyan=cyan, reset=reset
-        )).ok();
-
-        ctx.write_stderr(&format!(
-            "\n{bold}Content Analysis:{reset}\nRate: {}{}{reset}\nExplanation: {}",
-            risk_color, risk, explanation
-        ))
-        .ok();
-
-        let prompt_msg = if risk != "SAFE" {
-            format!(
-                "Content Risk: {}!!!!\nExecute {}release output to stdout{}?",
-                risk, cyan, reset
-            )
-        } else {
-            format!(
-                "Content Risk: SAFE.\nExecute {}release output to stdout{}?",
-                cyan, reset
-            )
-        };
-
-        match proxy.confirm_action(&prompt_msg) {
-            Ok(true) => {
-                if !stdout.is_empty() {
-                    // Through `ctx`, not the real stdout directly: a raw
-                    // `print!` here skipped the output observer and any
-                    // redirect/pipe target, so a captured, approved script's
-                    // output never reached `out`/`tm`, `OutputHistory`, or
-                    // `safe-run ... > file`. `write_stdout` appends its own
-                    // `\n`, so trim what `sh -c` already left on the end.
-                    ctx.write_stdout(stdout.trim_end_matches('\n')).ok();
-                }
-                ExitStatus::ExitedWith(exit_code)
-            }
-            Ok(false) => {
-                ctx.write_stderr("Aborted (output discarded).").ok();
-                ExitStatus::ExitedWith(1)
-            }
-            Err(e) => {
-                ctx.write_stderr(&format!("Error: {}", e)).ok();
-                ExitStatus::ExitedWith(1)
-            }
-        }
     }
 }

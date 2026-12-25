@@ -4,17 +4,33 @@
 //! rather than decoded argv: quotes, escapes and runtime values are command
 //! data, and arguments/assignment names are not reserved-word positions.
 
+use crate::parser::check::SHELL_WHITESPACE;
 use crate::parser::{Rule, ShellParser};
 use anyhow::Result;
 use pest::Parser as _;
 use pest::iterators::{Pair, Pairs};
 
 pub(super) fn validate(input: &str, pairs: Pairs<'_, Rule>) -> Result<()> {
-    let Some(keyword) = pairs.flatten().find_map(|pair| keyword(&pair)) else {
+    let has_parens = input.contains('(');
+    let Some(message) = pairs.flatten().find_map(|pair| {
+        if let Some(keyword) = keyword(&pair) {
+            return Some(format!(
+                "syntax error: unsupported control keyword `{keyword}`"
+            ));
+        }
+        // The tolerant parser can stop at the name in "name()". Match
+        // against the original source, and only at command positions.
+        if has_parens
+            && pair.as_rule() == Rule::argv0
+            && ShellParser::parse(Rule::function_header, &input[pair.as_span().start()..]).is_ok()
+        {
+            return Some("syntax error: unsupported function definition".to_owned());
+        }
+        None
+    }) else {
         return Ok(());
     };
 
-    let message = format!("syntax error: unsupported control keyword `{keyword}`");
     if has_open_control(input) {
         return Err(crate::shell::BatchInputError(message).into());
     }
@@ -43,7 +59,7 @@ enum Block {
 // tolerant lexical view of the entire input. Quoted text, comments and
 // substitutions cannot supply a closing keyword for the surrounding script.
 fn has_open_control(input: &str) -> bool {
-    let Ok(mut scan) = ShellParser::parse(Rule::completion_scan, input) else {
+    let Ok(mut scan) = ShellParser::parse(Rule::control_scan, input) else {
         return true;
     };
     use Block::*;
@@ -104,7 +120,15 @@ fn has_open_control(input: &str) -> bool {
                 redirect = false;
             }
             Rule::completion_redirect => redirect = true,
-            Rule::completion_word if std::mem::take(&mut redirect) => {}
+            Rule::completion_word | Rule::function_header if std::mem::take(&mut redirect) => {}
+            Rule::function_header if command_start => {
+                // The body may start with another control header, or be a
+                // compound command on the next logical line.
+                let body = input[token.as_span().end()..].trim_start_matches(SHELL_WHITESPACE);
+                if body.is_empty() || body.starts_with('#') {
+                    return true;
+                }
+            }
             Rule::completion_word if command_start => {
                 // A condition or a body can start with another header.
                 match word {

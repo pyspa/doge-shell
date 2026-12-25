@@ -180,6 +180,12 @@ list_separator    =  { sequential_op | background_op | newline_op }
 // `command`, where an empty match would spin.
 assign_name         =  { (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 assignment          =  { assign_name ~ "=" ~ span? }
+// Strict validation only: an unsupported function header can precede a
+// compound command on the next line. Keep the editor grammar unchanged.
+control_scan = { (function_header | completion_item)* ~ EOI }
+// Bash also accepts unquoted command names such as backup-db and pkg.run.
+function_name = _{ !"#" ~ (!"=" ~ (word_char | glob_char | "{" | "}"))+ }
+function_header = { function_name ~ sp* ~ "(" ~ sp* ~ linebreak? ~ ")" }
 // Prefix assignments and redirects in any order, with an optional command
 // word after them. This covers `> file`, `FOO=bar > file`, and command-prefix
 // redirects such as `> file /bin/echo hello`, while plain `cmd args` still

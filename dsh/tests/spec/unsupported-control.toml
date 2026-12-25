@@ -274,3 +274,46 @@ script = "var=$(set -e)\necho AFTER\n"
 status = 1
 stdout_exact = ""
 stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "unsupported-control.function-body-is-not-a-command"
+class = "dogesh"
+mode = "interactive"
+script = "backup() # unused\n(echo BODY > marker)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.function-with-open-condition"
+class = "dogesh"
+mode = "interactive"
+script = "echo PREFIX > prefix; backup ( ) if false; then\necho BODY > marker\nfi\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+files = [{ path = "prefix", exists = false }, { path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.function-header-as-data"
+class = "dogesh"
+mode = "interactive"
+script = "echo 'backup()' # ignored()\necho \"backup ( )\"\n(echo AFTER)\n"
+[case.expect]
+status = 0
+stdout_exact = "backup()\nbackup ( )\nAFTER\n"
+stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.hyphenated-function-name"
+class = "dogesh"
+mode = "interactive"
+script = "backup-db()\n(echo BODY > marker)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+files = [{ path = "marker", exists = false }]

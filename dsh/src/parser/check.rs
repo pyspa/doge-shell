@@ -42,17 +42,33 @@ pub(crate) fn join_continued_lines(input: &str) -> Cow<'_, str> {
     Cow::Owned(joined)
 }
 
-/// Mask only grammar-recognized comments, retaining byte offsets and newlines.
-/// The lexical scan also handles unfinished editor input and nested shell bodies.
-fn without_comments(input: &str) -> Cow<'_, str> {
+/// Hide complete quoted words from delimiter and operator detection. Unlike
+/// comments they must remain non-whitespace, so e.g. `echo | ""` is complete.
+/// None means a quote is still open, even inside a nested expansion.
+fn continuation_source(input: &str) -> Option<Cow<'_, str>> {
     let Ok(pairs) = ShellParser::parse(Rule::comment_scan, input) else {
-        return Cow::Borrowed(input);
+        return Some(Cow::Borrowed(input));
     };
-    pairs
-        .into_iter()
-        .next()
-        .map(super::source_without_comments)
-        .unwrap_or(Cow::Borrowed(input))
+    let mut masked = None;
+    let mut covered = 0;
+    for pair in pairs.flatten() {
+        let fill = match pair.as_rule() {
+            Rule::scan_unclosed_quote => return None,
+            Rule::comment => b' ',
+            Rule::scan_single | Rule::scan_double => b'x',
+            _ => continue,
+        };
+        let span = pair.as_span();
+        if span.start() >= covered {
+            masked.get_or_insert_with(|| input.as_bytes().to_vec())[span.start()..span.end()]
+                .fill(fill);
+            covered = span.end();
+        }
+    }
+    Some(match masked {
+        Some(bytes) => Cow::Owned(String::from_utf8(bytes).expect("whole spans preserve UTF-8")),
+        None => Cow::Borrowed(input),
+    })
 }
 
 /// Checks if the input string is incomplete and more input is expected.
@@ -63,8 +79,10 @@ fn without_comments(input: &str) -> Cow<'_, str> {
 /// 4. The line ends with an operator that expects more input (|, &&, ||).
 pub fn is_incomplete_input(input: &str) -> bool {
     let joined = join_continued_lines(input);
-    let uncommented = without_comments(&joined);
-    let input = uncommented.as_ref();
+    let Some(masked) = continuation_source(&joined) else {
+        return true;
+    };
+    let input = masked.as_ref();
     let trimmed = input.trim_end_matches(SHELL_WHITESPACE);
     let mut quote_char = None;
     let mut in_backslash = false;
@@ -265,7 +283,11 @@ mod tests {
             };
             let execution_spans = spans(Rule::commands);
             assert_eq!(execution_spans, spans(Rule::comment_scan), "{input}");
-            let masked = without_comments(input);
+            let root = ShellParser::parse(Rule::comment_scan, input)
+                .unwrap()
+                .next()
+                .unwrap();
+            let masked = super::super::source_without_comments(root);
             assert_eq!(masked.len(), input.len());
             for (index, byte) in input.bytes().enumerate() {
                 if execution_spans
@@ -277,6 +299,49 @@ mod tests {
                     assert_eq!(masked.as_bytes()[index], byte);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn quoted_continuations_follow_nested_shell_tokens() {
+        for (head, tail) in [
+            (r#"echo "$(echo "start"#, r#"end")""#),
+            (r#"echo "${X:-"start"#, r#"end"}""#),
+            (r#"echo "$(echo 'a"b"#, r#"c')""#),
+            (r"echo 'it\'s", "done'"),
+            (r#"echo "$(echo "界[ |"#, r#") #")""#),
+        ] {
+            assert!(is_incomplete_input(head), "{head}");
+            let closed = format!("{head}\n{tail}");
+            assert!(!is_incomplete_input(&closed), "{closed}");
+            assert!(is_incomplete_input(&format!("{closed} && # next")));
+        }
+        assert!(!is_incomplete_input(r#"echo | "" # comment"#));
+    }
+
+    #[test]
+    fn pid_does_not_start_a_nested_expansion() {
+        for line in [
+            r#"echo "$$(""#,
+            r#"echo "$${""#,
+            r#"echo "${X:-$$(}""#,
+            "echo \"$\\\n$(\"",
+            r#"echo "$$$(echo "ok")""#,
+        ] {
+            assert!(!is_incomplete_input(line), "{line}");
+        }
+        assert!(is_incomplete_input(r#"echo "$$$(echo "start"#));
+    }
+
+    #[test]
+    fn arithmetic_and_grouped_substitutions_have_distinct_closers() {
+        for (head, tail) in [
+            (r#"echo "$((echo one); echo "start"#, r#"end")""#),
+            (r#"echo "$((1 + (2 * 3)"#, r#"))""#),
+            (r#"echo "$((2 << 1)"#, r#")""#),
+        ] {
+            assert!(is_incomplete_input(head), "{head}");
+            assert!(!is_incomplete_input(&format!("{head}{tail}")));
         }
     }
 

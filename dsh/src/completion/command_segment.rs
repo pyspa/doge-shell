@@ -150,6 +150,13 @@ fn scope_in_parts(pair: pest::iterators::Pair<'_, Rule>, cursor: usize) -> Compl
                     return scope_in_parts(part, cursor);
                 }
             }
+            // Quoting keeps the word together, but an embedded $(...) still
+            // has its own completion scope, even next to other word parts.
+            Rule::scan_double => match scope_in_parts(part, cursor) {
+                CompletionScope::Outer => {}
+                CompletionScope::Opaque => opaque = true,
+                body @ CompletionScope::Substitution(_) => return body,
+            },
             Rule::scan_substitution => {
                 let body = part
                     .into_inner()

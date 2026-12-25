@@ -48,7 +48,7 @@ pub(super) fn parse_parameter_expansion(
                 condition = cond;
                 action = act;
             }
-            Rule::parameter_word | Rule::quoted_parameter_word => {
+            Rule::parameter_word | Rule::quoted_parameter_word | Rule::diagnostic_word => {
                 // The error operators expand a diagnostic separately from
                 // the surrounding word, even inside double quotes.
                 let operand_quote = if action == ParameterAction::Error {
@@ -98,7 +98,9 @@ fn parse_parameter_word(
                     QuoteMode::Unquoted,
                 )?);
             }
-            Rule::parameter_expansion | Rule::quoted_parameter_expansion => {
+            Rule::parameter_expansion
+            | Rule::quoted_parameter_expansion
+            | Rule::diagnostic_parameter => {
                 parts.push(parse_parameter_expansion(part, ctx, quote)?);
             }
             Rule::s_quoted => {
@@ -180,7 +182,7 @@ fn parse_parameter_word(
                     tilde_candidate: false,
                 }));
             }
-            Rule::parameter_text => {
+            Rule::parameter_text | Rule::parameter_apostrophe | Rule::apostrophe_text => {
                 let raw = part.as_str().to_string();
                 parts.push(WordPart::Literal(PlannedLiteral {
                     text: raw.clone(),

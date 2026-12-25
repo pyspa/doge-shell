@@ -175,6 +175,7 @@ mod tests {
             ),
             ("echo a\\\\\\\nb", "echo a\\\\b"),
             ("echo a\\\n#tag", "echo a#tag"),
+            ("echo \"${NA\\\nME:-'a\\\nb'}\"", "echo \"${NAME:-'ab'}\""),
             ("echo x ${A:-#\\\nword}", "echo x ${A:-#word}"),
             ("echo \"$\\\n((1)\\\n)\"\\\n#tag", "echo \"$((1))\"#tag"),
         ] {
@@ -258,6 +259,8 @@ mod tests {
     #[test]
     fn comment_scan_matches_execution_grammar_and_preserves_offsets() {
         for input in [
+            "echo \"${X:-'$(echo x # comment\n)'}\" # tail",
+            "echo \"${X:?'$(echo x # literal)'}\" # tail",
             "echo 日本語 # \" ( \\",
             "echo a#b ''#c \"\"#d $X#e $(echo x)#f # tail",
             "X=#value echo $# ${#} # tail\necho NEXT",
@@ -316,6 +319,8 @@ mod tests {
             assert!(!is_incomplete_input(&closed), "{closed}");
             assert!(is_incomplete_input(&format!("{closed} && # next")));
         }
+        assert!(!is_incomplete_input(r#"echo "${X:-'a\'}""#));
+        assert!(is_incomplete_input(r#"echo "${X:-'a\'$(printf b)'}""#));
         assert!(!is_incomplete_input(r#"echo | "" # comment"#));
     }
 

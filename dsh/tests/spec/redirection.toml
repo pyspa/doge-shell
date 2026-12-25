@@ -30,6 +30,23 @@ stdout_exact = "keep\nnew\n"
 stderr_exact = ""
 
 [[case]]
+id = "redirection.quoted-default-keeps-apostrophes-in-target"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > report.txt
+echo new > "${DSH_REPORT:-'report.txt'}"
+'''
+
+[case.expect]
+status = 0
+stderr_exact = ""
+files = [
+  { path = "report.txt", content_exact = "keep\n" },
+  { path = "'report.txt'", content_exact = "new\n" },
+]
+
+[[case]]
 id = "redirection.truncate-then-write"
 class = "posix"
 mode = "command"

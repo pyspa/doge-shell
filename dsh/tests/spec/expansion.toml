@@ -159,6 +159,57 @@ stdout_exact = "[dir\\file]\n[dir\\file]\n[alt\\file]\n"
 stderr_exact = ""
 
 [[case]]
+id = "expansion.quoted-parameter-apostrophes-keep-expansions-active"
+class = "bash"
+mode = "command"
+script = '''
+X='two words'
+printf '[%s]\n' "${DSH_Q5:-'$X'}" "${DSH_Q5:-'cost $'}" "${X:+'$(printf hi)'}" "${DSH_Q5:-${DSH_Q6:-'a}b'}}"
+printf '[%s]\n' "${DSH_Q5:='assigned'}" "$DSH_Q5" ${DSH_Q6:-'$X'} "${X:-'$(echo bad > marker)'}"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "['two words']\n['cost $']\n['hi']\n['a}b']\n['assigned']\n['assigned']\n[$X]\n[two words]\n"
+stderr_exact = ""
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "expansion.quoted-default-trailing-backslash-before-apostrophe"
+class = "bash"
+mode = "command"
+script = '''printf '[%s]\n' "${DSH_Q8:-'a\'}" "${DSH_Q8:-'a\\'}" "${DSH_Q8:-'a\'$(printf b)}"'''
+
+[case.expect]
+status = 0
+stdout_exact = "['a\\']\n['a\\']\n['a\\'b]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.unpaired-apostrophe-rejects-entire-input"
+class = "dogesh"
+mode = "command"
+script = '''echo before > prefix; echo "${DSH_Q8:-'a\'$(echo bad > marker)'}"'''
+
+[case.expect]
+status = 1
+stderr_contains = ["syntax error"]
+files = [
+  { path = "prefix", exists = false },
+  { path = "marker", exists = false },
+]
+
+[[case]]
+id = "expansion.quoted-parameter-diagnostic-keeps-single-quoting"
+class = "dogesh"
+mode = "command"
+script = '''X=value; echo "${DSH_Q7:?'$X'}"'''
+
+[case.expect]
+status = 1
+stderr_contains = ["DSH_Q7: $X"]
+
+[[case]]
 id = "expansion.quoted-parameter-diagnostic-keeps-own-escape-rules"
 class = "dogesh"
 mode = "command"

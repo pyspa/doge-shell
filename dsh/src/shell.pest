@@ -39,7 +39,14 @@ parameter_operator =  { ":-" | ":=" | ":?" | ":+" | "-" | "=" | "?" | "+" }
 parameter_expansion = { "${" ~ parameter_name ~ parameter_operator ~ parameter_word? ~ "}" }
 // Double quotes also cover nested parameter operands. Bare parentheses,
 // <( and >( are text here. Only an explicit $(...) opens a shell body.
-quoted_parameter_expansion = { "${" ~ parameter_name ~ parameter_operator ~ quoted_parameter_word? ~ "}" }
+quoted_parameter_expansion = { "${" ~ parameter_name ~ (
+      &(":?" | "?") ~ parameter_operator ~ diagnostic_word?
+    | parameter_operator ~ quoted_parameter_word?
+) ~ "}" }
+// Error messages are expanded outside the surrounding double quotes. Keep
+// their single-quoted text opaque, including in nested default values.
+diagnostic_word = { (diagnostic_parameter | parameter_atom)+ }
+diagnostic_parameter = { "${" ~ parameter_name ~ parameter_operator ~ diagnostic_word? ~ "}" }
 // Operand text: any run that starts none of `$ " ' \` `}`. Spaces, `* ? [`,
 // `{`, `| & ; < > ( )` and newlines stay literal content here (they are only
 // separators at the top-level command layer). `\` starts an `escape_sequence`
@@ -47,7 +54,16 @@ quoted_parameter_expansion = { "${" ~ parameter_name ~ parameter_operator ~ quot
 // can recognize a following process substitution outside double quotes.
 parameter_text      = ${ word_dollar | (!("$" | "\"" | "'" | "\\" | "}") ~ ANY)+ }
 parameter_word        = { (parameter_expansion | proc_subst | subshell | parameter_atom)+ }
-quoted_parameter_word = { (quoted_parameter_expansion | parameter_atom)+ }
+// In "${x:-'...'}" both apostrophes are data. They pair for finding
+// the closing brace, but variables and substitutions inside stay active.
+quoted_parameter_word = { (quoted_apostrophes | quoted_parameter_atom)+ }
+quoted_parameter_atom = _{ quoted_parameter_expansion | !"'" ~ parameter_atom }
+quoted_apostrophes = _{ parameter_apostrophe ~ (apostrophe_text | quoted_parameter_atom)* ~ parameter_apostrophe }
+parameter_apostrophe = { "'" }
+// Match before escape_sequence: a final backslash or dollar is literal
+// and must leave the closing apostrophe available to both parsers.
+apostrophe_tail = _{ ("\\" | "$") ~ &"'" }
+apostrophe_text = { "}" | apostrophe_tail }
 parameter_atom = _{
       arithmetic_expansion
     | quoted
@@ -255,9 +271,23 @@ scan_unclosed_quote = { EOI }
 scan_single = { "'" ~ ("\\'" | (!"'" ~ ANY))* ~ ("'" | scan_unclosed_quote) }
 scan_double = { "\"" ~ (scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
     | scan_escape | (!"\"" ~ ANY))* ~ ("\"" | scan_unclosed_quote) }
-scan_quoted_parameter = { "$" ~ line_continuation* ~ "{" ~ scan_quoted_parameter_contents ~ ("}" | EOI) }
-scan_quoted_parameter_contents = _{ (scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
+// Keep line_continuation pairs visible to join_continued_lines, including
+// those inside the name (completion_ref_name is atomic).
+scan_quoted_parameter = { "$" ~ line_continuation* ~ "{" ~ (
+      line_continuation* ~ (ASCII_ALPHA | "_") ~ (line_continuation | var_name_char)* ~ scan_quoted_operand
+    | scan_quoted_parameter_contents
+) ~ ("}" | EOI) }
+scan_quoted_operand = _{
+      (":" ~ line_continuation*)? ~ "?" ~ scan_diagnostic_contents
+    | completion_parameter_operator ~ scan_quoted_parameter_contents
+}
+scan_diagnostic_contents = _{ (scan_pid | scan_arithmetic | scan_diagnostic_parameter | scan_substitution
     | scan_single | scan_double | scan_escape | (!"}" ~ ANY))* }
+scan_diagnostic_parameter = _{ "$" ~ line_continuation* ~ "{" ~ scan_diagnostic_contents ~ ("}" | EOI) }
+scan_quoted_parameter_part = _{ scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
+    | scan_double | scan_escape }
+scan_quoted_parameter_contents = _{ (scan_quoted_parameter_part | scan_apostrophes | (!"}" ~ ANY))* }
+scan_apostrophes = _{ "'" ~ (apostrophe_tail | scan_quoted_parameter_part | (!"'" ~ ANY))* ~ ("'" | scan_unclosed_quote) }
 scan_parameter = { "$" ~ line_continuation* ~ "{" ~ scan_parameter_tail }
 scan_parameter_tail = _{ scan_parameter_contents ~ ("}" | EOI) }
 scan_parameter_contents = _{ (scan_pid | scan_arithmetic | scan_parameter | scan_substitution
@@ -302,9 +332,9 @@ completion_ref_double = _{ "\"" ~ (completion_ref_quoted_parameter | completion_
 completion_ref_close_quote = { "\"" }
 completion_ref_dollar = _{ scan_arithmetic | scan_substitution | completion_ref_parameter | completion_ref_braced | scan_parameter
     | ("$" ~ line_continuation* ~ (invocation_special | special_var | ASCII_DIGIT)) | completion_ref_plain }
-completion_ref_parameter_start = _{ "$" ~ line_continuation* ~ "{" ~ line_continuation* ~ &parameter_name ~ completion_ref_name ~ completion_parameter_operator }
-completion_ref_parameter = { completion_ref_parameter_start ~ scan_parameter_contents ~ (completion_parameter_close | EOI) }
-completion_ref_quoted_parameter = { completion_ref_parameter_start ~ scan_quoted_parameter_contents ~ (completion_parameter_close | EOI) }
+completion_ref_parameter_head = _{ "$" ~ line_continuation* ~ "{" ~ line_continuation* ~ &parameter_name ~ completion_ref_name }
+completion_ref_parameter = { completion_ref_parameter_head ~ completion_parameter_operator ~ scan_parameter_contents ~ (completion_parameter_close | EOI) }
+completion_ref_quoted_parameter = { completion_ref_parameter_head ~ scan_quoted_operand ~ (completion_parameter_close | EOI) }
 completion_parameter_close = { "}" }
 completion_parameter_operator = _{ (":" ~ line_continuation* ~ ("-" | "=" | "?" | "+")) | parameter_operator }
 completion_ref_braced = { "$" ~ line_continuation* ~ "{" ~ completion_ref_name ~ ("}" | &("\"" ~ EOI) | EOI) }

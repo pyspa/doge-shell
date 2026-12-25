@@ -72,6 +72,32 @@ stdout_contains = ["hi", "MERGE:0"]
 stderr_exact = ""
 
 [[case]]
+id = "redirection.adjacent-process-substitution-keeps-literal-two"
+class = "bash"
+mode = "command"
+script = "echo keep > report.txt; echo 2>(echo report.txt) > args.txt"
+
+[case.expect]
+status = 0
+stderr_exact = ""
+files = [
+  { path = "report.txt", content_exact = "keep\n" },
+  { path = "args.txt", content_contains = ["2/dev/fd/"] },
+]
+
+[[case]]
+id = "redirection.spaced-subshell-remains-stderr-target"
+class = "dogesh"
+mode = "command"
+script = "echo first 2> (echo errors.txt) >&2; echo second 2>>errors.txt >&2"
+
+[case.expect]
+status = 0
+stdout_exact = ""
+stderr_exact = ""
+files = [{ path = "errors.txt", content_exact = "first\nsecond\n" }]
+
+[[case]]
 id = "redirection.both-to-file"
 class = "posix"
 mode = "command"

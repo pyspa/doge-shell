@@ -142,11 +142,13 @@ impl TokenUsage {
 
     /// Share of prompt tokens served from the provider's prefix cache.
     ///
-    /// `None` when the request reported no prompt tokens at all; callers
-    /// must render that as "unavailable", never as `0%`.
+    /// `None` when there are no prompt tokens or any cache count is unknown.
+    /// Callers must render that as "unavailable", never as `0%`.
     pub fn cache_hit_ratio(&self) -> Option<f64> {
-        (self.prompt_tokens > 0 && self.unknown_cached_requests == 0)
-            .then(|| self.cached_prompt_tokens as f64 / self.prompt_tokens as f64)
+        if self.prompt_tokens == 0 || self.unknown_cached_requests > 0 {
+            return None;
+        }
+        Some(self.cached_prompt_tokens as f64 / self.prompt_tokens as f64)
     }
 
     pub fn is_empty(&self) -> bool {

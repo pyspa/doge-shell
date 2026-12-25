@@ -433,6 +433,16 @@ pub fn kill_wait_jobs(shell: &mut Shell) -> Result<()> {
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct RecentJob {
+    #[serde(skip)]
+    finished: std::time::Instant,
+    pub(crate) command: String,
+    pub(crate) cwd: String,
+    pub(crate) exit_code: i32,
+    pub(crate) duration_ms: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FinalizeDrain, finalize_completed_job};
@@ -583,14 +593,4 @@ mod tests {
         assert_eq!(finalized.monitors[0].captured_output.as_slice(), payload);
         drop(writer);
     }
-}
-
-#[derive(serde::Serialize)]
-pub(crate) struct RecentJob {
-    #[serde(skip)]
-    finished: std::time::Instant,
-    pub(crate) command: String,
-    pub(crate) cwd: String,
-    pub(crate) exit_code: i32,
-    pub(crate) duration_ms: u64,
 }

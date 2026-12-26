@@ -13,7 +13,7 @@ fn background_sync_builtin_runs_through_reexec() {
     let out = tempfile::NamedTempFile::new().expect("temp output");
     let path = out.path().to_path_buf();
     drop(out);
-    let status = common::run_command(&format!("dirs > {} & sleep 2", path.display()));
+    let status = common::run_command(&format!("dirs > {} & wait $!", path.display()));
     assert!(status.status.success(), "command failed: {:?}", status);
     let written = fs::read_to_string(&path).expect("read helper output");
     assert!(
@@ -27,7 +27,7 @@ fn background_sync_builtin_runs_through_reexec() {
 fn background_async_builtin_uses_async_handler() {
     // `comp-gen` is an async builtin; `--help` is served by the async
     // implementation without touching the network or the filesystem.
-    let output = common::run_command("comp-gen --help & sleep 3");
+    let output = common::run_command("comp-gen --help & wait $!");
     assert!(output.status.success(), "command failed: {:?}", output);
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("Usage: comp-gen"),
@@ -38,7 +38,7 @@ fn background_async_builtin_uses_async_handler() {
 
 #[test]
 fn background_builtin_stdout_reaches_terminal() {
-    let output = common::run_command("dirs & sleep 2");
+    let output = common::run_command("dirs & wait $!");
     assert!(output.status.success(), "command failed: {:?}", output);
     assert!(
         !String::from_utf8_lossy(&output.stdout).trim().is_empty(),
@@ -50,7 +50,7 @@ fn background_builtin_stdout_reaches_terminal() {
 #[test]
 fn background_cd_does_not_change_parent_cwd() {
     let cwd = std::env::current_dir().expect("cwd");
-    let output = common::run_command("cd /tmp & sleep 1; pwd");
+    let output = common::run_command("cd /tmp & wait $! && pwd");
     assert!(output.status.success(), "command failed: {:?}", output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -61,7 +61,9 @@ fn background_cd_does_not_change_parent_cwd() {
 
 #[test]
 fn background_export_does_not_leak_into_parent() {
-    let output = common::run_command("export DSH_BG_ONLY_MARKER=xyz & sleep 1; echo done");
+    let output = common::run_command(
+        "export DSH_BG_ONLY_MARKER=xyz & wait $! && test -z \"$DSH_BG_ONLY_MARKER\" && echo done",
+    );
     assert!(output.status.success(), "command failed: {:?}", output);
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("done"),
@@ -124,7 +126,7 @@ fn terminal_bound_builtins_are_refused_before_handler_in_background() {
 
 #[test]
 fn pipeline_with_background_builtin_stage_works() {
-    let output = common::run_command("dirs | cat & sleep 2");
+    let output = common::run_command("dirs | cat & wait $!");
     assert!(output.status.success(), "command failed: {:?}", output);
     assert!(
         !String::from_utf8_lossy(&output.stdout).trim().is_empty(),
@@ -137,11 +139,10 @@ fn pipeline_with_background_builtin_stage_works() {
 /// helper's exit flows through `waitpid` into the canonical tree, and `jobs`
 /// reconciles (then drops) completed jobs before listing.
 ///
-/// An async launch never waits, so `jobs` runs after a foreground `sleep`
-/// that outlives the fast helper — no sleep-polling flakiness by design.
+/// Observe exit without calling `wait`, which would remove the job itself.
 #[test]
 fn background_reexec_builtin_leaves_job_table_after_completion() {
-    let output = common::run_command("dirs & sleep 1; jobs");
+    let output = common::run_command("dirs & sh tests/common/await-exit.sh $! && jobs");
     assert!(output.status.success(), "command failed: {:?}", output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -155,7 +156,7 @@ fn background_reexec_builtin_leaves_job_table_after_completion() {
 /// tree completion together empty the table.
 #[test]
 fn completed_background_builtin_pipeline_leaves_job_table() {
-    let output = common::run_command("dirs | cat & sleep 1; jobs");
+    let output = common::run_command("dirs | cat & sh tests/common/await-exit.sh $! && jobs");
     assert!(output.status.success(), "command failed: {:?}", output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(

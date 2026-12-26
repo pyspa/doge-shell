@@ -484,67 +484,68 @@ fn foreground_final_status_survives_detach() {
     survivor.cleanup();
 }
 
-#[test]
-fn late_file_side_effect_lands_after_parent_exit() {
+/// Release the async list only after observing parent exit. A slow parent
+/// cannot accidentally let the marker land before that observation.
+fn check_late_effect(
+    action: &str,
+    stdout: Stdio,
+    stderr: Stdio,
+    path: &std::path::Path,
+    needle: &str,
+) {
     let _guard = common::serial_guard();
-    let mut parent = spawn_parent(
-        "sleep 1 && printf done > marker & echo $! > async.pid",
-        Stdio::null(),
-        Stdio::null(),
+    let gate = release_gate("true");
+    let script = format!(
+        "sh {} && {action} & echo $! > async.pid",
+        dsh_types::text::shell_quote(&gate.path().to_string_lossy())
     );
-    let status = parent.wait_exit(Duration::from_secs(15));
-    assert!(status.success());
+    let mut parent = spawn_parent(&script, stdout, stderr);
+    assert!(parent.wait_exit(Duration::from_secs(15)).success());
     let helper = read_helper_pid(&parent.workdir, "async.pid");
     let mut survivor = SurvivingChild::new(helper, helper);
     survivor.assert_alive();
-    // The parent is gone, yet the helper body continues: the marker can
-    // only appear after the parent's exit was already observed above.
-    poll_file_contains(
-        &parent.workdir.join("marker"),
-        "done",
-        Duration::from_secs(15),
-    );
+    let output = parent.workdir.join(path);
+    if output.try_exists().unwrap() {
+        assert!(!std::fs::read_to_string(&output).unwrap().contains(needle));
+    }
+    std::fs::write(parent.workdir.join("release"), "").unwrap();
+    poll_file_contains(&output, needle, Duration::from_secs(15));
     survivor.cleanup();
+}
+
+#[test]
+fn late_file_side_effect_lands_after_parent_exit() {
+    check_late_effect(
+        "printf done > marker",
+        Stdio::null(),
+        Stdio::null(),
+        std::path::Path::new("marker"),
+        "done",
+    );
 }
 
 #[test]
 fn late_stdout_to_regular_file_survives_parent_exit() {
-    let _guard = common::serial_guard();
-    let out_path = std::env::temp_dir().join(format!("dsh-async-out-{}.txt", std::process::id()));
-    let out_file = std::fs::File::create(&out_path).expect("create stdout file");
-    let mut parent = spawn_parent(
-        "sleep 1 && printf LATE-OUT & echo $! > async.pid",
-        Stdio::from(out_file),
+    let output = tempfile::NamedTempFile::new().unwrap();
+    check_late_effect(
+        "printf LATE-OUT",
+        Stdio::from(output.reopen().unwrap()),
         Stdio::null(),
+        output.path(),
+        "LATE-OUT",
     );
-    let status = parent.wait_exit(Duration::from_secs(15));
-    assert!(status.success());
-    let helper = read_helper_pid(&parent.workdir, "async.pid");
-    let mut survivor = SurvivingChild::new(helper, helper);
-    survivor.assert_alive();
-    poll_file_contains(&out_path, "LATE-OUT", Duration::from_secs(15));
-    survivor.cleanup();
-    std::fs::remove_file(&out_path).ok();
 }
 
 #[test]
 fn late_stderr_to_regular_file_survives_parent_exit() {
-    let _guard = common::serial_guard();
-    let err_path = std::env::temp_dir().join(format!("dsh-async-err-{}.txt", std::process::id()));
-    let err_file = std::fs::File::create(&err_path).expect("create stderr file");
-    let mut parent = spawn_parent(
-        "sleep 1 && printf LATE-ERR >&2 & echo $! > async.pid",
+    let output = tempfile::NamedTempFile::new().unwrap();
+    check_late_effect(
+        "printf LATE-ERR >&2",
         Stdio::null(),
-        Stdio::from(err_file),
+        Stdio::from(output.reopen().unwrap()),
+        output.path(),
+        "LATE-ERR",
     );
-    let status = parent.wait_exit(Duration::from_secs(15));
-    assert!(status.success());
-    let helper = read_helper_pid(&parent.workdir, "async.pid");
-    let mut survivor = SurvivingChild::new(helper, helper);
-    survivor.assert_alive();
-    poll_file_contains(&err_path, "LATE-ERR", Duration::from_secs(15));
-    survivor.cleanup();
-    std::fs::remove_file(&err_path).ok();
 }
 
 #[test]
@@ -722,15 +723,35 @@ fn non_job_control_doubly_nested_substitution_group_ignores_sigint() {
     survivor.cleanup();
 }
 
+/// Bound the helper even if the harness fails before writing "release".
+fn release_gate(on_release: &str) -> tempfile::NamedTempFile {
+    use std::io::Write;
+    let mut gate = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        gate,
+        "i=0
+while [ ! -f release ] && [ $i -lt 500 ]; do
+    sleep 0.02
+    i=$((i+1))
+done
+[ -f release ] && {on_release}"
+    )
+    .unwrap();
+    gate
+}
+
 #[test]
 fn stdin_eof_releases_async_job_before_it_finishes() {
     use std::io::Write;
     let _guard = common::serial_guard();
     let (input, mut writer) = std::io::pipe().unwrap();
-    // The bounded wait also releases the helper if the harness fails early.
-    let mut gate = tempfile::NamedTempFile::new().unwrap();
-    gate.write_all(b"i=0\nwhile [ ! -f release ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\n[ -f release ] && echo done > marker\n").unwrap();
-    writeln!(writer, "sh '{}' &", gate.path().display()).unwrap();
+    let gate = release_gate("echo done > marker");
+    writeln!(
+        writer,
+        "sh {} &",
+        dsh_types::text::shell_quote(&gate.path().to_string_lossy())
+    )
+    .unwrap();
     drop(writer);
     let mut parent = spawn_parent_with_input(&[], input.into(), Stdio::null(), Stdio::null());
     assert!(parent.wait_exit(Duration::from_secs(5)).success());

@@ -7,11 +7,9 @@
 //!
 //! - [`process`]: [`process::DshTestProcess`] RAII handle plus the explicit
 //!   unlocked spawner (concurrency tests only).
-//! - [`contract`]: declarative TOML contract harness (Layer 1).
 
 #![allow(dead_code)]
 
-pub mod contract;
 pub mod process;
 
 use nix::unistd::Pid;

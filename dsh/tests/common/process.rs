@@ -324,6 +324,7 @@ pub(crate) fn wait_child_with_output_deadline(
     let mut status: Option<ExitStatus> = None;
     let mut stdout_eof = stdout.is_none();
     let mut stderr_eof = stderr.is_none();
+    let mut exit_backoff = Duration::from_millis(1);
 
     loop {
         if !stdout_eof {
@@ -364,8 +365,10 @@ pub(crate) fn wait_child_with_output_deadline(
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if stdout_eof && stderr_eof {
-            // Pipes are done but the primary lives on: no fd to poll.
-            std::thread::sleep(remaining.min(CAPTURE_POLL_SLICE));
+            // EOF often precedes a waitable exit by a fraction of a tick.
+            // Retry promptly, then back off if the child closed its fds early.
+            std::thread::sleep(remaining.min(exit_backoff));
+            exit_backoff = (exit_backoff * 2).min(CAPTURE_POLL_SLICE);
             continue;
         }
         poll_captures(
@@ -605,25 +608,4 @@ fn spawn_child(mut command: Command, input: Option<&str>) -> DshTestProcess {
 /// needed. Contracts still spell it `{{SH}}`, never hardcoded.
 pub fn sh_path() -> &'static str {
     "/bin/sh"
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn contract_env_pins_deterministic_keys() {
-        let temp = TempDir::new().expect("tempdir");
-        let env = contract_env(&temp);
-        let get = |key: &str| {
-            env.iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.clone())
-                .unwrap_or_else(|| panic!("missing {key}"))
-        };
-        assert_eq!(get("LC_ALL"), "C");
-        assert_eq!(get("TERM"), "dumb");
-        assert!(get("HOME").starts_with(temp.path().to_str().unwrap()));
-        assert!(!env.iter().any(|(k, _)| k == "PATH"));
-    }
 }

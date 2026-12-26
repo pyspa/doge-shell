@@ -317,3 +317,259 @@ status = 1
 stdout_exact = ""
 stderr_contains = ["syntax error"]
 files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.array-assignment"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE > before; names=(echo DATA > inside); echo AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error", "array assignment", "$("]
+files = [{ path = "before", exists = false }, { path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.export-array-nested"
+class = "dogesh"
+mode = "command"
+script = "echo $(command export names=(echo DATA > inside))"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.double-bracket"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE > before; [[ -d . ]] || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error", "[[", "test"]
+files = [{ path = "before", exists = false }]
+
+[[case]]
+id = "unsupported-control.compatibility-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "[[ -d . ]] || echo WRONG\necho AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["[[", "test"]
+
+[[case]]
+id = "unsupported-control.compatibility-data"
+class = "dogesh"
+mode = "command"
+script = """names=$(printf doge); echo "$names"; echo (printf hi); echo '[[' 'x=(printf a)' ']]'; x='(literal)'; echo "$x"; test -d . && echo OK"""
+[case.expect]
+status = 0
+stdout_exact = "doge\nhi\n[[ x=(printf a) ]]\n(literal)\nOK\n"
+stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.array-with-adjacent-text"
+class = "dogesh"
+mode = "command"
+script = "names=(echo DATA > inside)#comment"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.indexed-array"
+class = "dogesh"
+mode = "command"
+script = "names[1]=(echo DATA > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.double-bracket-negated"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE; ! [[ -d missing ]] && echo OK || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported [["]
+
+[[case]]
+id = "unsupported-control.double-bracket-timed"
+class = "dogesh"
+mode = "command"
+script = "time -p [[ -d . ]] || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported [["]
+
+[[case]]
+id = "unsupported-control.bracket-group"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE; [[( -d . ) ]] || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported [["]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.arithmetic-subscript"
+class = "dogesh"
+mode = "command"
+script = "a[1 + 1]=(echo BAD > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.append-prefix"
+class = "dogesh"
+mode = "command"
+script = "a+=1 b=(echo BAD > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.indexed-prefix"
+class = "dogesh"
+mode = "command"
+script = "a[0]=1 b=(echo BAD > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.timed-prefix"
+class = "dogesh"
+mode = "command"
+script = "time FOO=bar names=(echo BAD > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.empty-array"
+class = "dogesh"
+mode = "command"
+script = "names=()"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.empty-array-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "export names=()\necho WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+
+[[case]]
+id = "unsupported-control.empty-array-in-group"
+class = "dogesh"
+mode = "interactive"
+script = "(names=())\necho WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+
+[[case]]
+id = "unsupported-control.empty-array-in-substitution"
+class = "dogesh"
+mode = "interactive"
+script = "echo \"$(names=())\"\necho WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+
+[[case]]
+id = "unsupported-control.nested-subscript"
+class = "dogesh"
+mode = "command"
+script = "a[off[i]+1]=(echo DATA > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.bitwise-subscript"
+class = "dogesh"
+mode = "command"
+script = "a[1 & 1]=(echo DATA > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.indexed-assignment-before-array"
+class = "dogesh"
+mode = "command"
+script = "a[1 & 1]=ok names=(echo DATA > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.indexed-assignment"
+class = "dogesh"
+mode = "command"
+script = "a[0]=value || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+
+[[case]]
+id = "unsupported-control.command-substitution-in-index"
+class = "dogesh"
+mode = "command"
+script = "a[$(echo BAD > index; echo 1)]=ok names=(echo DATA > inside) || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }, { path = "index", exists = false }]
+
+[[case]]
+id = "unsupported-control.multiline-index-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "a[1 +\n1]=2 names=(echo DATA > inside) || echo WRONG\necho AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]

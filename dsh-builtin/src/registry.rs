@@ -241,6 +241,18 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
         ("abbr", new(abbr::command, abbr::description(), Reexec)),
         ("alias", new(alias::command, alias::description(), Reexec)),
         (
+            "unalias",
+            new(alias::unalias, "Remove command aliases", Reexec),
+        ),
+        (
+            "unset",
+            new(
+                export::unset,
+                "Remove shell variables and their export attributes",
+                Reexec,
+            ),
+        ),
+        (
             "export",
             new(export::command, export::description(), Reexec),
         ),

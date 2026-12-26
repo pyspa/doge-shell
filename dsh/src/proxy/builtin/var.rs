@@ -1,4 +1,4 @@
-//! Var and Read command handlers.
+//! Shell variable, alias removal and read command handlers.
 
 use crate::environment::variables::is_valid_shell_var_name;
 use crate::shell::Shell;
@@ -7,6 +7,29 @@ use dsh_types::{Context, ExitStatus};
 use std::fs::File;
 use std::io::Read as _;
 use std::os::unix::io::FromRawFd;
+
+pub(crate) fn execute_unalias(shell: &mut Shell, argv: &[String]) -> Result<()> {
+    let args = argv.get(1..).unwrap_or_default();
+    let names = match args {
+        [flag] if flag == "-a" => {
+            shell.environment.write().variable_state.alias.clear();
+            return Ok(());
+        }
+        [flag, names @ ..] if flag == "--" && !names.is_empty() => names,
+        [first, ..] if !first.starts_with('-') => args,
+        _ => anyhow::bail!("usage: unalias -a | unalias [--] NAME..."),
+    };
+    let mut env = shell.environment.write();
+    let missing: Vec<_> = names
+        .iter()
+        .filter(|name| env.variable_state.alias.remove(*name).is_none())
+        .map(|name| name.as_str())
+        .collect();
+    if !missing.is_empty() {
+        anyhow::bail!("not found: {}", missing.join(", "));
+    }
+    Ok(())
+}
 
 /// Execute the `var` builtin command.
 ///

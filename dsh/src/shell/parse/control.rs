@@ -10,7 +10,11 @@ use anyhow::Result;
 use pest::Parser as _;
 use pest::iterators::{Pair, Pairs};
 
-pub(super) fn validate(input: &str, pairs: Pairs<'_, Rule>) -> Result<()> {
+pub(super) fn validate(input: &str, pairs: Option<Pairs<'_, Rule>>) -> Result<()> {
+    if let Some((_, message)) = compatibility_issue(input, pairs.clone()) {
+        return Err(crate::shell::BatchInputError(format!("syntax error: {message}")).into());
+    }
+    let Some(pairs) = pairs else { return Ok(()) };
     let has_parens = input.contains('(');
     let Some(message) = pairs.flatten().find_map(|pair| {
         if let Some(keyword) = keyword(&pair) {
@@ -35,6 +39,153 @@ pub(super) fn validate(input: &str, pairs: Pairs<'_, Rule>) -> Result<()> {
         return Err(crate::shell::BatchInputError(message).into());
     }
     anyhow::bail!(message)
+}
+
+fn may_have_foreign_syntax(input: &str) -> bool {
+    input.contains("[[") || input.contains("=(") || input.contains("]=") || input.contains("]+=")
+}
+
+/// Only diagnose syntax at command and assignment positions. In particular,
+/// do not reinterpret data passed to echo, or the contents of quoted strings.
+pub(super) fn compatibility_issue(
+    input: &str,
+    pairs: Option<Pairs<'_, Rule>>,
+) -> Option<(usize, &'static str)> {
+    if !may_have_foreign_syntax(input) {
+        return None;
+    }
+    if let Some(pairs) = pairs {
+        let end = pairs.peek()?.as_span().end();
+        let issue = parsed_issue(input, pairs);
+        if issue.is_some() || end == input.len() {
+            return issue;
+        }
+    }
+    // An empty array can prevent its enclosing group or substitution
+    // from being parsed at all. The editor scanner still knows the body
+    // boundaries, without treating single-quoted data as shell source.
+    // Inspect each body once, never recursively re-enter error recovery.
+    ShellParser::parse(Rule::comment_scan, input)
+        .ok()?
+        .flatten()
+        .find_map(|part| {
+            let start = part.as_span().start();
+            let (base, body) = match part.as_rule() {
+                Rule::scan_substitution_body => (start, part.as_str()),
+                Rule::scan_process | Rule::scan_group => {
+                    let skip = part.as_str().find('(')? + 1;
+                    let body = &part.as_str()[skip..];
+                    (start + skip, body.strip_suffix(')').unwrap_or(body))
+                }
+                _ => return None,
+            };
+            if !may_have_foreign_syntax(body) {
+                return None;
+            }
+            let pairs = ShellParser::parse(Rule::commands, body).ok()?;
+            parsed_issue(body, pairs).map(|(at, message)| (base + at, message))
+        })
+}
+
+fn parsed_issue(input: &str, pairs: Pairs<'_, Rule>) -> Option<(usize, &'static str)> {
+    pairs
+        .flatten()
+        .filter(|p| p.as_rule() == Rule::simple_command)
+        .find_map(|command| command_issue(input, command))
+}
+
+fn command_issue(input: &str, command: Pair<'_, Rule>) -> Option<(usize, &'static str)> {
+    let mut words = Vec::new();
+    for part in command.into_inner() {
+        match part.as_rule() {
+            Rule::assignment => words.push(part),
+            Rule::argv0 | Rule::args => {
+                words.extend(part.into_inner().filter(|p| p.as_rule() == Rule::span));
+            }
+            _ => {}
+        }
+    }
+    let ctx = super::ParseContext::new();
+    let argv: Vec<_> = words
+        .iter()
+        .map(|word| {
+            let raw = word.as_str();
+            if word.as_rule() == Rule::span && raw.contains(['\'', '"', '\\']) && !raw.contains('(')
+            {
+                super::check::literal_word(word.clone(), &ctx).unwrap_or_else(|| raw.to_owned())
+            } else {
+                raw.to_owned()
+            }
+        })
+        .collect();
+
+    let mut declaration = false;
+    let mut index = 0;
+    while index < words.len() {
+        if !declaration {
+            index += super::check::command_index(&argv[index..]);
+        }
+        let word = words.get(index)?;
+        let offset = word.as_span().start();
+        let raw = word.as_str();
+        if raw.contains(['=', '['])
+            && let Ok(mut prefix) = ShellParser::parse(Rule::compat_assignment, &input[offset..])
+            && let Some(target) = prefix.next()
+        {
+            // The tolerant parser can end at '=' for an empty array. Check
+            // the source directly and consume every word of a subscript.
+            let value = offset + target.as_span().end();
+            if target.as_str().contains('[') {
+                return Some((
+                    offset,
+                    "unsupported array assignment to an indexed element; use a scalar variable or run the array code with bash",
+                ));
+            }
+            if input[value..].starts_with('(') {
+                return Some((
+                    offset,
+                    "unsupported array assignment NAME=(...); use NAME=$(...) for command substitution or run the array code with bash",
+                ));
+            }
+            while words
+                .get(index)
+                .is_some_and(|p| p.as_span().start() < value)
+            {
+                index += 1;
+            }
+            continue;
+        }
+        if declaration {
+            index += 1;
+            continue;
+        }
+        // Bash pipeline prefixes can repeat. Leading chat input has
+        // already been handled before entering the execution parser.
+        if raw == "[[" || raw.starts_with("[[(") {
+            return Some((
+                offset,
+                "unsupported [[ ... ]] conditional; use test or [ ... ] for simple tests, or run with bash",
+            ));
+        }
+        if raw == "time" {
+            index += 1;
+            for flag in ["-p", "--"] {
+                if words.get(index).is_some_and(|p| p.as_str() == flag) {
+                    index += 1;
+                }
+            }
+            continue;
+        }
+        declaration = matches!(
+            argv[index].as_str(),
+            "export" | "declare" | "typeset" | "local" | "readonly"
+        );
+        if raw != "!" && !declaration {
+            break;
+        }
+        index += 1;
+    }
+    None
 }
 
 pub(super) fn keyword(pair: &Pair<'_, Rule>) -> Option<&'static str> {
@@ -191,7 +342,7 @@ mod tests {
                 format!("echo $((1 + $({keyword})))"),
             ] {
                 let pairs = ShellParser::parse(Rule::commands, &input).expect("editor parse");
-                let err = validate(&input, pairs).expect_err(&input);
+                let err = validate(&input, Some(pairs)).expect_err(&input);
                 assert!(err.to_string().contains(&format!("`{keyword}`")), "{err}");
             }
             for input in [
@@ -229,6 +380,20 @@ mod tests {
             .alias
             .insert("if".into(), "echo hidden".into());
         parse_execution_plan("if false", environment).expect_err("raw syntax must win");
+    }
+
+    #[test]
+    fn ambiguous_syntax_is_rejected_after_alias_expansion() {
+        for replacement in ["[[ -d . ]] || echo wrong", "names=(printf doge)"] {
+            let environment = Environment::new();
+            environment
+                .write()
+                .variable_state
+                .alias
+                .insert("bad".into(), replacement.into());
+            let err = parse_execution_plan("bad", environment).expect_err(replacement);
+            assert!(err.to_string().contains("unsupported"), "{err}");
+        }
     }
 
     #[test]

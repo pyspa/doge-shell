@@ -158,6 +158,9 @@ pub(crate) struct InvocationParameters {
     /// Explicit invocation mode, not inferred from physical TTY capability.
     #[serde(default)]
     pub interactive: bool,
+    /// Keep history and diagnostics off disk, including in re-exec helpers.
+    #[serde(default)]
+    pub private: bool,
     pub argv0: String,
     pub positional: Vec<String>,
 }
@@ -166,6 +169,7 @@ impl Default for InvocationParameters {
     fn default() -> Self {
         Self {
             interactive: false,
+            private: false,
             argv0: "dogesh".into(),
             positional: Vec::new(),
         }
@@ -241,6 +245,14 @@ fn parse_z_exclude_from_vars(vars: &HashMap<String, String>) -> Vec<String> {
 impl Environment {
     pub(crate) fn invocation(&self) -> &InvocationParameters {
         &self.invocation
+    }
+
+    pub(crate) fn command_ledger_mode(&self) -> crate::history::CommandLedgerMode {
+        if self.invocation.private {
+            crate::history::CommandLedgerMode::Off
+        } else {
+            self.variable_state.command_ledger_mode
+        }
     }
 
     /// Create a new environment with default settings.
@@ -750,6 +762,7 @@ mod invocation_tests {
             let mut guard = env.write();
             guard.invocation = InvocationParameters {
                 interactive: true,
+                private: true,
                 argv0: "worker".into(),
                 positional: vec!["secret".into(), "".into()],
             };

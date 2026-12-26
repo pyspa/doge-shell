@@ -168,6 +168,10 @@ fn command_mode_queries_saved_history_without_recording_the_query() {
     assert_eq!(entries.as_array().unwrap().len(), 1, "{entries}");
     assert_eq!(entries[0]["entry"], "echo test-history-entry");
     assert_eq!(
+        report(&run(&dir, &["--private", "-c", "history --json"])),
+        serde_json::json!([])
+    );
+    assert_eq!(
         report(&command(&dir, "history --scope session --json")),
         serde_json::json!([])
     );
@@ -382,6 +386,10 @@ fn persistent_blocks_read_saved_events_without_recording_the_query() {
              ('failed', 1, 'human', 1, 7), ('newer', 2, 'fixture', 1, 0);",
         )
         .unwrap();
+    assert_eq!(
+        report(&run(&dir, &["--private", "-c", list])),
+        serde_json::json!([])
+    );
     let events = report(&command(&dir, list));
     assert_eq!(events.as_array().unwrap().len(), 2);
     assert_eq!(events[0]["command"], "newer");
@@ -825,4 +833,152 @@ fn check_chat_marker_only_at_the_start_of_a_logical_input() {
         let out = run(&dir, &["--check", "-c", text]);
         assert!(out.status.success(), "{out:?}");
     }
+}
+
+#[test]
+fn check_reports_ambiguous_shell_syntax_at_the_command_or_assignment() {
+    let dir = tempfile::tempdir().unwrap();
+    for (script, expected) in [
+        (
+            "echo 文; [[ -d . ]] || echo ELSE",
+            "1:9: syntax error: unsupported [[",
+        ),
+        (
+            "echo OK\nexport names=(printf doge)",
+            "2:8: syntax error: unsupported array",
+        ),
+        (
+            "false && names=(printf doge)",
+            "1:10: syntax error: unsupported array",
+        ),
+        (
+            "names+=(printf doge)",
+            "1:1: syntax error: unsupported array",
+        ),
+        (
+            "declare -a names=(printf doge)",
+            "1:12: syntax error: unsupported array",
+        ),
+        (
+            "'export' names=(printf doge)",
+            "1:10: syntax error: unsupported array",
+        ),
+        (
+            "names[1]=(printf doge)",
+            "1:1: syntax error: unsupported array",
+        ),
+        (
+            "names=(printf doge)#tail",
+            "1:1: syntax error: unsupported array",
+        ),
+        ("time -p [[ -d . ]]", "1:9: syntax error: unsupported [["),
+        ("true; ! [[ -d . ]]", "1:9: syntax error: unsupported [["),
+        ("echo x; [[( -d . ) ]]", "1:9: syntax error: unsupported [["),
+        ("a[1 + 1]=(echo x)", "1:1: syntax error: unsupported array"),
+        ("a+=1 b=(echo x)", "1:6: syntax error: unsupported array"),
+        ("(names=())", "1:2: syntax error: unsupported array"),
+        (
+            r#"echo "$(names=())""#,
+            "1:9: syntax error: unsupported array",
+        ),
+        ("cat <(names=())", "1:7: syntax error: unsupported array"),
+        (
+            "a[off[i]+1]=(echo x)",
+            "1:1: syntax error: unsupported array",
+        ),
+        ("a[1 & 1]=(echo x)", "1:1: syntax error: unsupported array"),
+        (
+            "a[$(true; echo 1)]=ok names=(x)",
+            "1:1: syntax error: unsupported array",
+        ),
+        (
+            "a[1 +\n1]=2 names=(x)",
+            "1:1: syntax error: unsupported array",
+        ),
+        (
+            "time FOO=bar names=()",
+            "1:14: syntax error: unsupported array",
+        ),
+    ] {
+        let output = run(&dir, &["--check", "-c", script]);
+        assert_eq!(output.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(err.contains(expected), "{err}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn unset_removes_inherited_values_and_invalidates_path_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("child.sh"),
+        r#"echo "child:${STARTUP_TEST-missing}""#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/bin/sh", dir.path().join("dogesh_fake_shell")).unwrap();
+    let output = run_with_env(
+        &dir,
+        &[
+            "-c",
+            r#"unset STARTUP_TEST
+echo "${STARTUP_TEST-missing}"
+/bin/sh child.sh
+command -v dogesh_fake_shell > /dev/null && echo found
+unset PATH
+command -v dogesh_fake_shell || echo gone"#,
+        ],
+        &[
+            (OsStr::new("STARTUP_TEST"), OsStr::new("old")),
+            (
+                OsStr::new("PATH"),
+                std::env::join_paths([
+                    dir.path(),
+                    std::path::Path::new("/bin"),
+                    std::path::Path::new("/usr/bin"),
+                ])
+                .unwrap()
+                .as_os_str(),
+            ),
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "missing\nchild:missing\nfound\ngone\n"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+#[test]
+fn private_mode_isolates_timing_and_logs_including_internal_helpers() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data/dogesh");
+    std::fs::create_dir_all(&data).unwrap();
+    let timing = data.join("timing.json");
+    std::fs::write(&timing, "saved statistics").unwrap();
+    let output = run_with_env(
+        &dir,
+        &[
+            "--private",
+            "--no-config",
+            "-c",
+            "echo $(printf private-test)",
+        ],
+        &[(OsStr::new("DOGESH_LOG"), OsStr::new("debug"))],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"private-test\n");
+    for script in ["timing --clear", "(timing --clear)"] {
+        let denied = run(&dir, &["-P", "-c", script]);
+        assert!(!denied.status.success(), "{denied:?}");
+        assert!(
+            String::from_utf8_lossy(&denied.stderr).contains("private"),
+            "{denied:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&timing).unwrap(), b"saved statistics");
+    assert!(!dir.path().join("state/dogesh/debug.log").exists());
+    assert!(!history_path(&dir).exists());
+    let conflict = run(&dir, &["--private", "--notebook", "record.md"]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(!dir.path().join("record.md").exists());
 }

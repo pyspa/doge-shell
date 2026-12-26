@@ -272,7 +272,11 @@ pub fn description() -> &'static str {
 ///   timing --frequent     - Show top 10 most frequent commands
 ///   timing --failures     - Show recently failed commands
 ///   timing --clear        - Clear all timing statistics
-pub fn command(ctx: &Context, argv: Vec<String>, _proxy: &mut dyn ShellProxy) -> ExitStatus {
+pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
+    if proxy.private_mode() {
+        let _ = ctx.write_stderr("timing: unavailable in private mode");
+        return ExitStatus::ExitedWith(1);
+    }
     // Load existing timing data
     let timing_file = match get_timing_file_path() {
         Some(path) => path,

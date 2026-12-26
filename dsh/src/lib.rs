@@ -164,13 +164,15 @@ pub fn lib_main() -> ExitCode {
         return run_modes::check_input(file, cli.command.as_deref());
     }
     let background_worker = cli.background_worker;
-    if !background_worker && let Err(err) = init_tracing() {
+    if !background_worker
+        && !cli.private
+        && let Err(err) = init_tracing()
+    {
         eprintln!("Failed to initialize tracing: {err}");
         return ExitCode::FAILURE;
     }
 
-    // Set up panic handler
-    install_panic_hook(background_worker);
+    install_panic_hook(background_worker, cli.private);
 
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
@@ -182,11 +184,17 @@ pub fn lib_main() -> ExitCode {
     rt.block_on(run_modes::run_with_cli(cli))
 }
 
-fn install_panic_hook(background_worker: bool) {
+fn install_panic_hook(background_worker: bool, private: bool) {
     if background_worker {
         std::panic::set_hook(Box::new(|_| {
             use std::io::Write;
             let _ = writeln!(std::io::stderr().lock(), "background worker failed");
+        }));
+    } else if private {
+        std::panic::set_hook(Box::new(|_| {
+            use std::io::Write;
+            let _ = crossterm::terminal::disable_raw_mode();
+            let _ = writeln!(std::io::stderr().lock(), "dogesh: panic in private mode");
         }));
     } else {
         setup_panic_handler();
@@ -201,12 +209,12 @@ mod panic_tests {
         use std::process::{Command, Stdio};
         const CHILD: &str = "DOGESH_TEST_PANIC_CHILD";
         if let Ok(mode) = std::env::var(CHILD) {
-            install_panic_hook(mode == "worker");
+            install_panic_hook(mode == "worker", mode == "private");
             assert!(std::thread::spawn(|| panic!("hook probe")).join().is_err());
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        for mode in ["worker", "shell"] {
+        for mode in ["worker", "private", "shell"] {
             for broken in [true, false] {
                 let mut cmd = Command::new(std::env::current_exe().unwrap());
                 cmd.args([
@@ -225,6 +233,10 @@ mod panic_tests {
                     cmd.stderr(Stdio::from(w));
                 }
                 let child = cmd.output().unwrap();
+                if mode == "private" {
+                    assert!(!root.path().join("dogesh/panic.log").exists());
+                    assert!(!root.path().join("dogesh/debug.log").exists());
+                }
                 assert!(
                     child.status.success(),
                     "{mode} broken={broken}: {:?}",
@@ -234,6 +246,8 @@ mod panic_tests {
                     let message = String::from_utf8_lossy(&child.stderr);
                     if mode == "worker" {
                         assert_eq!(message, "background worker failed\n");
+                    } else if mode == "private" {
+                        assert_eq!(message, "dogesh: panic in private mode\n");
                     } else {
                         assert!(
                             message.contains(

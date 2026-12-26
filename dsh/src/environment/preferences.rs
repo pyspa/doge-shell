@@ -57,19 +57,22 @@ impl Environment {
         self.completion_state.input_preferences.ai_backfill
     }
 
+    // Private invocations start with automatic sharing off. Enforce that at
+    // the setters too, since config.lisp can be reloaded during a session.
     /// Enable or disable AI suggestions.
     pub fn set_suggestion_ai_enabled(&mut self, enabled: bool) {
-        self.completion_state.input_preferences.ai_backfill = enabled;
+        self.completion_state.input_preferences.ai_backfill = enabled && !self.invocation.private;
     }
 
     /// Enable or disable auto-fix.
     pub fn set_auto_fix_enabled(&mut self, enabled: bool) {
-        self.completion_state.input_preferences.auto_fix = enabled;
+        self.completion_state.input_preferences.auto_fix = enabled && !self.invocation.private;
     }
 
     /// Enable or disable auto-notify.
     pub fn set_auto_notify_enabled(&mut self, enabled: bool) {
-        self.completion_state.input_preferences.auto_notify_enabled = enabled;
+        self.completion_state.input_preferences.auto_notify_enabled =
+            enabled && !self.invocation.private;
     }
 
     /// Set the auto-notify threshold.
@@ -91,7 +94,8 @@ impl Environment {
 
     /// Enable or disable AI command explanation.
     pub fn set_ai_explanation_enabled(&mut self, enabled: bool) {
-        self.completion_state.input_preferences.ai_explanation = enabled;
+        self.completion_state.input_preferences.ai_explanation =
+            enabled && !self.invocation.private;
     }
 
     /// Enable or disable the bottom-row status line.

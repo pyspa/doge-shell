@@ -19,9 +19,11 @@ Run `help` to browse built-ins, `help project` to inspect a command, or
 | `var` | Manage shell variables |
 | `read` | Read input into a variable |
 | `export` | Set export attribute for shell variables |
+| `unset` | Remove variables and their export attributes with `unset [-v] [--] NAME...` |
 | `add_path` | Add path to PATH environment variable |
 | `abbr` | Configure abbreviations |
 | `alias` | Configure command aliases |
+| `unalias` | Remove named aliases with `unalias [--] NAME...` or clear all aliases with `unalias -a` |
 | `comp-gen` | Generate or audit command completion JSON (`--stdout`, `--check`, `--audit`, `--list-dynamic-providers`) |
 | `output-gen` | Generate or audit `\|:` output-schemas (`--stdout`, `--force`, `--check`, `--audit`) |
 

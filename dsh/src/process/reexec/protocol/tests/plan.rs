@@ -314,6 +314,7 @@ fn invocation_plan_and_snapshot_roundtrip() {
     let env = crate::environment::Environment::new();
     env.write().invocation = crate::environment::InvocationParameters {
         interactive: false,
+        private: true,
         argv0: "worker".into(),
         positional: vec!["alpha".into(), "".into()],
     };

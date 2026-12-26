@@ -31,7 +31,18 @@ impl<'a> Repl<'a> {
                     std::path::PathBuf::from("/")
                 })
         });
-        let prompt = Prompt::new(current.clone(), "🐕 < ".to_string());
+        let private = shell.environment.read().invocation().private;
+        let mark = if private {
+            "[private] 🐕 < "
+        } else {
+            "🐕 < "
+        };
+        let prompt = Prompt::new(current.clone(), mark.to_string());
+        let timing = if private {
+            Arc::new(RwLock::new(command_timing::CommandTiming::new()))
+        } else {
+            command_timing::create_shared_timing()
+        };
 
         let prompt = Arc::new(RwLock::new(prompt));
         shell
@@ -182,7 +193,7 @@ impl<'a> Repl<'a> {
             state: ReplState::new(current.clone()),
             services: ReplServices::new(
                 ai_service,
-                command_timing::create_shared_timing(),
+                timing,
                 Arc::clone(&prompt),
                 Arc::clone(&envronment),
             ),

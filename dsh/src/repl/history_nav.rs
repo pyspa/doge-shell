@@ -115,12 +115,7 @@ impl<'a> Repl<'a> {
         };
 
         let entries = history.snapshot_entries(Self::HISTORY_PICKER_SNAPSHOT);
-        let ledger_mode = self
-            .shell
-            .environment
-            .read()
-            .variable_state
-            .command_ledger_mode;
+        let ledger_mode = self.shell.environment.read().command_ledger_mode();
         let base = crate::history::query_context(self.shell.session_id.clone());
         let picker = crate::history::picker::HistoryPicker::new(
             entries,

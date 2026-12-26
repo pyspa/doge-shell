@@ -1,6 +1,7 @@
 //! Narrow builtin capabilities behind the [`crate::ShellProxy`] compatibility facade.
 
 mod command_lookup;
+pub use crate::effective_config::EffectiveConfigCapability;
 pub use command_lookup::{CommandLookup, CommandMatch};
 
 use crate::chatgpt::McpManager;
@@ -479,17 +480,6 @@ pub trait JobControlCapability {
     fn wait_for_jobs(&mut self, ctx: &Context, argv: Vec<String>) -> Result<i32>;
     /// Status-bearing `fg` core (not `CoreShellAction`'s `Result<()>` shape).
     fn foreground_job(&mut self, ctx: &Context, argv: Vec<String>) -> Result<i32>;
-}
-
-/// Read-only finite runtime configuration; explicit implementations must report
-/// unavailable state as `None` rather than fabricate defaults.
-/// A supertrait bound keeps the frozen facade method count unchanged.
-pub trait EffectiveConfigCapability {
-    fn effective_config(&self) -> Option<crate::effective_config::EffectiveConfig>;
-
-    fn config_load_report(&self) -> Option<crate::effective_config::ConfigLoadReport> {
-        None
-    }
 }
 
 /// POSIX `set -o` / `set +o` option state owned by the shell core.

@@ -42,3 +42,37 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
 pub fn description() -> &'static str {
     "Set export attribute for shell variables"
 }
+
+pub(crate) fn unset(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
+    let mut names = &argv[1..];
+    if let [flag] = names
+        && matches!(flag.as_str(), "-h" | "--help")
+    {
+        return ExitStatus::ExitedWith(i32::from(
+            ctx.write_stdout("Usage: unset [-v] [--] NAME...").is_err(),
+        ));
+    }
+    if names.first().is_some_and(|s| s == "-v") {
+        names = &names[1..];
+    }
+    if names.first().is_some_and(|s| s == "--") {
+        names = &names[1..];
+    } else if let Some(flag) = names.first().filter(|s| s.starts_with('-')) {
+        let _ = ctx.write_stderr(&format!("unset: unsupported option: {flag}"));
+        return ExitStatus::ExitedWith(1);
+    }
+    if names.is_empty() {
+        let _ = ctx.write_stderr("Usage: unset [-v] [--] NAME...");
+        return ExitStatus::ExitedWith(1);
+    }
+    let mut failed = false;
+    for name in names {
+        if dsh_types::shell_variable::is_valid_shell_var_name(name) {
+            proxy.unset_env_var(name);
+        } else {
+            let _ = ctx.write_stderr(&format!("unset: invalid variable name: {name:?}"));
+            failed = true;
+        }
+    }
+    ExitStatus::ExitedWith(i32::from(failed))
+}

@@ -54,6 +54,43 @@ pub struct CapturedSubstitution {
     pub exit_code: i32,
 }
 
+/// A captured word must survive both UTF-8 decoding and conversion to argv.
+/// Relay these failures through synchronous helpers so a caller cannot use
+/// an empty or partially written filename in place of the failed expansion.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum InvalidSubstitutionOutput {
+    NonUtf8,
+    Nul,
+}
+
+impl InvalidSubstitutionOutput {
+    pub(crate) fn verdict(self) -> u8 {
+        match self {
+            Self::NonUtf8 => b'U',
+            Self::Nul => b'N',
+        }
+    }
+
+    fn from_verdict(byte: u8) -> Option<Self> {
+        match byte {
+            b'U' => Some(Self::NonUtf8),
+            b'N' => Some(Self::Nul),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for InvalidSubstitutionOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NonUtf8 => "command substitution output contains invalid UTF-8",
+            Self::Nul => "command substitution output contains a NUL byte",
+        })
+    }
+}
+
+impl std::error::Error for InvalidSubstitutionOutput {}
+
 /// Run a command-substitution body in a helper and capture its stdout.
 ///
 /// Returns the raw output plus the helper's actual shell exit code; the
@@ -209,9 +246,15 @@ fn run_subshell<'a>(
             }
         };
 
-        Ok(CapturedSubstitution {
-            stdout: String::from_utf8_lossy(&output).to_string(),
-            exit_code,
-        })
+        if let Some(err) = InvalidSubstitutionOutput::from_verdict(verdict) {
+            return Err(err.into());
+        }
+        // Validate only after draining and reaping the helper. A standalone
+        // group inherited its stdout directly and leaves this buffer empty.
+        let stdout = String::from_utf8(output).map_err(|_| InvalidSubstitutionOutput::NonUtf8)?;
+        if stdout.contains('\0') {
+            return Err(InvalidSubstitutionOutput::Nul.into());
+        }
+        Ok(CapturedSubstitution { stdout, exit_code })
     })
 }

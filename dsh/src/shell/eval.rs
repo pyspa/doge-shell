@@ -281,9 +281,10 @@ pub async fn eval_str(
                 }
                 Err(err)
                     if crate::shell::parameter_expand::is_parameter_expansion_error(&err)
-                        || crate::shell::arithmetic::is_arithmetic_expansion_error(&err) =>
+                        || crate::shell::arithmetic::is_arithmetic_expansion_error(&err)
+                        || err.is::<super::substitution::InvalidSubstitutionOutput>() =>
                 {
-                    // Fatal `${VAR:?}` / `$((...))` expansion: publish logical status 1,
+                    // Fatal word expansion: publish logical status 1,
                     // abort the current evaluation (no `||` continuation),
                     // and return for one user-facing diagnostic.
                     publish_exit_status(shell, 1);

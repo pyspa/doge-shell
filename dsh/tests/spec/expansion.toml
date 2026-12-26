@@ -913,11 +913,11 @@ stderr_exact = ""
 id = "expansion.named-case-classes-match-unicode-filenames"
 class = "dogesh"
 mode = "command"
-script = "touch é É; printf '<%s>\\n' [[:lower:]] [[:upper:]]"
+script = "touch é Ω; printf '<%s>\\n' [[:lower:]] [[:upper:]]"
 
 [case.expect]
 status = 0
-stdout_exact = "<é>\n<É>\n"
+stdout_exact = "<é>\n<Ω>\n"
 stderr_exact = ""
 
 [[case]]

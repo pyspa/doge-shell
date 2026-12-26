@@ -899,6 +899,28 @@ stdout_exact = "日1\nい1 う2\nい1 う2 日1\n"
 stderr_exact = ""
 
 [[case]]
+id = "expansion.named-letter-classes-match-unicode-filenames"
+class = "dogesh"
+mode = "command"
+script = "touch あ か; printf '<%s>\\n' [[:alpha:]] [[:alnum:]] [[:lower:]]"
+
+[case.expect]
+status = 0
+stdout_exact = "<あ>\n<か>\n<あ>\n<か>\n<[[:lower:]]>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.named-case-classes-match-unicode-filenames"
+class = "dogesh"
+mode = "command"
+script = "touch é É; printf '<%s>\\n' [[:lower:]] [[:upper:]]"
+
+[case.expect]
+status = 0
+stdout_exact = "<é>\n<É>\n"
+stderr_exact = ""
+
+[[case]]
 id = "expansion.source-escapes-in-patterns"
 class = "bash"
 mode = "command"

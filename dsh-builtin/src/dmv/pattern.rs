@@ -87,6 +87,18 @@ mod tests {
     }
 
     #[test]
+    fn named_letter_classes_select_unicode_names() {
+        let alpha = parse_pattern("[[:alpha:]]").unwrap();
+        let alnum = parse_pattern("[[:alnum:]]").unwrap();
+        assert!(alpha.is_match("あ"));
+        assert!(alnum.is_match("あ"));
+        assert!(alnum.is_match("3"));
+        assert!(!alpha.is_match("3"));
+        assert!(parse_pattern("[[:lower:]]").unwrap().is_match("é"));
+        assert!(parse_pattern("[[:upper:]]").unwrap().is_match("É"));
+    }
+
+    #[test]
     fn nested_parentheses_are_literal_inside_a_capture() {
         let regex = parse_pattern("(*)-(a(b)c)").unwrap();
         let captures = regex.captures("name-a(b)c").unwrap();

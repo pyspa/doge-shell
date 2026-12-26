@@ -21,8 +21,6 @@ use anyhow::Result;
 use crossterm::event::{EnableBracketedPaste, KeyEvent};
 use crossterm::queue;
 use crossterm::terminal::{self, disable_raw_mode, enable_raw_mode};
-#[cfg(test)]
-use futures::StreamExt;
 
 use nix::sys::termios::{Termios, tcgetattr};
 use nix::unistd::tcsetpgrp;
@@ -34,8 +32,6 @@ use std::os::fd::BorrowedFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-#[cfg(test)]
-use tokio::time::{Instant as TokioInstant, MissedTickBehavior, interval_at};
 use tracing::{debug, warn};
 
 /// Cap on captured command output forwarded by `|>` to the chat runtime.

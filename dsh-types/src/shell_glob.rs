@@ -57,21 +57,6 @@ pub fn push_bracket_expression(
             }
             break;
         }
-        if member == '\\' {
-            quoted_class = true;
-            let literal = chars.next().ok_or("missing class member")?;
-            pattern.push_str(&regex::escape(&literal.to_string()));
-            first = false;
-            range_end = false;
-            continue;
-        }
-        // In [--9] the first hyphen is the lower endpoint and
-        // the second is the operator. A trailing '-' is literal.
-        if member == '-' && !first && !range_end && chars.peek() != Some(&']') {
-            pattern.push('-');
-            range_end = true;
-            continue;
-        }
         first = false;
         if member == '['
             && !range_end
@@ -99,8 +84,25 @@ pub fn push_bracket_expression(
             }
             continue;
         }
-        pattern.push_str(&regex::escape(&member.to_string()));
-        range_end = false;
+        let literal = if member == '\\' {
+            quoted_class = true;
+            chars.next().ok_or("missing class member")?
+        } else {
+            member
+        };
+        pattern.push_str(&regex::escape(&literal.to_string()));
+        // Only a standalone character can start a range. Neither a named
+        // class nor the end of a previous range can double as its start.
+        // Thus [--9] is one range, but [0-9-[:upper:]] has a literal '-'.
+        range_end = !range_end && chars.next_if_eq(&'-').is_some();
+        if range_end {
+            if chars.peek() == Some(&']') {
+                pattern.push_str(r"\-");
+                range_end = false;
+            } else {
+                pattern.push('-');
+            }
+        }
     }
     Ok(quoted_class)
 }

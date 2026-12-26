@@ -528,14 +528,16 @@ fn glob_never_substitutes_a_lossy_path_for_an_argument_or_redirect() {
     assert!(!dir.path().join("odd�.txt").exists());
     assert!(!dir.path().join("args").exists());
 
-    // A quoted class uses shell escape rules even on the byte matcher.
-    let out = run_command(&format!(
-        "cd '{}'; echo changed > [o\\-x]dd?.txt || echo blocked",
-        dir.path().display()
-    ));
-    assert_eq!(out.stdout, b"blocked\n", "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("non-UTF-8"));
-    assert_eq!(std::fs::read(&original).unwrap(), b"original");
+    // Quoted hyphens and hyphens between ranges stay literal on the byte matcher.
+    for pattern in [r"[o\-x]dd?.txt", "[a-z-A-Z]dd?.txt"] {
+        let out = run_command(&format!(
+            "cd '{}'; echo changed > {pattern} || echo blocked",
+            dir.path().display()
+        ));
+        assert_eq!(out.stdout, b"blocked\n", "{pattern}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("non-UTF-8"));
+        assert_eq!(std::fs::read(&original).unwrap(), b"original");
+    }
 
     // The recursive hidden-name filter must match the original byte width of '?'.
     let hidden = dir.path().join(OsStr::from_bytes(b".\xff"));

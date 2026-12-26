@@ -80,6 +80,7 @@ sysinfo = { workspace = true }
 nix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 # Lifecycle property harness (Layer 2): generated transition sequences
 # against a reference model. Plain proptest only -- no proptest-state-machine
 # until the model outgrows this file. proptest 1.11 needs Rust 1.84, below

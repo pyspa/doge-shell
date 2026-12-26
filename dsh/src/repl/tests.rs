@@ -1,36 +1,9 @@
-//! Inline tests moved out of `repl/mod.rs`: background-tick timing,
-//! `DoublePressState`, `input_analysis::command_is_valid`, and
-//! `analyze_input` suffix calculation.
+//! Tests for `DoublePressState`, `input_analysis::command_is_valid`,
+//! and `analyze_input` suffix calculation.
 use super::*;
 use crate::environment::Environment;
 use crate::shell::Shell;
 use std::thread;
-
-#[tokio::test]
-async fn background_interval_ticks_even_with_busy_events() {
-    let mut interval = interval_at(TokioInstant::now(), Duration::from_millis(5));
-    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut events = futures::stream::repeat(());
-
-    let deadline = TokioInstant::now() + Duration::from_millis(50);
-    let mut ticks = 0usize;
-
-    while ticks < 3 && TokioInstant::now() < deadline {
-        tokio::select! {
-            _ = interval.tick() => {
-                ticks += 1;
-            }
-            _ = events.next() => {
-                tokio::task::yield_now().await;
-            }
-        }
-    }
-
-    assert!(
-        ticks >= 3,
-        "background interval ticks were starved; observed {ticks}"
-    );
-}
 
 #[test]
 fn test_ctrl_c_state_single_press() {

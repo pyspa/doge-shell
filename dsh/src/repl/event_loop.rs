@@ -209,6 +209,34 @@ mod tests {
         ));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn background_interval_ticks_even_with_busy_events() {
+        let EventLoopFixture {
+            mut event_loop,
+            git_tx,
+            ..
+        } = event_loop();
+        event_loop.background = skipping_interval(5);
+
+        // Keep a refresh ready on every poll. Advance the clock explicitly
+        // so a descheduled test process cannot miss its entire 50 ms window.
+        git_tx.send(()).unwrap();
+        let mut ticks = 0;
+        for _ in 0..50 {
+            tokio::time::advance(Duration::from_millis(1)).await;
+            match event_loop.next_event().await {
+                LoopEvent::GitRefresh => git_tx.send(()).unwrap(),
+                LoopEvent::BackgroundTick => ticks += 1,
+                event => panic!("unexpected event: {event:?}"),
+            }
+        }
+        assert!(
+            ticks >= 3,
+            "background interval ticks were starved; observed {ticks}"
+        );
+        assert!(ticks < 50, "no competing refresh was processed");
+    }
+
     #[test]
     fn terminal_input_is_representable_without_touching_the_terminal() {
         let event = LoopEvent::TerminalInput(Event::Resize(120, 40));

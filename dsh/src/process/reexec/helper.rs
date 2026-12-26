@@ -12,6 +12,7 @@ use super::protocol::{
     validate_plan_signal_policy,
 };
 use crate::shell::Shell;
+use crate::shell::substitution::InvalidSubstitutionOutput;
 use anyhow::Result;
 use dsh_types::Context;
 use std::os::fd::AsRawFd;
@@ -377,6 +378,10 @@ async fn run_helper_plan(
         return Ok(1);
     }
     let _ = shell.detach_process_substitution_consumers_for_normal_exit();
+    let synchronous = matches!(
+        plan_request.mode,
+        PlanExecMode::Subshell | PlanExecMode::CommandSubstitution
+    );
     match outcome {
         Ok(code) => {
             report_status_byte(status_fd, b'A');
@@ -393,10 +398,7 @@ async fn run_helper_plan(
             // Synchronous callers must stop reading the enclosing script.
             // An ordinary exit 1 (e.g. false) must remain recoverable.
             eprintln!("dogesh: {err:#}");
-            if matches!(
-                plan_request.mode,
-                PlanExecMode::Subshell | PlanExecMode::CommandSubstitution
-            ) {
+            if synchronous {
                 report_status_byte(status_fd, b'B');
             } else {
                 report_status_byte(status_fd, b'A');
@@ -413,6 +415,17 @@ async fn run_helper_plan(
             // and return status 1.
             eprintln!("dogesh: {err:#}");
             report_status_byte(status_fd, b'A');
+            Ok(1)
+        }
+        Err(ref err) if let Some(invalid) = err.downcast_ref::<InvalidSubstitutionOutput>() => {
+            // Only synchronous callers can reject the enclosing word
+            // and report the original error once at the outer boundary.
+            if synchronous {
+                report_status_byte(status_fd, invalid.verdict());
+            } else {
+                eprintln!("dogesh: {invalid}");
+                report_status_byte(status_fd, b'A');
+            }
             Ok(1)
         }
         Err(err) => {

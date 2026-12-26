@@ -14,6 +14,15 @@ fn inserted_saved_words_round_trip_in_dogesh() {
 }
 
 #[test]
+fn groups_pipes_and_process_substitution_preserve_binary_output() {
+    let script = r"(printf 'x\000\377'); printf 'a\000\377' | cat; cat <(printf 'b\000\377')";
+    let output = common::run_dsh(["-c", script], DEFAULT_CASE_TIMEOUT);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"x\0\xffa\0\xffb\0\xff");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn external_output_preserves_bytes_and_streams() {
     let _guard = common::serial_guard();
     let cases: &[(&str, &[u8], &[u8])] = &[

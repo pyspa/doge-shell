@@ -58,6 +58,10 @@ fn count(bytes: &[u8], needle: &[u8]) -> usize {
 }
 
 fn start_capture(root: &tempfile::TempDir, cwd: &std::path::Path) -> Capture {
+    start_with_args(root, cwd, &[])
+}
+
+fn start_with_args(root: &tempfile::TempDir, cwd: &std::path::Path, args: &[&str]) -> Capture {
     let pty = openpty(
         Some(&Winsize {
             ws_row: 40,
@@ -71,7 +75,8 @@ fn start_capture(root: &tempfile::TempDir, cwd: &std::path::Path) -> Capture {
     let master = File::from(pty.master);
     let slave = File::from(pty.slave);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_dogesh"));
-    cmd.current_dir(cwd)
+    cmd.args(args)
+        .current_dir(cwd)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .envs(common::process::contract_env(root))
@@ -414,4 +419,88 @@ fn prompt_keeps_chat_and_rejects_heredoc_paste_as_one_input() {
         fs::read_to_string(root.path().join("recovered")).unwrap(),
         "ok\n"
     );
+}
+
+#[test]
+fn ambiguous_paste_stops_before_side_effects_and_keeps_the_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    for (i, (input, diagnostic)) in [
+        (
+            "echo before > before\nnames=(echo ran > ran)",
+            "array assignment",
+        ),
+        ("[[ -d . ]] || echo wrong > ran", "unsupported [["),
+    ]
+    .iter()
+    .enumerate()
+    {
+        write!(shell.master, "\x1b[200~{input}\x1b[201~\r").unwrap();
+        shell.pump(|b| count(b, prompt) == i + 2);
+        assert!(count(&shell.bytes, diagnostic.as_bytes()) > 0);
+        assert!(!root.path().join("before").exists());
+        assert!(!root.path().join("ran").exists());
+    }
+    shell.master.write_all(b"echo ok > recovered\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 4);
+    assert_eq!(fs::read(root.path().join("recovered")).unwrap(), b"ok\n");
+}
+
+#[test]
+fn private_session_keeps_local_recall_without_persisting_history() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config/dogesh");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.lisp"),
+        "(pref-command-ledger \"output\")\n",
+    )
+    .unwrap();
+    let mut shell = start_with_args(&root, root.path(), &["--private"]);
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    assert!(count(&shell.bytes, b"[private]") > 0);
+    for (i, line) in [
+        "echo session-only-42",
+        "history --json > events",
+        "blocks list --scope persistent --json > ledger",
+        "cd home",
+    ]
+    .iter()
+    .enumerate()
+    {
+        write!(shell.master, "{line}\r").unwrap();
+        shell.pump(|b| count(b, prompt) == i + 2);
+    }
+    let entries: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.path().join("events")).unwrap()).unwrap();
+    assert!(
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["entry"] == "echo session-only-42")
+    );
+    let events: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.path().join("ledger")).unwrap()).unwrap();
+    assert_eq!(events, serde_json::json!([]));
+    shell.master.write_all(b"exit\r").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while shell.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "private shell failed to exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for name in [
+        "dsh_cmd_history.db",
+        "dsh_directory_history.db",
+        "timing.json",
+    ] {
+        assert!(
+            !root.path().join("data/dogesh").join(name).exists(),
+            "{name}"
+        );
+    }
+    assert!(!root.path().join("state/dogesh/debug.log").exists());
 }

@@ -1,4 +1,5 @@
-use super::ShellProxy;
+use super::{CoreShellAction, ShellProxy};
+use crate::capability::ExecutionCapability;
 use dsh_types::{Context, ExitStatus};
 use std::borrow::Cow;
 use tabled::{Table, Tabled};
@@ -26,6 +27,24 @@ impl Tabled for AliasEntry {
 /// Built-in alias command description
 pub fn description() -> &'static str {
     "Create and manage command aliases"
+}
+
+pub(crate) fn unalias(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
+    if let [_, flag] = argv.as_slice()
+        && matches!(flag.as_str(), "-h" | "--help")
+    {
+        return ExitStatus::ExitedWith(i32::from(
+            ctx.write_stdout("Usage: unalias -a | unalias [--] NAME...")
+                .is_err(),
+        ));
+    }
+    match proxy.dispatch_core(ctx, CoreShellAction::Unalias, argv) {
+        Ok(()) => ExitStatus::ExitedWith(0),
+        Err(err) => {
+            let _ = ctx.write_stderr(&format!("unalias: {err}"));
+            ExitStatus::ExitedWith(1)
+        }
+    }
 }
 
 /// Built-in alias command implementation
@@ -131,7 +150,7 @@ fn set_alias_from_assignment(
         return ExitStatus::ExitedWith(1);
     }
 
-    // Validate command (allow empty for unsetting, but warn)
+    // Removing an alias is explicit.
     if command.is_empty() {
         ctx.write_stderr("alias: empty command (use unalias to remove aliases)")
             .ok();

@@ -141,8 +141,7 @@ pub fn pref_command_ledger(env: Rc<RefCell<Env>>, args: Vec<Value>) -> Result<Va
             env.borrow()
                 .shell_env
                 .read()
-                .variable_state
-                .command_ledger_mode
+                .command_ledger_mode()
                 .as_str()
                 .to_string(),
         ));

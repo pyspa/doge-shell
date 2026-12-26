@@ -22,12 +22,17 @@ const SYNTAX: &str = "syntax
   dogesh --check [FILE]  Check a script or stdin without running it.
   dogesh --check -c 'echo ok && pwd'
   dogesh --no-config -c 'command -v git'  Skip config.lisp and MCP startup.
+  dogesh --private  Keep command and directory history in memory only.
+  Explicit saves, AI requests and external tools can still record data.
   Use ; or a newline between commands, && and || for conditional execution.
   Use | for text, |: for structured data, < for input and > or >> for output.
   Use $(...) for command substitution and standalone (...) for an isolated group.
   See help compatibility for differences from Bash.";
 
 const COMPATIBILITY: &str = "compatibility
+  NAME=(...) looks like an array. Use NAME=$(...) for command substitution.
+  Run indexed array assignments such as items[0]=value with bash.
+  Use test or [ ... ] for simple conditions. Run [[ ... ]] with bash.
   command -v NAME reports the first match. type -a NAME lists all matches.
   command NAME skips aliases, Lisp functions and automatic directory changes.
   Use set -o pipefail for pipeline status. set -e and set -u are unsupported.
@@ -47,6 +52,22 @@ const KEY_SHORTCUTS: &str = concat!(
 );
 
 const HELP_TOPICS: &[HelpTopic] = &[
+    HelpTopic {
+        name: "unset",
+        category: "shell",
+        summary: "Remove variables and their export attributes. Missing names are ignored.",
+        usage: "unset [-v] [--] NAME...",
+        examples: &["unset DEBUG", "unset -v FOO BAR"],
+        related: &["set", "export", "var"],
+    },
+    HelpTopic {
+        name: "unalias",
+        category: "shell",
+        summary: "Remove named aliases or use -a to remove all aliases.",
+        usage: "unalias [--] NAME... | unalias -a",
+        examples: &["unalias ll", "unalias -a"],
+        related: &["alias", "abbr"],
+    },
     HelpTopic {
         name: "abbr",
         category: "editing",

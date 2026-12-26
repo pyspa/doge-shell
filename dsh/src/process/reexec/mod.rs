@@ -302,8 +302,15 @@ fn spawn_internal_helper_admitted(
             ready.as_raw_fd()
         ))?);
     }
-    let background_snapshot = serde_json::from_slice::<InternalExecRequest>(request_bytes)
-        .ok()
+    // Logging is initialized before the helper receives its snapshot.
+    let request = serde_json::from_slice::<InternalExecRequest>(request_bytes).ok();
+    if request
+        .as_ref()
+        .is_some_and(|r| r.snapshot.invocation.private)
+    {
+        argv.push(CString::new("--private").expect("static flag"));
+    }
+    let background_snapshot = request
         .filter(|request| matches!(request.kind, InternalExecKind::ChatTask(_)))
         .map(|request| request.snapshot);
     if background_snapshot.is_some() {

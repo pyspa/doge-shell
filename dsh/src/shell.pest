@@ -196,6 +196,13 @@ list_separator    =  { sequential_op | background_op | newline_op }
 // `command`, where an empty match would spin.
 assign_name         =  { (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 assignment          =  { assign_name ~ "=" ~ span? }
+// Diagnostic only. A foreign array subscript can span several shell
+// words. Stop at the assignment operator, even for an empty array.
+// Balance inner brackets on Pest's stack. At the outer ']' DROP fails
+// and the repetition ends. Operators inside a subscript stay opaque.
+compat_assignment = { assign_name ~ ("[" ~ (scan_single | scan_double | scan_escape
+    | scan_arithmetic | scan_parameter | scan_substitution | scan_process
+    | PUSH("[") | ("]" ~ DROP) | (!"]" ~ ANY))* ~ "]")? ~ "+"? ~ "=" }
 // Strict validation only: an unsupported function header can precede a
 // compound command on the next line. Keep the editor grammar unchanged.
 control_scan = { (function_header | completion_item)* ~ EOI }

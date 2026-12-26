@@ -100,6 +100,12 @@ impl CommandTiming {
         self.storage_path = Some(path);
     }
 
+    /// Automatic writes must use the store selected at startup. A private
+    /// session never attaches a backing file.
+    pub(crate) fn storage_path(&self) -> Option<PathBuf> {
+        self.storage_path.clone()
+    }
+
     fn try_load_from_file(path: &Path) -> std::io::Result<Option<Self>> {
         let mut timing = Self::new_for_path(path.to_owned());
         let Some(data) = StoredTiming::try_load_from_file(path)? else {

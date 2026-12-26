@@ -236,3 +236,59 @@ echo 'echo CHILD:$EXPORTED_FLAG' > show.sh
 status = 0
 stdout_exact = "LOCAL:--help\nCHILD:-h\n"
 stderr_exact = ""
+
+[[case]]
+id = "assignment.unset-removes-export-and-local"
+class = "dogesh"
+mode = "command"
+script = '''
+export REMOVE_ME=before
+LOCAL_ONLY=one
+unset -v -- REMOVE_ME LOCAL_ONLY NEVER_SET && echo "${REMOVE_ME-missing}:${LOCAL_ONLY-missing}"
+REMOVE_ME=local
+echo 'echo "child:${REMOVE_ME-missing}"' > child.sh
+{{SH}} child.sh
+echo "parent:$REMOVE_ME"
+'''
+[case.expect]
+status = 0
+stdout_exact = "missing:missing\nchild:missing\nparent:local\n"
+stderr_exact = ""
+
+[[case]]
+id = "assignment.unset-validates-and-isolates"
+class = "dogesh"
+mode = "command"
+script = '''
+KEEP=ok
+(unset KEEP)
+echo "$KEEP"
+unset -f KEEP || echo "bad option:$KEEP"
+unset 9bad || echo invalid
+unset KEEP & wait $!
+echo "parent:$KEEP"
+'''
+[case.expect]
+status = 0
+stdout_exact = "ok\nbad option:ok\ninvalid\nparent:ok\n"
+stderr_contains = ["unset:", "invalid variable name"]
+
+[[case]]
+id = "assignment.unalias-live-and-isolated"
+class = "dogesh"
+mode = "interactive"
+script = """
+alias 'example-one=echo first'
+alias 'example-two=echo second'
+(unalias example-one)
+example-one
+unalias -- example-one missing-name || echo missing
+command -v example-one || echo removed
+example-two
+unalias -a
+command -v example-two || echo cleared
+"""
+[case.expect]
+status = 0
+stdout_exact = "first\nmissing\nremoved\nsecond\ncleared\n"
+stderr_contains = ["unalias:", "missing-name"]

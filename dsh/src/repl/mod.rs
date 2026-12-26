@@ -227,8 +227,9 @@ impl<'a> Drop for Repl<'a> {
         self.background_tasks.io.shutdown();
         self.save_history();
         // Save command timing statistics
-        if let Some(path) = command_timing::get_timing_file_path()
-            && let Err(e) = self.services.command_timing.write().save_to_file(&path)
+        let mut timing = self.services.command_timing.write();
+        if let Some(path) = timing.storage_path()
+            && let Err(e) = timing.save_to_file(&path)
         {
             warn!("Failed to save command timing: {}", e);
         }

@@ -123,12 +123,11 @@ fn parse_commands_strict(input: &str) -> Result<pest::iterators::Pairs<'_, Rule>
         )
         .into());
     }
-    let pairs = ShellParser::parse(Rule::commands, input)
-        .map_err(|e| anyhow::anyhow!("syntax error: {e}"))?;
-
-    // A trailing parse error must not hide a rejected block opener from
+    let parsed = ShellParser::parse(Rule::commands, input);
+    // A failed or partial parse must not hide a rejected construct from
     // the stdin reader.
-    control::validate(input, pairs.clone())?;
+    control::validate(input, parsed.as_ref().ok().cloned())?;
+    let pairs = parsed.map_err(|e| anyhow::anyhow!("syntax error: {e}"))?;
     let consumed = pairs
         .clone()
         .next()

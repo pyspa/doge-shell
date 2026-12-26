@@ -135,7 +135,11 @@ fn failure_location(input: &str) -> (usize, &'static str) {
             "use printf with a pipe or redirect a file",
         );
     }
-    if let Ok(pairs) = ShellParser::parse(Rule::commands, input) {
+    let parsed = ShellParser::parse(Rule::commands, input);
+    if let Some((offset, _)) = control::compatibility_issue(input, parsed.as_ref().ok().cloned()) {
+        return (offset, "see help compatibility");
+    }
+    if let Ok(pairs) = parsed {
         if let Some(keyword) = pairs
             .clone()
             .flatten()
@@ -169,18 +173,10 @@ fn check_command(pair: Pair<'_, Rule>) -> Option<(usize, String)> {
         for span in part.into_inner().filter(|p| p.as_rule() == Rule::span) {
             let offset = span.as_span().start();
             // Never infer the contents or field count of dynamic operands.
-            let word = parse_word(span, &ctx).ok()?;
-            if word.is_dynamic() {
+            let Some(text) = literal_word(span, &ctx) else {
                 dynamic = true;
                 break 'words;
-            }
-            let mut text = String::new();
-            for part in word.parts {
-                let WordPart::Literal(literal) = part else {
-                    return None;
-                };
-                text.push_str(&literal.text);
-            }
+            };
             args.push(text);
             offsets.push(offset);
         }
@@ -200,7 +196,22 @@ fn check_command(pair: Pair<'_, Rule>) -> Option<(usize, String)> {
     None
 }
 
-fn command_index(args: &[String]) -> usize {
+pub(super) fn literal_word(span: Pair<'_, Rule>, ctx: &ParseContext) -> Option<String> {
+    let word = parse_word(span, ctx).ok()?;
+    if word.is_dynamic() {
+        return None;
+    }
+    let mut text = String::new();
+    for part in word.parts {
+        let WordPart::Literal(literal) = part else {
+            return None;
+        };
+        text.push_str(&literal.text);
+    }
+    Some(text)
+}
+
+pub(super) fn command_index(args: &[String]) -> usize {
     let start = usize::from(args.first().is_some_and(|s| s == "nopty"));
     start + dsh_builtin::command_prefix_len(&args[start..])
 }

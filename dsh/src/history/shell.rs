@@ -80,7 +80,7 @@ impl Shell {
 
         let (processed, ledger_mode, filtered_output) = {
             let env = self.environment.read();
-            let ledger_mode = env.variable_state.command_ledger_mode;
+            let ledger_mode = env.command_ledger_mode();
             (
                 env.policy_state.secret_manager.process_for_history(input),
                 ledger_mode,

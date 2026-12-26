@@ -76,6 +76,13 @@ if the name starts with a dash.
 
 ### Batch input and compatibility
 
+- Unquoted `NAME=(...)` and `NAME+=(...)` assignments, including operands
+  of `export`, `declare`, `typeset`, `local` and `readonly`, and `[[`
+  in command position stop the input before execution. The check also
+  covers indexed assignments such as `items[0]=value`, adjacent text and
+  conditions after pipeline prefixes such as `time -p`. For command
+  output use `name=$(printf doge)`. For simple conditions use `test -d .`
+  or `[ -d . ]`. Run scripts that require arrays or `[[ ... ]]` with Bash.
 - A standalone `(list)` runs in an isolated shell and writes directly to
   stdout. Its exit status controls `&&` and `||`. Use `$(...)` to substitute
   output. Group arguments, outer redirects and pipelines are unsupported.
@@ -89,6 +96,18 @@ if the name starts with a dash.
   `dogesh --allow-chat -c '! explain pipes'` or `dogesh --allow-chat` when
   piping input. Configured chat may send prompts to your provider.
   Background `!&` still requires an interactive terminal.
+
+### Removing variables and aliases
+
+`unset [-v] [--] NAME...` removes each shell variable and its export
+attribute. Missing names succeed. Invalid names and unsupported options
+such as `-f` return a nonzero status. Assigning the variable again keeps
+it local until you export it.
+
+Use `unalias [--] NAME...` to remove individual aliases or `unalias -a`
+to remove all aliases. A missing name returns a nonzero status and the
+other names are still removed. The change applies to subsequently parsed
+input. Aliases defined in config.lisp can return on reload.
 
 ### Column completion after `|:`
 
@@ -511,6 +530,23 @@ same second therefore overlap too.
 Older dogesh versions saved only aggregate counts. Importing a file previously
 read by one of those versions adds its records once more on the first import
 after upgrading. Subsequent imports of that file count only new occurrences.
+
+### Private sessions
+
+Run `dogesh --private` (or `dogesh -P`) to start with empty command and
+directory histories. The prompt shows `[private]`. Recall, history suggestions
+and directory ranking use only this session's in-memory entries. Exiting
+discards them. The saved command ledger, Atuin dual writes, timing statistics
+and shell diagnostic log files are disabled, even with recording enabled in
+config.lisp. Automatic AI suggestions, explanations, fixes and desktop
+command notifications are also disabled. `timing` is unavailable.
+`--notebook` conflicts with this mode.
+Use `dogesh --private -c 'history --json'` to query an empty history.
+
+Startup configuration still runs. Add `--no-config` to skip it. Explicit
+saves and redirects, AI requests, terminal scrollback, and external programs
+(including another shell you start yourself) can still retain data.
+Opening a private session leaves existing saved history intact.
 
 ### `history` Command
 

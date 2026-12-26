@@ -101,22 +101,26 @@ pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
         argv0, positional, ..
     } = &run_mode
     {
-        env.write().invocation = crate::environment::InvocationParameters {
-            interactive: false,
-            argv0: argv0.clone(),
-            positional: positional.clone(),
-        };
+        let mut env = env.write();
+        env.invocation.argv0.clone_from(argv0);
+        env.invocation.positional.clone_from(positional);
     }
     // RunMode is the invocation authority, even when a script inherits a TTY.
     let interactive_input =
         run_mode.needs_interactive_services() && isatty(io::stdin().as_fd()).unwrap_or(false);
     env.write().invocation.interactive = interactive_input;
+    env.write().invocation.private = cli.private;
     let mut shell = Shell::new(env);
     shell.reject_chat_shortcuts = !interactive_input && !cli.allow_chat;
-    shell.allow_saved_history_query = matches!(run_mode, RunMode::Command { .. });
+    shell.allow_saved_history_query = !cli.private && matches!(run_mode, RunMode::Command { .. });
     let mut startup_tasks = StartupBackgroundTasks::default();
 
-    if run_mode.needs_interactive_services() {
+    if cli.private && run_mode.needs_interactive_services() {
+        // Startup placeholders can query the saved database while loading.
+        // Use detached stores with no loader, writer, or Atuin dual writes.
+        shell.cmd_history = Some(Default::default());
+        shell.path_history = Some(Default::default());
+    } else if run_mode.needs_interactive_services() {
         // Initialize command history (Async)
         let cmd_history = std::sync::Arc::new(parking_lot::Mutex::new(
             crate::history::History::new_for_startup(),

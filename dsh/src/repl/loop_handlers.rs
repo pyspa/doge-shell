@@ -387,7 +387,7 @@ impl<'a> Repl<'a> {
     }
 
     pub(crate) fn schedule_command_timing_save(&mut self) {
-        let Some(path) = command_timing::get_timing_file_path() else {
+        let Some(path) = self.services.command_timing.read().storage_path() else {
             return;
         };
         self.background_tasks

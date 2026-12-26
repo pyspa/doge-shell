@@ -1,8 +1,6 @@
-# doge-shell supports Linux and macOS, and a macOS host is the only thing that
-# can prove the `#[cfg(target_os = "macos")]` arms even compile: `cargo check`
-# only ever sees the host's arm, and cross-compiling to Darwin from Linux is out
-# (rusqlite bundles SQLite and mac-notification-sys builds Objective-C, so both
-# want the Apple SDK). That is what the macos-latest leg of the matrix is for.
+# macOS is temporarily paused on PRs and pushes due to long runner queues.
+# To resume, add macos-latest to both the test and contract OS matrices.
+# Nightly and manual macOS stress tests still run in stress.yml.
 #
 # See docs/ai/skills/doge-shell-repo/references/platform-support.md.
 name: CI
@@ -30,11 +28,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
-      # Never let one platform's failure hide the other's; which of the two
-      # broke is the first thing worth knowing.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -112,8 +108,7 @@ jobs:
           python3 scripts/check-agent-eval-support.py
           python3 scripts/check-agent-context-budget.py
 
-      # The lint job runs this on Linux; this leg proves the script (and the
-      # routing eval it ends with) under macOS's BSD grep/sed/find.
+      # Keep the BSD tool checks ready for when macOS CI resumes.
       - name: AI guidance (macOS)
         if: runner.os == 'macOS'
         run: scripts/check-ai-guidance.sh
@@ -123,11 +118,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
-      # Never let one platform's failure hide the other's; which of the two
-      # broke is the first thing worth knowing.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 

@@ -20,7 +20,7 @@
 - 共通ロジックは cfg の外の純粋関数に置く。手本は `dsh/src/completion/generators/user.rs` の `is_offered`: OS ごとに違うのは「どこから読むか」と定数だけで、判定は 1 つ。
 - シグナル番号は 1-15 しか共通でない（`SIGUSR1` は Linux 10 / macOS 30、`SIGCHLD` は 17 / 20）。番号表は per-OS に持つ (`59855e1`)。
 - config パスは `dsh-builtin/src/config_paths.rs`（`dsh` crate 内は `environment::get_config_file`）を通す。`dirs::config_dir()` は macOS で `~/Library/Application Support` を指し、XDG を使う installer / loader と食い違う。`scripts/check-portability.py` が直接呼び出しを禁止している。
-- OS ごとに違う定数表には `libc` に突き合わせるテストを付ける。手本は `dsh/src/completion/generators/signal.rs` の `the_table_uses_this_platforms_signal_numbers`。ただしこのテストは**走ったホストの側だけ**を検証するので、CI の両ジョブが揃って初めて完全になる。
+- OS ごとに違う定数表には `libc` に突き合わせるテストを付ける。手本は `dsh/src/completion/generators/signal.rs` の `the_table_uses_this_platforms_signal_numbers`。ただしこのテストは**走ったホストの側だけ**を検証するので、両 OS で実行する必要がある。
 - per-OS の依存は `[target.'cfg(target_os = "macos")'.dependencies]` へ。`dsh/Cargo.toml` の `sysinfo` と `nix` の `net` feature が唯一の実例。追加する前に他 crate で既に無条件依存になっていないか確認する (`sysinfo` は `dsh-builtin` では全 OS で入っているので、`dsh` 側を macOS 限定にした節約効果は限定的)。
 - テストから外部コマンドを絶対パスで呼ぶときは `dsh/tests/common/mod.rs` の `true_path()` / `false_path()` / `tr_path()` / `first_existing()` を使う。`/bin/true` と `/bin/false` は macOS に無く `/usr/bin` にしかない。`/bin/sh` `/bin/echo` `/bin/ls` `/bin/cat` は両方にある。`/etc/hostname` も macOS に無いので `/etc/hosts` を使う。`/tmp` は macOS で `/private/tmp` に解決されるので `canonicalize` して比べる (`ae2f192`)。
 
@@ -29,7 +29,7 @@
 - `cargo check` / `cargo clippy` は**そのホストの腕しか見ない**。macOS 側の腕は Linux では型検査すらされない。「clippy が通った」は macOS で通ることを何も意味しない。
 - **クロスコンパイルは使えない**。`cargo check --target aarch64-apple-darwin` は `rusqlite` (bundled SQLite の C ビルド) と `mac-notification-sys` (`cc` で Objective-C をビルド) が Apple SDK を要求して失敗する。`cargo-zigbuild` も Foundation / AppKit のヘッダを持たないので同じ。試さないこと。
 - Linux でできる近似: 対象ファイルの `#[cfg(target_os = "macos")]` を `#[cfg(all())]`、`#[cfg(not(target_os = "macos"))]` を `#[cfg(any())]` に一時置換し、`dsh/Cargo.toml` の macOS 限定 dep を一時的に無条件へ移して `cargo check -p doge-shell`。終わったら必ず戻す。`59855e1` / `f45fcc2` はこの手順 (を macOS 側から見たもの) で検証された。
-- **唯一の実証は CI の macos-latest ジョブか実機**。`.github/workflows/ci.yml` がそれ。
+- PR・push の macOS CI は一時停止中。macOS 固有の変更は macOS 実機で検証し、実行できなければ未検証範囲を明記する。夜間・手動の `stress.yml` は `develop` の一部のテストだけを実行する。
 
 ## テストの両 OS 実行
 
@@ -43,7 +43,7 @@
 ## `scripts/check-portability.py` が見るもの / 見ないもの
 
 - 見る: allowlist に無い OS 固有パスリテラル、**ファイル単位で**片肺になった `target_os` 分岐、`else` の無い `cfg!(target_os = ..)`、`[target.'cfg(..)']` の外の `rustflags`、`compile_error!` ガードの消失、macOS-only ignored test (`#[cfg_attr(target_os = "macos", ignore)]`)。コメント行は走査しない。
-- 見ないもの 1: **関数単位の対応漏れ**。判定はファイル単位なので、既に対を持つファイルに片肺の関数を足しても通る。これは意図的な妥協で、`dynamic.rs` の `collect_sysctl_keys`（Linux 側の腕だけが持つ再帰ヘルパ）や `user.rs` の macOS 限定テストヘルパのように、片側だけが正しい項目が実際に多いため。関数単位の保証は CI の macos ジョブが担う。
+- 見ないもの 1: **関数単位の対応漏れ**。判定はファイル単位なので、既に対を持つファイルに片肺の関数を足しても通る。これは意図的な妥協で、`dynamic.rs` の `collect_sysctl_keys`（Linux 側の腕だけが持つ再帰ヘルパ）や `user.rs` の macOS 限定テストヘルパのように、片側だけが正しい項目が実際に多いため。関数単位の確認には両 OS での検証が必要。
 - 見ないもの 2: macOS 側の腕が**コンパイルできるか**。Linux ホストでは型検査すらされない。
 - 新しいリテラルを足したいときは `--update` で allowlist を再生成し、その差分をレビューで見せる。エントリが消えたときも落ちる（ratchet は緩まない方向にだけ動く）。
 

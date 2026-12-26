@@ -759,6 +759,46 @@ stdout_exact = "keep\n"
 stderr_exact = ""
 
 [[case]]
+id = "redirection.named-alpha-class-selects-unicode-target"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > '[[:alpha:]]'
+echo old > あ
+echo new > [[:alpha:]]
+cat '[[:alpha:]]' あ
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n"
+stderr_exact = ""
+files = [
+  { path = "[[:alpha:]]", content_exact = "keep\n" },
+  { path = "あ", content_exact = "new\n" },
+]
+
+[[case]]
+id = "redirection.named-lower-class-selects-unicode-target"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > '[[:lower:]]'
+echo old > é
+echo new > [[:lower:]]
+cat '[[:lower:]]' é
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n"
+stderr_exact = ""
+files = [
+  { path = "[[:lower:]]", content_exact = "keep\n" },
+  { path = "é", content_exact = "new\n" },
+]
+
+[[case]]
 id = "redirection.tilde-with-quoted-suffix"
 class = "bash"
 mode = "command"

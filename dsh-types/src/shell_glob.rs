@@ -78,7 +78,17 @@ pub fn push_bracket_expression(
                     | "upper"
                     | "xdigit"
             ) {
-                pattern.push_str(&format!("[:{name}:]"));
+                // Rust regex POSIX classes are ASCII-only. Shell pathname
+                // matching already treats valid UTF-8 names as characters,
+                // so alphabetic names must use the corresponding Unicode
+                // properties. Keep the byte matcher ASCII for non-UTF-8 names.
+                match (name.as_str(), bytes) {
+                    ("alpha", false) => pattern.push_str(r"\p{Alphabetic}"),
+                    ("alnum", false) => pattern.push_str(r"\p{Alphabetic}\p{Nd}"),
+                    ("lower", false) => pattern.push_str(r"\p{Lowercase}"),
+                    ("upper", false) => pattern.push_str(r"\p{Uppercase}"),
+                    _ => pattern.push_str(&format!("[:{name}:]")),
+                }
             } else {
                 pattern.push_str(r"\[");
             }
@@ -105,4 +115,26 @@ pub fn push_bracket_expression(
         }
     }
     Ok(quoted_class)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alphabetic_class_uses_unicode_for_text_and_ascii_for_invalid_bytes() {
+        let mut utf8_pattern = String::new();
+        let mut utf8_chars = "[:alpha:]]".chars().peekable();
+        push_bracket_expression(&mut utf8_chars, &mut utf8_pattern, false).unwrap();
+        let utf8 = regex::Regex::new(&format!("^{utf8_pattern}$")).unwrap();
+        assert!(utf8.is_match("あ"));
+        assert!(!utf8.is_match("1"));
+
+        let mut byte_pattern = String::new();
+        let mut byte_chars = "[:alpha:]]".chars().peekable();
+        push_bracket_expression(&mut byte_chars, &mut byte_pattern, true).unwrap();
+        let bytes = regex::bytes::Regex::new(&format!("^{byte_pattern}$")).unwrap();
+        assert!(bytes.is_match(b"a"));
+        assert!(!bytes.is_match(&[0xff]));
+    }
 }

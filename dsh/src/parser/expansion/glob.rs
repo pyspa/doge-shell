@@ -270,52 +270,41 @@ fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 enum ComponentMatcher<'a> {
-    Glob(globmatch::Glob<'a>, Option<regex::Regex>),
-    QuotedClass(regex::Regex, regex::bytes::Regex),
+    Glob(globmatch::Glob<'a>),
+    Characters(regex::Regex, regex::bytes::Regex),
 }
 
 impl<'a> ComponentMatcher<'a> {
     fn new(part: &'a str) -> Result<Self, String> {
-        let mut characters = None;
         if part.contains(['?', '[']) {
-            let (pattern, quoted_class) = character_pattern(part, false)?;
-            if quoted_class {
-                // globset treats a backslash inside a class as another
-                // member. It can even reject a literal hyphen as a bad range.
-                // Use the shell translation for ASCII names as well.
-                let utf8 = regex::Regex::new(&pattern).map_err(|err| err.to_string())?;
-                let bytes = regex::bytes::Regex::new(&character_pattern(part, true)?.0)
-                    .map_err(|err| err.to_string())?;
-                return Ok(Self::QuotedClass(utf8, bytes));
-            }
-            characters = regex::Regex::new(&pattern).ok();
+            // Use the same shell syntax for all names. globset can extend
+            // [0-9-_] to [0-_] or reject [a-z-A-Z] before matching begins.
+            let utf8 = regex::Regex::new(&character_pattern(part, false)?)
+                .map_err(|err| err.to_string())?;
+            let bytes = regex::bytes::Regex::new(&character_pattern(part, true)?)
+                .map_err(|err| err.to_string())?;
+            return Ok(Self::Characters(utf8, bytes));
         }
-        Ok(Self::Glob(
-            globmatch::Builder::new(part).build_glob()?,
-            characters,
-        ))
+        Ok(Self::Glob(globmatch::Builder::new(part).build_glob()?))
     }
 
     fn matches(&self, name: &OsStr) -> bool {
-        match (self, name.to_str()) {
-            (Self::QuotedClass(utf8, _), Some(text)) => utf8.is_match(text),
-            (Self::QuotedClass(_, bytes), None) => bytes.is_match(name.as_encoded_bytes()),
-            (Self::Glob(_, Some(pattern)), Some(text)) if !text.is_ascii() => {
-                pattern.is_match(text)
-            }
-            (Self::Glob(bytes, _), _) => bytes.is_match(name),
+        match self {
+            Self::Glob(glob) => glob.is_match(name),
+            Self::Characters(utf8, bytes) => match name.to_str() {
+                Some(text) => utf8.is_match(text),
+                None => bytes.is_match(name.as_encoded_bytes()),
+            },
         }
     }
 }
 
 /// Translate a single component so wildcards consume whole characters.
-/// Track whether the class needs shell quoting even for ASCII filenames.
-fn character_pattern(part: &str, bytes: bool) -> Result<(String, bool), String> {
+fn character_pattern(part: &str, bytes: bool) -> Result<String, String> {
     let mut pattern = String::from(r"(?s)\A");
     // For non-UTF-8 filenames keep byte-width wildcards, but compile
     // literal text and ranges as Unicode (e.g. [あ-お\]]) in both modes.
     let any = if bytes { "(?-u:.)" } else { "." };
-    let mut quoted_class = false;
     let mut chars = part.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
@@ -328,13 +317,13 @@ fn character_pattern(part: &str, bytes: bool) -> Result<(String, bool), String> 
             }
             '?' => pattern.push_str(any),
             '[' => {
-                quoted_class |= push_bracket_expression(&mut chars, &mut pattern, bytes)?;
+                push_bracket_expression(&mut chars, &mut pattern, bytes)?;
             }
             _ => pattern.push_str(&regex::escape(&ch.to_string())),
         }
     }
     pattern.push_str(r"\z");
-    Ok((pattern, quoted_class))
+    Ok(pattern)
 }
 
 fn is_hidden(name: &OsStr) -> bool {

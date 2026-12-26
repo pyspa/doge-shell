@@ -655,6 +655,44 @@ stdout_exact = "STATUS:1\nkeep\ntwo\n"
 stderr_contains = ["ambiguous redirect"]
 
 [[case]]
+id = "redirection.hyphen-after-range-keeps-the-right-target"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > A.txt
+echo old > -.txt
+echo new > [0-9-_].txt
+echo digit > 7.txt
+echo blocked > [[:digit:]-_].txt || echo AMBIGUOUS
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "AMBIGUOUS\n"
+stderr_contains = ["ambiguous redirect"]
+files = [
+  { path = "A.txt", content_exact = "keep\n" },
+  { path = "-.txt", content_exact = "new\n" },
+  { path = "7.txt", content_exact = "digit\n" },
+]
+
+[[case]]
+id = "redirection.hyphen-between-ranges-does-not-create-a-literal-file"
+class = "bash"
+mode = "command"
+script = "echo one > A.txt; echo two > b.txt; echo blocked > [a-z-A-Z].txt; echo STATUS:$?"
+
+[case.expect]
+status = 0
+stdout_exact = "STATUS:1\n"
+stderr_contains = ["ambiguous redirect"]
+files = [
+  { path = "A.txt", content_exact = "one\n" },
+  { path = "b.txt", content_exact = "two\n" },
+  { path = "[a-z-A-Z].txt", exists = false },
+]
+
+[[case]]
 id = "redirection.quoted-class-members-never-select-unrelated-files"
 class = "bash"
 mode = "command"

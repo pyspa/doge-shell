@@ -954,6 +954,38 @@ stdout_exact = "./file.txt\nsub/../file.txt\n.hidden\n"
 stderr_exact = ""
 
 [[case]]
+id = "expansion.glob-hyphen-after-range-or-class"
+class = "dogesh"
+mode = "command"
+script = '''
+touch ./- 7 A _ b 日- 日7 日A 日_ 日b
+echo [0-9-_] 日[0-9-_]
+echo [!0-9-_] 日[!0-9-_]
+echo [0-9-[:upper:]] 日[[:digit:]-[:upper:]]
+echo [a-z-A-Z] 日[a-z-A-Z]
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "- 7 _ 日- 日7 日_\nA b 日A 日b\n- 7 A 日- 日7 日A\n- A b 日- 日A 日b\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.dmv-hyphen-before-named-class"
+class = "dogesh"
+mode = "command"
+script = '''
+touch ./-.txt 7.txt A.txt b.txt
+dmv -n '([0-9-[:upper:]]).txt' '$1.bak'
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["-.bak", "7.bak", "A.bak", "Would rename 3 files"]
+stdout_not_contains = ["b.bak"]
+stderr_exact = ""
+
+[[case]]
 id = "expansion.glob-quoted-bracket-members"
 class = "bash"
 mode = "command"

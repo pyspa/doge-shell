@@ -29,6 +29,22 @@ use common::process::{
     WaitError, WaitTimeoutPhase, spawn_dsh_unlocked, wait_child_with_output_deadline,
 };
 
+#[test]
+fn contract_env_pins_deterministic_keys() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let env = common::process::contract_env(&temp);
+    let get = |key: &str| {
+        env.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("missing {key}"))
+    };
+    assert_eq!(get("LC_ALL"), "C");
+    assert_eq!(get("TERM"), "dumb");
+    assert!(get("HOME").starts_with(temp.path().to_str().unwrap()));
+    assert!(!env.iter().any(|(k, _)| k == "PATH"));
+}
+
 /// Extract the numeric PID following `marker` in `haystack`.
 fn parse_pid_after_marker(haystack: &[u8], marker: &str) -> Option<Pid> {
     let text = String::from_utf8_lossy(haystack);
@@ -46,6 +62,35 @@ fn cleanup_helper(pid: Pid) {
     let _ = killpg(pid, Signal::SIGKILL);
     let _ = kill(pid, Signal::SIGKILL);
     std::thread::sleep(Duration::from_millis(200));
+}
+
+/// With no capture pipes left, the collector still needs the primary's
+/// status and must enforce the original deadline while waiting for it.
+#[test]
+fn closed_output_does_not_bypass_process_exit_deadline() {
+    let _guard = common::serial_guard();
+    let child = Command::new("sleep")
+        .arg("10")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sleeper");
+    let pgid = Pid::from_raw(child.id() as i32);
+    let result = wait_child_with_output_deadline(child, pgid, Duration::from_millis(100));
+    assert!(
+        matches!(
+            result,
+            Err(WaitError::TimedOut {
+                phase: WaitTimeoutPhase::ProcessExit,
+                stdout_eof: true,
+                stderr_eof: true,
+                ..
+            })
+        ),
+        "expected process-exit timeout, got {result:?}"
+    );
 }
 
 /// Primary exits at once, but the async helper holds the capture pipes.

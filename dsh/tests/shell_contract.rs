@@ -10,11 +10,16 @@
 //! public shell behavior, not implementation regressions.
 
 mod common;
+// Only this target needs the TOML runner and its self-tests. Modules in
+// common/mod.rs are compiled into every integration test that imports it.
+#[path = "common/contract.rs"]
+mod contract;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
-use common::contract::{
+use contract::{
     CaseResult, ContractCase, check_allowlist, check_duplicate_ids, compare_with_reference_shells,
     load_allowlist, load_contract_file, render_results, run_case,
 };
@@ -46,7 +51,7 @@ fn spec_files() -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-fn load_all_cases() -> BTreeMap<String, Vec<ContractCase>> {
+static CASES: LazyLock<BTreeMap<String, Vec<ContractCase>>> = LazyLock::new(|| {
     let mut map = BTreeMap::new();
     for (name, path) in spec_files() {
         match load_contract_file(&path) {
@@ -57,7 +62,7 @@ fn load_all_cases() -> BTreeMap<String, Vec<ContractCase>> {
         }
     }
     map
-}
+});
 
 /// Run every case of one spec file; collect failures and panic once.
 fn run_contract_file(name: &str, cases: &[ContractCase]) -> Vec<CaseResult> {
@@ -83,8 +88,7 @@ macro_rules! contract_test {
     ($name:ident, $file:literal) => {
         #[test]
         fn $name() {
-            let all = load_all_cases();
-            let cases = all
+            let cases = CASES
                 .get($file)
                 .unwrap_or_else(|| panic!("spec file {} not found", $file));
             run_contract_file($file, cases);
@@ -115,18 +119,18 @@ contract_test!(contract_lisp_command_result, "lisp-command-result.toml");
 /// XFAIL allowlist. A new hidden `xfail` or a stale entry fails here.
 #[test]
 fn contract_suite_structure() {
-    let all = load_all_cases();
+    let all = &*CASES;
     assert!(
         all.values().any(|cases| !cases.is_empty()),
         "no contract cases loaded"
     );
-    if let Err(err) = check_duplicate_ids(&all) {
+    if let Err(err) = check_duplicate_ids(all) {
         panic!("duplicate contract case ids:\n{err}");
     }
     let allowlist_path = spec_dir().join("xfail-allowlist.txt");
     let allowlist =
         load_allowlist(&allowlist_path).unwrap_or_else(|err| panic!("allowlist: {err}"));
-    if let Err(err) = check_allowlist(&all, &allowlist) {
+    if let Err(err) = check_allowlist(all, &allowlist) {
         panic!("xfail allowlist mismatch:\n{err}");
     }
     let total: usize = all.values().map(Vec::len).sum();

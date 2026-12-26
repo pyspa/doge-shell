@@ -1,7 +1,6 @@
 //! Noninteractive output remains byte-exact across capture and redirection.
 mod common;
 
-use common::contract::expand_tokens;
 use common::process::{DEFAULT_CASE_TIMEOUT, spawn_dsh_unlocked};
 
 #[test]
@@ -60,9 +59,10 @@ fn external_output_preserves_bytes_and_streams() {
             .unwrap()
             .rsplit_once('\'')
             .unwrap();
-        let script = expand_tokens(&format!(
-            "printf '%s' '{source}' > emit.sh; {{{{SH}}}} emit.sh{suffix}"
-        ));
+        let script = format!(
+            "printf '%s' '{source}' > emit.sh; {} emit.sh{suffix}",
+            common::sh_path()
+        );
         let output = spawn_dsh_unlocked(["-c", &script], None)
             .wait(DEFAULT_CASE_TIMEOUT)
             .expect("bounded command completion");

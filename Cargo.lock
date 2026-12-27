@@ -1109,6 +1109,7 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rust-embed",
+ "rustix",
  "serde",
  "serde_json",
  "shell-words",

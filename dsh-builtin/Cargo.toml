@@ -29,6 +29,7 @@ sysinfo.workspace = true
 crossterm.workspace = true
 tempfile = "3.8"
 rust-embed = "8.5"
+rustix = { version = "1.1", features = ["fs"] }
 
 getopts = "0.2"
 regex = "1.11"

@@ -91,6 +91,8 @@ Options:
   -f, --force      Overwrite existing files except other sources in this batch
   -h, --help       Show this help message
 
+Without -f, renaming requires filesystem support for atomic no-replace.
+
 Pattern Syntax:
   Use glob patterns with capture groups in parentheses
   * matches any characters except /
@@ -203,8 +205,8 @@ fn execute_dmv(
             }
 
             // An earlier move can change the resolution of a symlinked parent.
-            check_target(&sources, old_path, new_path, force)?;
-            fs::rename(old_path, new_path).map_err(|e| {
+            let entry = check_target(&sources, old_path, new_path, force)?;
+            rename_entry(old_path, entry, force).map_err(|e| {
                 format!(
                     "Failed to rename {} to {}: {}",
                     old_path.display(),
@@ -217,6 +219,17 @@ fn execute_dmv(
     }
 
     Ok(count)
+}
+
+fn rename_entry(source: &Path, target: &Path, force: bool) -> std::io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+    if force {
+        return fs::rename(source, target);
+    }
+    // A new destination can appear after check_target. Never fall back to
+    // a replacing rename if the filesystem cannot enforce this constraint.
+    renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE).map_err(Into::into)
 }
 
 fn find_matching_files(matcher: &Regex, recursive: bool) -> Result<Vec<PathBuf>, String> {
@@ -342,14 +355,13 @@ fn check_rename_conflicts(
     Ok(sources)
 }
 
-fn check_target(
+fn check_target<'a>(
     sources: &Sources<'_>,
     source: &Path,
-    target: &Path,
+    target: &'a Path,
     force: bool,
-) -> Result<(), String> {
-    // Path components normalize away trailing slashes and "/.", but rename
-    // sees the original spelling. Reject invalid plans before any mkdir or move.
+) -> Result<&'a Path, String> {
+    // Validate the original spelling before components() strips "/" and "/.".
     let bytes = target.as_os_str().as_encoded_bytes();
     let last = bytes.rsplit(|&b| b == b'/').find(|part| !part.is_empty());
     if matches!(last, None | Some(b"." | b"..")) {
@@ -367,6 +379,9 @@ fn check_target(
         ));
     }
 
+    // A trailing slash can make both symlink_metadata and rename follow the
+    // final link. Return the same entry spelling for the actual rename.
+    let target = target.components().as_path();
     match fs::symlink_metadata(target) {
         Ok(meta)
             if sources
@@ -438,7 +453,7 @@ fn check_target(
         Err(err) => return Err(format!("Cannot inspect target {}: {err}", target.display())),
     }
 
-    Ok(())
+    Ok(target)
 }
 
 #[cfg(test)]
@@ -627,6 +642,52 @@ mod tests {
                     "{replacement}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn without_force_a_file_created_after_the_last_check_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("report.txt");
+        let target = dir.path().join("report.bak");
+        fs::write(&source, "draft").unwrap();
+        let plan = [(source.clone(), target.clone())];
+        let sources = check_rename_conflicts(&plan, false).unwrap();
+        let entry = check_target(&sources, &source, &target, false).unwrap();
+
+        // Another writer saves the destination before the rename.
+        fs::write(&target, "saved").unwrap();
+        let result = rename_entry(&source, entry, false);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "saved");
+        assert_eq!(fs::read_to_string(&source).unwrap(), "draft");
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+    }
+
+    #[test]
+    fn directory_rename_does_not_follow_a_link_created_after_the_last_check() {
+        for force in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("folder");
+            let target = dir.path().join("new///");
+            let link = dir.path().join("new");
+            let empty = dir.path().join("empty");
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join("data"), "keep").unwrap();
+            fs::create_dir(&empty).unwrap();
+            let plan = [(source.clone(), target.clone())];
+            let sources = check_rename_conflicts(&plan, force).unwrap();
+            let entry = check_target(&sources, &source, &target, force).unwrap();
+
+            std::os::unix::fs::symlink(&empty, &link).unwrap();
+            // Path equality ignores trailing slashes, but macOS lookup does not.
+            assert_eq!(entry.as_os_str(), link.as_os_str());
+            assert!(rename_entry(&source, entry, force).is_err());
+            assert!(link.is_symlink());
+            assert!(fs::read_dir(&empty).unwrap().next().is_none());
+            assert_eq!(fs::read_to_string(source.join("data")).unwrap(), "keep");
         }
     }
 

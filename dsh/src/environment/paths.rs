@@ -117,25 +117,37 @@ impl Environment {
             return explicit_command_file(cmd);
         }
 
-        let cacheable = path_lookup_is_cacheable(&self.variable_state.paths);
-
-        if cacheable {
-            let cached = self.completion_state.command_cache.read().get(cmd).cloned();
-            if let Some(cached) = cached {
-                if is_executable_file(Path::new(&cached)) {
-                    return Some(cached);
-                }
-                self.completion_state.command_cache.write().remove(cmd);
-            }
+        let paths = &self.variable_state.paths;
+        if !path_lookup_is_cacheable(paths) {
+            return lookup_in_paths(paths, cmd);
         }
 
-        let resolved = lookup_in_paths(&self.variable_state.paths, cmd);
-
-        if cacheable && let Some(path) = &resolved {
-            self.completion_state
-                .command_cache
-                .write()
-                .insert(cmd.to_string(), path.clone());
+        let cache = &self.completion_state.command_cache;
+        let cached = cache.read().get(cmd).cloned();
+        let resolved = if let Some(hit) = cached.as_deref().map(Path::new)
+            && let Some(parent) = hit.parent()
+            && let Some(index) = paths.iter().position(|dir| {
+                let dir = Path::new(dir);
+                // Path equality normalizes "." and repeated separators. Only
+                // the exact spelling passed to the OS identifies this hit.
+                dir == parent && dir.join(cmd).as_os_str() == hit.as_os_str()
+            }) {
+            // An earlier candidate may have been installed or made executable
+            // without changing PATH. Check in order, including on cache hits.
+            if let Some(preferred) = lookup_in_paths(&paths[..index], cmd) {
+                Some(preferred)
+            } else if is_executable_file(hit) {
+                return cached;
+            } else {
+                lookup_in_paths(&paths[index + 1..], cmd)
+            }
+        } else {
+            lookup_in_paths(paths, cmd)
+        };
+        if let Some(path) = &resolved {
+            cache.write().insert(cmd.to_owned(), path.clone());
+        } else if cached.is_some() {
+            cache.write().remove(cmd);
         }
 
         resolved

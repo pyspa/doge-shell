@@ -52,7 +52,9 @@ match as an alias definition, a builtin or exported Lisp name, or a path.
 An unknown name sets status 1. With multiple names any missing name sets
 status 1. Use `type NAME` or `command -V NAME` for a description and
 `type -a NAME` to list matches in lookup order, including other executables
-on PATH. Queries use the current shell's state. An isolated helper does
+on PATH. If a program earlier on PATH becomes executable, lookup and
+execution pick it up without requiring a new PATH assignment.
+Queries use the current shell's state. An isolated helper does
 not load the parent session's Lisp functions.
 
 `command NAME [ARG...]` skips aliases, exported Lisp functions and automatic

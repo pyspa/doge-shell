@@ -99,6 +99,8 @@ Pattern Syntax:
   ** matches any characters including /
   A leading **/ searches regular files here and below, without following links.
   Use (**/) to capture their relative directory (including its final slash).
+  Recursive searches skip hidden directories. To match a hidden name, start
+  the filename pattern with a literal dot, as in .(*).txt or (.*).txt.
   ? matches any single character
   [abc] matches any character in the set
   [!abc] matches any character outside the set
@@ -135,7 +137,8 @@ fn execute_dmv(
     // The scan visits each directory separately and matches basenames.
     let captured = pattern.strip_prefix("(**/)");
     let tail = captured.or_else(|| pattern.strip_prefix("**/"));
-    let capture_regex = parse_pattern(tail.unwrap_or(pattern))?;
+    let basename = tail.unwrap_or(pattern);
+    let capture_regex = parse_pattern(basename)?;
     let path_capture = if captured.is_some() {
         let root =
             std::env::current_dir().map_err(|e| format!("Failed to get current directory: {e}"))?;
@@ -144,8 +147,11 @@ fn execute_dmv(
         None
     };
 
-    // Find all matching files
-    let matches = find_matching_files(&capture_regex, tail.is_some())?;
+    // Capture delimiters do not consume filename characters. An empty
+    // capture can precede the leading dot, but a wildcard cannot.
+    let prefix = basename.trim_start_matches("()");
+    let explicit_dot = prefix.starts_with('.') || prefix.starts_with("(.");
+    let matches = find_matching_files(&capture_regex, tail.is_some(), explicit_dot)?;
 
     if matches.is_empty() {
         if verbose {
@@ -232,11 +238,15 @@ fn rename_entry(source: &Path, target: &Path, force: bool) -> std::io::Result<()
     renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE).map_err(Into::into)
 }
 
-fn find_matching_files(matcher: &Regex, recursive: bool) -> Result<Vec<PathBuf>, String> {
+fn find_matching_files(
+    matcher: &Regex,
+    recursive: bool,
+    explicit_dot: bool,
+) -> Result<Vec<PathBuf>, String> {
     let current_dir =
         std::env::current_dir().map_err(|e| format!("Failed to get current directory: {e}"))?;
     let mut matches = Vec::new();
-    find_matches_in_dir(&current_dir, matcher, recursive, &mut matches)?;
+    find_matches_in_dir(&current_dir, matcher, recursive, explicit_dot, &mut matches)?;
     Ok(matches)
 }
 
@@ -244,6 +254,7 @@ fn find_matches_in_dir(
     dir: &Path,
     matcher: &Regex,
     recursive: bool,
+    explicit_dot: bool,
     matches: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     let entries = fs::read_dir(dir)
@@ -251,17 +262,20 @@ fn find_matches_in_dir(
 
     for entry in entries {
         let entry = entry.map_err(|e| format!("Cannot read entry in {}: {e}", dir.display()))?;
-        // Use the same compiled pattern for selection and capture extraction.
-        if matcher.is_match(&entry.file_name().to_string_lossy()) {
+        let name = entry.file_name();
+        let hidden = name.as_encoded_bytes().starts_with(b".");
+        // An explicit dot applies only to the basename, never to **/.
+        if (!hidden || explicit_dot) && matcher.is_match(&name.to_string_lossy()) {
             matches.push(entry.path());
         }
         if recursive
+            && !hidden
             && entry
                 .file_type()
                 .map_err(|e| format!("Cannot inspect {}: {e}", entry.path().display()))?
                 .is_dir()
         {
-            find_matches_in_dir(&entry.path(), matcher, true, matches)?;
+            find_matches_in_dir(&entry.path(), matcher, true, explicit_dot, matches)?;
         }
     }
     Ok(())

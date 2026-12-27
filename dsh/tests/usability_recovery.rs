@@ -681,6 +681,13 @@ fn check_stdin_and_compatibility_guidance() {
         ("echo ok\nset -e \"$args\"", "2:5", "pipefail"),
         ("echo ok\n(echo a) > out", "2:1", "standalone"),
         ("echo ok\n  if true; then echo yes; fi\n", "2:3", "bash"),
+        ("echo ok\n  time -p if(false)\n", "2:11", "keyword `if`"),
+        (
+            "true && ! time -p backup()\n",
+            "1:19",
+            "function definition",
+        ),
+        ("echo $(time while false)", "1:13", "keyword `while`"),
         ("echo ok\necho あ |\n", "2:8", "help syntax"),
     ] {
         let out =
@@ -822,13 +829,18 @@ fn command_pipeline_uses_builtin_policy_even_with_same_name_lisp() {
 }
 
 #[test]
-fn check_chat_marker_only_at_the_start_of_a_logical_input() {
+fn check_keeps_chat_markers_and_control_words_in_their_syntactic_context() {
     let dir = tempfile::tempdir().unwrap();
     for text in [
         "true || !echo test",
         "echo ok; !echo test",
         "| !echo test",
         "echo \"!foo\"",
+        "echo time -p if while(false)",
+        "time -p printf if",
+        "time 'if' false",
+        r"\time if false",
+        "time if$(echo suffix)",
     ] {
         let out = run(&dir, &["--check", "-c", text]);
         assert!(out.status.success(), "{out:?}");

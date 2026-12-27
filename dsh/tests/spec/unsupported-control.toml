@@ -573,3 +573,118 @@ status = 1
 stdout_exact = ""
 stderr_contains = ["array assignment"]
 files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.timed-condition-stdin"
+class = "dogesh"
+mode = "interactive"
+script = """
+echo PREFIX > prefix; time -p if false; then
+echo BODY > body
+fi
+echo AFTER
+"""
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `if`"]
+files = [{ path = "prefix", exists = false }, { path = "body", exists = false }]
+
+[[case]]
+id = "unsupported-control.prefixed-function-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "true && ! time -p backup-db()\n(echo BODY > body)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported function definition"]
+files = [{ path = "body", exists = false }]
+
+[[case]]
+id = "unsupported-control.adjacent-condition"
+class = "dogesh"
+mode = "command"
+script = "echo PREFIX > prefix; if(echo CONDITION > condition; false)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `if`"]
+files = [{ path = "prefix", exists = false }, { path = "condition", exists = false }]
+
+[[case]]
+id = "unsupported-control.adjacent-loop-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "while(false); do\necho BODY > body\ndone\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `while`"]
+files = [{ path = "body", exists = false }]
+
+[[case]]
+id = "unsupported-control.nested-after-group-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "time if (false) then if false; then true; fi\necho BODY > marker\nfi\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `if`"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.complete-function-group-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "time -p function f() (echo BODY > marker)\necho AFTER\n"
+[case.expect]
+status = 0
+stdout_exact = "AFTER\n"
+stderr_contains = ["unsupported control keyword `function`"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negated-group-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "time if !(true) then if false; then true; fi\necho BODY > marker\nfi\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `if`"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.implicit-for-list-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "function f() for x do while false; do true; done\necho BODY > marker\ndone\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `function`"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.complete-braced-for-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "function f() for x; { echo BODY > marker; }\necho AFTER\n"
+[case.expect]
+status = 0
+stdout_exact = "AFTER\n"
+stderr_contains = ["unsupported control keyword `function`"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.complete-case-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "time case x in x) echo BODY > marker ;& if) true ;;& esac\necho AFTER\n"
+[case.expect]
+status = 0
+stdout_exact = "AFTER\n"
+stderr_contains = ["unsupported control keyword `case`"]
+files = [{ path = "marker", exists = false }]

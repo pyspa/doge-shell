@@ -9,29 +9,15 @@ use crate::parser::{Rule, ShellParser};
 use anyhow::Result;
 use pest::Parser as _;
 use pest::iterators::{Pair, Pairs};
+use std::iter::Peekable;
+
+const TIME_OPTIONS: [&str; 2] = ["-p", "--"];
 
 pub(super) fn validate(input: &str, pairs: Option<Pairs<'_, Rule>>) -> Result<()> {
     if let Some((_, message)) = compatibility_issue(input, pairs.clone()) {
         return Err(crate::shell::BatchInputError(format!("syntax error: {message}")).into());
     }
-    let Some(pairs) = pairs else { return Ok(()) };
-    let has_parens = input.contains('(');
-    let Some(message) = pairs.flatten().find_map(|pair| {
-        if let Some(keyword) = keyword(&pair) {
-            return Some(format!(
-                "syntax error: unsupported control keyword `{keyword}`"
-            ));
-        }
-        // The tolerant parser can stop at the name in "name()". Match
-        // against the original source, and only at command positions.
-        if has_parens
-            && pair.as_rule() == Rule::argv0
-            && ShellParser::parse(Rule::function_header, &input[pair.as_span().start()..]).is_ok()
-        {
-            return Some("syntax error: unsupported function definition".to_owned());
-        }
-        None
-    }) else {
+    let Some((_, message)) = pairs.and_then(|pairs| unsupported_header(input, pairs)) else {
         return Ok(());
     };
 
@@ -169,7 +155,7 @@ fn command_issue(input: &str, command: Pair<'_, Rule>) -> Option<(usize, &'stati
         }
         if raw == "time" {
             index += 1;
-            for flag in ["-p", "--"] {
+            for flag in TIME_OPTIONS {
                 if words.get(index).is_some_and(|p| p.as_str() == flag) {
                     index += 1;
                 }
@@ -188,18 +174,73 @@ fn command_issue(input: &str, command: Pair<'_, Rule>) -> Option<(usize, &'stati
     None
 }
 
-pub(super) fn keyword(pair: &Pair<'_, Rule>) -> Option<&'static str> {
-    if pair.as_rule() != Rule::argv0 {
-        return None;
+// Keep the command position open across Bash pipeline prefixes, both in
+// the execution tree and in the scanner that decides whether stdin can resume.
+fn pipeline_prefix<'a>(
+    word: &str,
+    rest: &mut Peekable<impl Iterator<Item = Pair<'a, Rule>>>,
+) -> bool {
+    if word != "time" {
+        return word == "!";
     }
-    dsh_types::safety_policy::compound_statement_keyword(pair.as_str())
-        .filter(|word| !matches!(*word, "{" | "}" | "(" | ")"))
+    for flag in TIME_OPTIONS {
+        rest.next_if(|token| token.as_str() == flag);
+    }
+    true
+}
+
+// A parenthesized condition can share a span with its keyword. Only
+// split a bare opener: quotes, escapes and the '$' in 'if$(...)' matter.
+fn control_word(word: &str) -> &str {
+    match word.split_once('(') {
+        Some((opener @ ("if" | "while" | "until" | "for"), _)) => opener,
+        _ => word,
+    }
+}
+
+pub(super) fn unsupported_header(input: &str, pairs: Pairs<'_, Rule>) -> Option<(usize, String)> {
+    let has_parens = input.contains('(');
+    for command in pairs
+        .flatten()
+        .filter(|p| p.as_rule() == Rule::simple_command)
+    {
+        let mut words = command
+            .into_inner()
+            .filter(|p| matches!(p.as_rule(), Rule::argv0 | Rule::args))
+            .flat_map(Pair::into_inner)
+            .filter(|p| p.as_rule() == Rule::span)
+            .peekable();
+        while let Some(word) = words.next() {
+            let offset = word.as_span().start();
+            let raw = control_word(word.as_str());
+            if let Some(keyword) = dsh_types::safety_policy::compound_statement_keyword(raw)
+                .filter(|word| !matches!(*word, "{" | "}" | "(" | ")"))
+            {
+                return Some((
+                    offset,
+                    format!("syntax error: unsupported control keyword `{keyword}`"),
+                ));
+            }
+            // The tolerant parser can stop at the name in "name()".
+            // Check the source before skipping a possible prefix like time().
+            if has_parens && ShellParser::parse(Rule::function_header, &input[offset..]).is_ok() {
+                return Some((
+                    offset,
+                    "syntax error: unsupported function definition".into(),
+                ));
+            }
+            if !pipeline_prefix(word.as_str(), &mut words) {
+                break;
+            }
+        }
+    }
+    None
 }
 
 #[derive(PartialEq)]
 enum Block {
     End(&'static str),
-    Function,
+    LoopHeader,
     CaseSubject,
     CaseIn,
     CasePattern,
@@ -217,10 +258,13 @@ fn has_open_control(input: &str) -> bool {
     let mut blocks = Vec::new();
     let mut command_start = true;
     let mut redirect = false;
+    let mut after_compound = false;
     let mut previous = "";
-    for token in scan.next().expect("scan root").into_inner() {
+    let mut tokens = scan.next().expect("scan root").into_inner().peekable();
+    while let Some(token) = tokens.next() {
         let word = token.as_str();
         let prev = std::mem::replace(&mut previous, word);
+        let compound_boundary = std::mem::take(&mut after_compound);
         // The continuation reader can already have collected a whole
         // multiline group. Its header was still open at the line break.
         if token.as_rule() == Rule::completion_newline && !blocks.is_empty() {
@@ -231,6 +275,12 @@ fn has_open_control(input: &str) -> bool {
         // even when they look like control keywords.
         if let Some(block) = blocks.last_mut() {
             match (&*block, word) {
+                // A for/select body can be either do ... done or { ... }.
+                // In the iteration list both openers are ordinary data.
+                (LoopHeader, "do" | "{") if command_start && !redirect => {
+                    *block = End(if word == "do" { "done" } else { "}" });
+                    continue;
+                }
                 (CaseSubject, _) => {
                     *block = CaseIn;
                     continue;
@@ -239,13 +289,14 @@ fn has_open_control(input: &str) -> bool {
                     *block = CasePattern;
                     continue;
                 }
-                (End("esac"), ";") if prev == ";" => {
+                (End("esac"), _) if token.as_rule() == Rule::control_case_end => {
                     *block = CasePattern;
                     continue;
                 }
-                (CasePattern, "esac") if matches!(prev, "in" | ";") => {
+                (CasePattern, "esac") if matches!(prev, "in" | ";;" | ";&" | ";;&") => {
                     blocks.pop();
-                    command_start = false;
+                    command_start = true;
+                    after_compound = true;
                     continue;
                 }
                 (CasePattern, _)
@@ -253,39 +304,67 @@ fn has_open_control(input: &str) -> bool {
                 {
                     *block = End("esac");
                     command_start = true;
+                    // The final clause can be empty: "case x in x) esac".
+                    after_compound = true;
                     continue;
                 }
                 (CaseIn | CasePattern, _) => continue,
-                (Function, "{") => {
-                    *block = End("}");
-                    command_start = true;
-                    continue;
-                }
                 _ => {}
             }
         }
 
         match token.as_rule() {
-            Rule::completion_control | Rule::completion_newline | Rule::completion_unsupported => {
+            Rule::completion_control
+            | Rule::control_case_end
+            | Rule::completion_newline
+            | Rule::completion_unsupported => {
                 command_start = true;
                 redirect = false;
             }
             Rule::completion_redirect => redirect = true,
-            Rule::completion_word | Rule::function_header if std::mem::take(&mut redirect) => {}
-            Rule::function_header if command_start => {
-                // The body may start with another control header, or be a
-                // compound command on the next logical line.
-                let body = input[token.as_span().end()..].trim_start_matches(SHELL_WHITESPACE);
+            Rule::completion_word
+            | Rule::control_group_prefix
+            | Rule::control_group
+            | Rule::function_header
+                if std::mem::take(&mut redirect) => {}
+            // Only a group in command position can replace a separator.
+            // An argument or a redirect target cannot close a block.
+            Rule::control_group if command_start => after_compound = true,
+            Rule::function_header | Rule::completion_word
+                if command_start
+                    && (token.as_rule() == Rule::function_header || word == "function") =>
+            {
+                // After either "f()" or "function f[()]", scan the body as
+                // a compound command. A missing body owns the next line.
+                let header = if word == "function" {
+                    let Some(name) = tokens.next_if(|p| {
+                        matches!(
+                            p.as_rule(),
+                            Rule::completion_word
+                                | Rule::function_header
+                                | Rule::control_group_prefix
+                        )
+                    }) else {
+                        return true;
+                    };
+                    name
+                } else {
+                    token
+                };
+                let body = input[header.as_span().end()..].trim_start_matches(SHELL_WHITESPACE);
                 if body.is_empty() || body.starts_with('#') {
                     return true;
                 }
             }
-            Rule::completion_word if command_start => {
+            Rule::completion_word | Rule::control_group_prefix if command_start => {
+                if pipeline_prefix(word, &mut tokens) {
+                    continue;
+                }
                 // A condition or a body can start with another header.
                 match word {
                     "if" => blocks.push(End("fi")),
                     "while" | "until" => blocks.push(End("done")),
-                    "then" | "else" | "elif" | "do" | "!" => {}
+                    "then" | "else" | "elif" | "do" => {}
                     "{" => blocks.push(End("}")),
                     _ if word.contains('=')
                         && ShellParser::parse(Rule::assignment, word).is_ok() => {}
@@ -293,14 +372,30 @@ fn has_open_control(input: &str) -> bool {
                         command_start = false;
                         match word {
                             "case" => blocks.push(CaseSubject),
-                            "for" | "select" => blocks.push(End("done")),
-                            "function" => blocks.push(Function),
+                            "for" | "select" => {
+                                blocks.push(LoopHeader);
+                                // Skip the variable or arithmetic clause. Both
+                                // "for x do" and "for ((...)) do" omit ';'.
+                                if let Some(head) = tokens.next_if(|p| {
+                                    matches!(
+                                        p.as_rule(),
+                                        Rule::completion_word | Rule::control_group
+                                    )
+                                }) {
+                                    command_start = head.as_rule() == Rule::control_group
+                                        || tokens.peek().is_some_and(|p| p.as_str() == "do");
+                                }
+                            }
                             // A prefix assignment or redirect can precede a
                             // command name, but not a closing reserved word.
-                            _ if matches!(prev, ";" | "&")
+                            _ if (compound_boundary || matches!(prev, ";" | "&"))
                                 && matches!(blocks.last(), Some(End(end)) if *end == word) =>
                             {
                                 blocks.pop();
+                                // A completed compound can directly precede
+                                // another reserved word, e.g. "} done" or "fi fi".
+                                command_start = true;
+                                after_compound = true;
                             }
                             _ => {}
                         }

@@ -438,6 +438,55 @@ fn relative_path_entries_disable_persistent_command_cache() {
 }
 
 #[test]
+fn lookup_promotes_a_new_earlier_executable_over_a_live_cache_hit() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = ["first", "middle", "last"].map(|name| root.path().join(name));
+    for dir in &dirs {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let env = env_with_paths(dirs.iter().map(|dir| dir.display().to_string()).collect());
+    let env = env.read();
+    let name = "dsh-path-choice";
+    for dir in dirs.iter().rev() {
+        let installed = write_mode_file(dir, name, 0o755);
+        let expected = installed.to_str().unwrap().to_owned();
+        assert_eq!(env.lookup(name).as_ref(), Some(&expected));
+        assert_eq!(
+            env.completion_state.command_cache.read().get(name),
+            Some(&expected)
+        );
+    }
+    for dir in dirs {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    assert_eq!(env.lookup(name), None);
+    assert!(!env.completion_state.command_cache.read().contains_key(name));
+}
+
+#[test]
+fn lookup_does_not_confuse_a_too_long_path_with_the_cached_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let preferred = root.path().join("preferred");
+    let fallback = root.path().join("fallback");
+    std::fs::create_dir(&preferred).unwrap();
+    std::fs::create_dir(&fallback).unwrap();
+    let name = "dsh-path-choice";
+    let last = write_mode_file(&fallback, name, 0o755);
+    // Path equality collapses repeated separators, but the OS rejects the
+    // overlong spelling before resolving the same directory.
+    let too_long = format!("{}{}", "/".repeat(8192), fallback.display());
+    assert_eq!(Path::new(&too_long), fallback);
+    let env = env_with_paths(vec![
+        too_long,
+        preferred.display().to_string(),
+        fallback.display().to_string(),
+    ]);
+    assert_eq!(env.read().lookup(name).as_deref(), last.to_str());
+    let earlier = write_mode_file(&preferred, name, 0o755);
+    assert_eq!(env.read().lookup(name).as_deref(), earlier.to_str());
+}
+
+#[test]
 fn same_value_path_assignment_invalidates_command_cache() {
     init();
     let dir_a = tempfile::tempdir().unwrap();

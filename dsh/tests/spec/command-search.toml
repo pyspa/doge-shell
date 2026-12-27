@@ -35,6 +35,38 @@ status = 0
 stdout_contains = ["MARKER-B"]
 
 [[case]]
+id = "command-search.preferred-executable-becomes-available"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir first second
+printf '#!/bin/sh\necho FIRST\n' > first/dsh-path-choice
+printf '#!/bin/sh\necho SECOND\n' > second/dsh-path-choice
+chmod 644 first/dsh-path-choice
+chmod 755 second/dsh-path-choice
+root=$(pwd)
+original=$PATH
+PATH=$root/first:$root/second
+dsh-path-choice
+PATH=$original chmod 755 first/dsh-path-choice
+command -v dsh-path-choice > selected
+type -a dsh-path-choice > matches
+dsh-path-choice
+dsh-path-choice | PATH=$original cat
+PATH=$root/second dsh-path-choice
+dsh-path-choice
+PATH=$original
+test "$(cat selected)" = "$root/first/dsh-path-choice" && echo PREFERRED
+printf 'dsh-path-choice is %s/dsh-path-choice\n' "$root/first" "$root/second" > expected
+cmp matches expected
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "SECOND\nFIRST\nFIRST\nSECOND\nFIRST\nPREFERRED\n"
+stderr_exact = ""
+
+[[case]]
 id = "command-search.command-scoped-path"
 class = "posix"
 mode = "command"

@@ -412,6 +412,56 @@ stdout_exact = "deep root.bak deep/file.bak deep/other deep/sub.txt deep/sub.txt
 stderr_exact = ""
 
 [[case]]
+id = "simple-command.dmv-wildcards-skip-dotfiles"
+class = "dogesh"
+mode = "command"
+script = '''
+echo visible > report.txt
+echo private > .draft.txt
+echo saved > .draft.bak
+dmv -nf '(*).txt' '$1.bak'
+dmv -f '(*).txt' '$1.bak'
+dmv '[.](*).txt' 'unexpected-$1'
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["Would rename:", "report.txt", "report.bak"]
+stdout_not_contains = [".draft.txt"]
+stderr_exact = ""
+files = [
+  { path = "report.bak", content_exact = "visible\n" },
+  { path = ".draft.txt", content_exact = "private\n" },
+  { path = ".draft.bak", content_exact = "saved\n" },
+  { path = "unexpected-draft", exists = false },
+]
+
+[[case]]
+id = "simple-command.dmv-recursive-hidden-ancestors-and-explicit-dot"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir -p docs/.internal .cache/deep
+echo visible > docs/file.txt
+echo private > docs/.draft.txt
+echo saved > .cache/deep/file.txt
+echo hidden > docs/.internal/.draft.txt
+dmv '**/(*).txt' '$1.bak'
+dmv '(**/)(.*).txt' '$1$2.done'
+'''
+
+[case.expect]
+status = 0
+stdout_exact = ""
+stderr_exact = ""
+files = [
+  { path = "docs/file.bak", content_exact = "visible\n" },
+  { path = "docs/.draft.done", content_exact = "private\n" },
+  { path = ".cache/deep/file.txt", content_exact = "saved\n" },
+  { path = "docs/.internal/.draft.txt", content_exact = "hidden\n" },
+]
+
+[[case]]
 id = "simple-command.dmv-recursive-captured-prefix"
 class = "dogesh"
 mode = "command"

@@ -14,12 +14,16 @@ pub fn exit_description() -> &'static str {
 
 /// Built-in exit command implementation.
 ///
-/// `exit` uses the last status (`$?`), `exit N` uses `N` modulo 256. The
+/// `exit [--] [N]` uses the last status (`$?`) or `N` modulo 256. The
 /// returned status becomes the command status, and the shell stops
 /// evaluating once `exit_shell` has been requested. With more than one
-/// operand nothing exits and the command fails, like bash.
+/// operand nothing exits and the command fails.
 pub fn exit(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    let code = match argv.get(1..).unwrap_or_default() {
+    let mut operands = argv.get(1..).unwrap_or_default();
+    if operands.first().is_some_and(|arg| arg == "--") {
+        operands = &operands[1..];
+    }
+    let code = match operands {
         [] => proxy
             .get_var("?")
             .and_then(|status| status.parse::<i32>().ok())
@@ -73,6 +77,25 @@ mod tests {
         proxy.vars.insert("?".to_string(), "7".to_string());
         assert_eq!(run(&["exit"], &mut proxy), ExitStatus::ExitedWith(7));
         assert_eq!(proxy.exit_requests, 1);
+    }
+
+    #[test]
+    fn only_one_leading_double_dash_is_an_option_delimiter() {
+        for (argv, status, requests) in [
+            (vec!["exit", "--", "0"], 0, 1),
+            (vec!["exit", "--", "257"], 1, 1),
+            (vec!["exit", "--", "--"], NUMERIC_ARGUMENT_REQUIRED, 1),
+            (vec!["exit", "--", "1", "2"], 1, 0),
+            (vec!["exit", "1", "--"], 1, 0),
+        ] {
+            let mut proxy = TestShellProxy::default();
+            assert_eq!(
+                run(&argv, &mut proxy),
+                ExitStatus::ExitedWith(status),
+                "{argv:?}"
+            );
+            assert_eq!(proxy.exit_requests, requests, "{argv:?}");
+        }
     }
 
     #[test]

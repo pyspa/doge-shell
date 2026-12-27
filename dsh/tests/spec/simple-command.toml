@@ -488,6 +488,73 @@ files = [
 ]
 
 [[case]]
+id = "simple-command.dmv-directory-target-does-not-follow-final-link"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir a.src b.src empty
+echo first > a.src/data
+echo second > b.src/data
+ln -s empty a
+dmv -nf '(*).src' '$1/' || echo PREVIEW:$?
+dmv -f '(*).src' '$1/' || echo APPLY:$?
+test -L a && echo LINK
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "PREVIEW:1\nAPPLY:1\nLINK\n"
+stderr_contains = ["directory and non-directory"]
+files = [
+  { path = "a.src/data", content_exact = "first\n" },
+  { path = "b.src/data", content_exact = "second\n" },
+  { path = "b/data", exists = false },
+  { path = "empty/data", exists = false },
+]
+
+[[case]]
+id = "simple-command.dmv-directory-target-dangling-link"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir folder
+echo keep > folder/data
+ln -s missing link
+dmv -n folder link/// || echo PREVIEW:$?
+dmv -nf folder link/// || echo FORCE:$?
+dmv -f folder link/// || echo APPLY:$?
+test -L link && echo LINK
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "PREVIEW:1\nFORCE:1\nAPPLY:1\nLINK\n"
+stderr_contains = ["already exists", "directory and non-directory"]
+files = [{ path = "folder/data", content_exact = "keep\n" }]
+
+[[case]]
+id = "simple-command.dmv-directory-target-and-force"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir folder empty
+echo move > folder/data
+echo old > original
+echo new > replacement
+dmv folder new/ && dmv -f new empty/ && dmv -f replacement original
+'''
+
+[case.expect]
+status = 0
+stdout_exact = ""
+stderr_exact = ""
+files = [
+  { path = "empty/data", content_exact = "move\n" },
+  { path = "original", content_exact = "new\n" },
+  { path = "replacement", exists = false },
+]
+
+[[case]]
 id = "simple-command.saved-commands-preserve-exit-status"
 class = "dogesh"
 mode = "command"

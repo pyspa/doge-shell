@@ -79,6 +79,46 @@ stdout_exact = "CD:1\nINDEX:1\nPUSH:1\nPOP:1\nPRESERVED\nQUOTED\n"
 stderr_contains = ["cd: too many arguments", "pushd: too many arguments", "popd: too many arguments"]
 
 [[case]]
+id = "directory-navigation.oversized-index-is-not-a-directory"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir ./+18446744073709551616 ./-18446744073709551616
+OLDPWD=sentinel
+dirs -v > before
+cd -18446744073709551616 && echo wrong > marker || echo CD:$?
+pushd +18446744073709551616 && echo wrong > marker || echo PUSH:$?
+popd -18446744073709551616 || echo POP:$?
+dirs -v > after
+cmp before after && test "$OLDPWD" = sentinel && echo PRESERVED
+cd ./-18446744073709551616 && echo EXPLICIT
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "CD:1\nPUSH:1\nPOP:1\nPRESERVED\nEXPLICIT\n"
+stderr_contains = [
+  "cd: 18446744073709551616: directory stack index out of range",
+  "pushd: 18446744073709551616: directory stack index out of range",
+  "popd: 18446744073709551616: directory stack index out of range",
+]
+files = [
+  { path = "-18446744073709551616/marker", exists = false },
+  { path = "+18446744073709551616/marker", exists = false },
+]
+
+[[case]]
+id = "directory-navigation.cd-help-reports-write-error"
+class = "dogesh"
+mode = "command"
+script = "cd --help 1</dev/null && echo WRONG || echo HELP:$?"
+
+[case.expect]
+status = 0
+stdout_exact = "HELP:1\n"
+stderr_contains = ["cd: write error"]
+
+[[case]]
 id = "directory-navigation.cd-option-terminator"
 class = "dogesh"
 mode = "command"

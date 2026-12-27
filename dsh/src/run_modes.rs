@@ -53,6 +53,28 @@ pub async fn run_shell() -> ExitCode {
     run_with_cli(Cli::parse()).await
 }
 
+/// A launcher can change cwd without updating PWD. Keep a valid logical
+/// path through symlinks, but never export a stale or lossy directory name.
+fn initialize_pwd(env: &mut Environment) {
+    use std::os::unix::fs::MetadataExt;
+
+    if let Some(pwd) = env.get_var("PWD")
+        && Path::new(&pwd).is_absolute()
+        && !pwd.split('/').any(|part| matches!(part, "." | ".."))
+        && let (Ok(inherited), Ok(actual)) = (std::fs::metadata(&pwd), std::fs::metadata("."))
+        && (inherited.dev(), inherited.ino()) == (actual.dev(), actual.ino())
+    {
+        return;
+    }
+    match std::env::current_dir()
+        .ok()
+        .and_then(|cwd| cwd.into_os_string().into_string().ok())
+    {
+        Some(pwd) => env.set_and_export_shell_var("PWD".into(), pwd),
+        None => env.unset_shell_var("PWD"),
+    }
+}
+
 pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
     // Internal re-exec helper (background builtins, isolated subshells).
     // Runs before everything: no config.lisp, no history, no MCP, no
@@ -94,6 +116,7 @@ pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
 
     let run_mode = RunMode::from_cli(&cli);
     let env = Environment::new();
+    initialize_pwd(&mut env.write());
     if let RunMode::Command {
         argv0, positional, ..
     }

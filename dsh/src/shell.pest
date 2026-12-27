@@ -205,7 +205,13 @@ compat_assignment = { assign_name ~ ("[" ~ (scan_single | scan_double | scan_esc
     | PUSH("[") | ("]" ~ DROP) | (!"]" ~ ANY))* ~ "]")? ~ "+"? ~ "=" }
 // Strict validation only: an unsupported function header can precede a
 // compound command on the next line. Keep the editor grammar unchanged.
-control_scan = { (function_header | completion_item)* ~ EOI }
+// A group can delimit reserved words without spaces or semicolons, as
+// in if(false)then(true)fi. Keep its contents opaque to the outer scan.
+control_scan = { (function_header | control_group | control_group_prefix | control_case_end | completion_item)* ~ EOI }
+control_case_end = { ";;&" | ";;" | ";&" }
+control_group = { scan_group }
+// Keep bare prefixes such as !, -p and -- separate from their group too.
+control_group_prefix = { function_name ~ &"(" }
 // Bash also accepts unquoted command names such as backup-db and pkg.run.
 function_name = _{ !"#" ~ (!"=" ~ (word_char | glob_char | "{" | "}"))+ }
 function_header = { function_name ~ sp* ~ "(" ~ sp* ~ linebreak? ~ ")" }

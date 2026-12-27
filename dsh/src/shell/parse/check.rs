@@ -140,15 +140,8 @@ fn failure_location(input: &str) -> (usize, &'static str) {
         return (offset, "see help compatibility");
     }
     if let Ok(pairs) = parsed {
-        if let Some(keyword) = pairs
-            .clone()
-            .flatten()
-            .find(|p| control::keyword(p).is_some())
-        {
-            return (
-                keyword.as_span().start(),
-                "run this script with bash or use dogesh Lisp",
-            );
+        if let Some((offset, _)) = control::unsupported_header(input, pairs.clone()) {
+            return (offset, "run this script with bash or use dogesh Lisp");
         }
         if let Some(root) = pairs.into_iter().next() {
             let rest = input[root.as_span().end()..].trim_start_matches(SHELL_WHITESPACE);

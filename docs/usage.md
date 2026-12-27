@@ -96,6 +96,9 @@ if the name starts with a dash.
   `dogesh --allow-chat -c '! explain pipes'` or `dogesh --allow-chat` when
   piping input. Configured chat may send prompts to your provider.
   Background `!&` still requires an interactive terminal.
+- Shell negation such as `true && ! false` or `echo $(! false)` is rejected
+  before execution. Use `command_name || handle_failure` to handle a failed
+  command. A literal `!` in an argument, such as `test ! -e file`, still works.
 
 ### Removing variables and aliases
 

@@ -183,6 +183,81 @@ stdout_exact = ""
 stderr_contains = ["--allow-chat"]
 
 [[case]]
+id = "unsupported-control.negation-after-and"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE > before; true && ! false || echo WRONG > marker"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported shell negation"]
+files = [{ path = "before", exists = false }, { path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negation-adjacent-group"
+class = "dogesh"
+mode = "command"
+script = "false || !(echo BODY > inside) && echo WRONG > marker"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported shell negation"]
+files = [{ path = "inside", exists = false }, { path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negation-substitution-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "echo $(! false || echo WRONG > marker)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported shell negation"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negation-before-separate-header-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "true && ! false; if true; then echo NO; fi\necho AFTER > marker\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported shell negation"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negation-after-separate-header-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "if true; then echo NO; fi; true && ! false\necho AFTER > marker\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported shell negation"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negated-complete-header-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "true && ! if true; then echo NO; fi\necho AFTER\n"
+[case.expect]
+status = 0
+stdout_exact = "AFTER\n"
+stderr_contains = ["unsupported control keyword `if`"]
+
+[[case]]
+id = "unsupported-control.bang-is-data"
+class = "dogesh"
+mode = "command"
+script = "test ! -e missing && echo ! '!'; echo OK > !; cat !"
+[case.expect]
+status = 0
+stdout_exact = "! !\nOK\n"
+stderr_exact = ""
+
+[[case]]
 id = "unsupported-control.heredoc-leading-stdin"
 class = "dogesh"
 mode = "interactive"

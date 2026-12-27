@@ -17,10 +17,21 @@ pub(super) fn validate(input: &str, pairs: Option<Pairs<'_, Rule>>) -> Result<()
     if let Some((_, message)) = compatibility_issue(input, pairs.clone()) {
         return Err(crate::shell::BatchInputError(format!("syntax error: {message}")).into());
     }
-    let Some((_, message)) = pairs.and_then(|pairs| unsupported_header(input, pairs)) else {
+    let Some((_, header)) = pairs.and_then(|pairs| unsupported_header(input, pairs)) else {
         return Ok(());
     };
-
+    let message = match header {
+        Header::Negation => {
+            return Err(crate::shell::BatchInputError(
+                "syntax error: unsupported shell negation `!`; use || to handle failure".into(),
+            )
+            .into());
+        }
+        Header::Keyword(keyword) => {
+            format!("syntax error: unsupported control keyword `{keyword}`")
+        }
+        Header::Function => "syntax error: unsupported function definition".into(),
+    };
     if has_open_control(input) {
         return Err(crate::shell::BatchInputError(message).into());
     }
@@ -198,12 +209,22 @@ fn control_word(word: &str) -> &str {
     }
 }
 
-pub(super) fn unsupported_header(input: &str, pairs: Pairs<'_, Rule>) -> Option<(usize, String)> {
+pub(super) enum Header {
+    Keyword(&'static str),
+    Function,
+    Negation,
+}
+
+pub(super) fn unsupported_header(input: &str, pairs: Pairs<'_, Rule>) -> Option<(usize, Header)> {
     let has_parens = input.contains('(');
-    for command in pairs
+    // A complete control block can let stdin resume. Defer its diagnostic
+    // until we know no separate command requires stopping the batch.
+    let mut first_header = None;
+    'commands: for command in pairs
         .flatten()
         .filter(|p| p.as_rule() == Rule::simple_command)
     {
+        let mut negation = None;
         let mut words = command
             .into_inner()
             .filter(|p| matches!(p.as_rule(), Rule::argv0 | Rule::args))
@@ -216,25 +237,29 @@ pub(super) fn unsupported_header(input: &str, pairs: Pairs<'_, Rule>) -> Option<
             if let Some(keyword) = dsh_types::safety_policy::compound_statement_keyword(raw)
                 .filter(|word| !matches!(*word, "{" | "}" | "(" | ")"))
             {
-                return Some((
-                    offset,
-                    format!("syntax error: unsupported control keyword `{keyword}`"),
-                ));
+                first_header.get_or_insert((offset, Header::Keyword(keyword)));
+                continue 'commands;
             }
             // The tolerant parser can stop at the name in "name()".
             // Check the source before skipping a possible prefix like time().
             if has_parens && ShellParser::parse(Rule::function_header, &input[offset..]).is_ok() {
-                return Some((
-                    offset,
-                    "syntax error: unsupported function definition".into(),
-                ));
+                first_header.get_or_insert((offset, Header::Function));
+                continue 'commands;
+            }
+            // Keep scanning past ! so a prefixed control block or function
+            // retains its own diagnostic and stdin recovery rules.
+            if raw == "!" || raw.starts_with("!(") {
+                negation.get_or_insert(offset);
             }
             if !pipeline_prefix(word.as_str(), &mut words) {
                 break;
             }
         }
+        if let Some(offset) = negation {
+            return Some((offset, Header::Negation));
+        }
     }
-    None
+    first_header
 }
 
 #[derive(PartialEq)]
@@ -479,7 +504,7 @@ mod tests {
 
     #[test]
     fn ambiguous_syntax_is_rejected_after_alias_expansion() {
-        for replacement in ["[[ -d . ]] || echo wrong", "names=(printf doge)"] {
+        for replacement in ["[[ -d . ]] || echo wrong", "names=(printf doge)", "! false"] {
             let environment = Environment::new();
             environment
                 .write()

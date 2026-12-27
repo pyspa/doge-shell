@@ -834,6 +834,10 @@ fn check_keeps_chat_markers_and_control_words_in_their_syntactic_context() {
     for text in [
         "true || !echo test",
         "echo ok; !echo test",
+        "echo ok; '!' false",
+        r"echo ok; \! false",
+        "echo ok; command ! false",
+        "test ! -f file && echo !",
         "| !echo test",
         "echo \"!foo\"",
         "echo time -p if while(false)",
@@ -885,6 +889,22 @@ fn check_reports_ambiguous_shell_syntax_at_the_command_or_assignment() {
         ),
         ("time -p [[ -d . ]]", "1:9: syntax error: unsupported [["),
         ("true; ! [[ -d . ]]", "1:9: syntax error: unsupported [["),
+        (
+            "true && ! false",
+            "1:9: syntax error: unsupported shell negation",
+        ),
+        (
+            "echo 文; !(true)",
+            "1:9: syntax error: unsupported shell negation",
+        ),
+        (
+            "time -p ! false",
+            "1:9: syntax error: unsupported shell negation",
+        ),
+        (
+            "echo $(! false)",
+            "1:8: syntax error: unsupported shell negation",
+        ),
         ("echo x; [[( -d . ) ]]", "1:9: syntax error: unsupported [["),
         ("a[1 + 1]=(echo x)", "1:1: syntax error: unsupported array"),
         ("a+=1 b=(echo x)", "1:6: syntax error: unsupported array"),

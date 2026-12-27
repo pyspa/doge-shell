@@ -114,6 +114,11 @@ pub fn execute_read_line(
             return Ok(ExitStatus::ExitedWith(1));
         }
     };
+    // Arguments and exported values cannot carry an embedded NUL.
+    if line.contains('\0') {
+        ctx.write_stderr("read: input contains a NUL byte").ok();
+        return Ok(ExitStatus::ExitedWith(1));
+    }
     shell.environment.write().set_shell_var(name, line);
     if terminated {
         Ok(ExitStatus::ExitedWith(0))

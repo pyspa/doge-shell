@@ -172,6 +172,20 @@ stdout_exact = "<literal data>\n"
 stderr_exact = ""
 
 [[case]]
+id = "interactive.read-rejects-nul-and-consumes-one-line"
+class = "dogesh"
+mode = "interactive"
+script = """read first || read second
+bad\u0000data
+echo next
+echo "<$second>" """
+
+[case.expect]
+status = 0
+stdout_exact = "<echo next>\n"
+stderr_contains = ["read:", "NUL"]
+
+[[case]]
 id = "interactive.external-reader-shares-script-input"
 class = "posix"
 mode = "interactive"

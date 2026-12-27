@@ -199,6 +199,45 @@ script = "{{FALSE}}; exit"
 status = 1
 
 [[case]]
+id = "simple-command.exit-after-double-dash-stops-list"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > report
+{{FALSE}}
+exit -- "$?" || echo overwritten > report
+echo AFTER
+'''
+
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_exact = ""
+files = [{ path = "report", content_exact = "keep\n" }]
+
+[[case]]
+id = "simple-command.exit-double-dash-uses-last-status"
+class = "bash"
+mode = "interactive"
+script = "{{FALSE}}\nexit --\necho AFTER"
+
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.exit-double-dash-stops-only-substitution"
+class = "bash"
+mode = "command"
+script = 'X=$(exit -- -1; echo AFTER); echo "[$X] status=$?"'
+
+[case.expect]
+status = 0
+stdout_exact = "[] status=255\n"
+stderr_exact = ""
+
+[[case]]
 id = "simple-command.exit-in-substitution-keeps-parent"
 class = "posix"
 mode = "command"

@@ -18,8 +18,7 @@ pub fn description() -> &'static str {
 pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
     let mut operands = argv.get(1..).unwrap_or_default();
     if matches!(operands, [option] if option == "-h" || option == "--help") {
-        ctx.write_stdout(CD_USAGE).ok();
-        return ExitStatus::ExitedWith(0);
+        return crate::text::output_status(ctx, "cd", ctx.write_stdout(CD_USAGE));
     }
     if operands.first().is_some_and(|arg| arg == "--") {
         operands = &operands[1..];
@@ -31,8 +30,8 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
 
     // `cd -N` / `cd +N` jump into the directory stack. Checked before the
     // `-` arm below, which is plain $OLDPWD and must keep working.
-    if let Some(index) = operand.and_then(crate::dirstack::parse_stack_index) {
-        return match crate::dirstack::goto_stack_index(proxy, index) {
+    if let Some(digits) = operand.and_then(crate::dirstack::stack_index_digits) {
+        return match crate::dirstack::goto_stack_index(proxy, digits) {
             Ok(path) => {
                 ctx.write_stdout(&path).ok();
                 ExitStatus::ExitedWith(0)

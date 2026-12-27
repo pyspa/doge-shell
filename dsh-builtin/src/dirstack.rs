@@ -107,24 +107,29 @@ fn apply<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
 
 /// `+N` / `-N` both address entry N of `dirs -v`. A bare `-` is not an index
 /// (that is `cd -`, i.e. `$OLDPWD`), so it returns `None`.
-pub(crate) fn parse_stack_index(arg: &str) -> Option<usize> {
+pub(crate) fn stack_index_digits(arg: &str) -> Option<&str> {
     let digits = arg.strip_prefix('+').or_else(|| arg.strip_prefix('-'))?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+}
+
+// Recognize the operand before converting it. Overflow must never make
+// cd or pushd retry a stack index as a literal directory name.
+fn checked_stack_index(digits: &str, len: usize) -> Result<usize, String> {
+    digits
+        .parse::<usize>()
+        .ok()
+        .filter(|&index| index < len)
+        .ok_or_else(|| format!("{digits}: directory stack index out of range"))
 }
 
 /// Rotates the stack so entry `index` becomes the current directory, then
 /// changes to it. Shared by `pushd +N` and `cd -N`.
 pub(crate) fn goto_stack_index<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     proxy: &mut P,
-    index: usize,
+    digits: &str,
 ) -> Result<String, String> {
     let mut stack = stack_or_cwd(proxy);
-    if index >= stack.len() {
-        return Err(format!("{index}: directory stack index out of range"));
-    }
+    let index = checked_stack_index(digits, stack.len())?;
     stack.rotate_left(index);
     apply(proxy, stack)
 }
@@ -155,8 +160,8 @@ fn pushd<P: ShellNavigation + ShellEnvironment + ?Sized>(
                 apply(proxy, stack)
             }
         }
-        Some(arg) => match parse_stack_index(arg) {
-            Some(index) => goto_stack_index(proxy, index),
+        Some(arg) => match stack_index_digits(arg) {
+            Some(digits) => goto_stack_index(proxy, digits),
             None => push_directory(arg, proxy),
         },
     };
@@ -236,13 +241,13 @@ fn popd<P: ShellNavigation + ShellEnvironment + ?Sized>(
     if argv.len() > 2 {
         return too_many_arguments(ctx, "popd", POPD_USAGE);
     }
-    let index = match argv.get(1).map(|s| s.as_str()) {
+    let digits = match argv.get(1).map(|s| s.as_str()) {
         Some("-h") | Some("--help") => {
             return crate::text::output_status(ctx, "popd", ctx.write_stdout(POPD_USAGE));
         }
-        None => 0,
-        Some(arg) => match parse_stack_index(arg) {
-            Some(index) => index,
+        None => "0",
+        Some(arg) => match stack_index_digits(arg) {
+            Some(digits) => digits,
             None => {
                 ctx.write_stderr(&format!("popd: {arg}: invalid argument"))
                     .ok();
@@ -253,13 +258,13 @@ fn popd<P: ShellNavigation + ShellEnvironment + ?Sized>(
     };
 
     let mut stack = stack_or_cwd(proxy);
-    if index >= stack.len() {
-        ctx.write_stderr(&format!(
-            "popd: {index}: directory stack index out of range"
-        ))
-        .ok();
-        return ExitStatus::ExitedWith(1);
-    }
+    let index = match checked_stack_index(digits, stack.len()) {
+        Ok(index) => index,
+        Err(err) => {
+            ctx.write_stderr(&format!("popd: {err}")).ok();
+            return ExitStatus::ExitedWith(1);
+        }
+    };
     if stack.len() < 2 {
         ctx.write_stderr("popd: directory stack empty").ok();
         return ExitStatus::ExitedWith(1);
@@ -464,31 +469,31 @@ mod tests {
 
     #[test]
     fn parses_both_index_signs_the_same_way() {
-        assert_eq!(parse_stack_index("+2"), Some(2));
-        assert_eq!(parse_stack_index("-2"), Some(2));
-        assert_eq!(parse_stack_index("+0"), Some(0));
+        assert_eq!(stack_index_digits("+2"), Some("2"));
+        assert_eq!(stack_index_digits("-2"), Some("2"));
+        assert_eq!(stack_index_digits("+0"), Some("0"));
     }
 
     #[test]
     fn bare_dash_is_not_an_index() {
         // `cd -` must keep meaning $OLDPWD.
-        assert_eq!(parse_stack_index("-"), None);
-        assert_eq!(parse_stack_index("+"), None);
-        assert_eq!(parse_stack_index("-2a"), None);
-        assert_eq!(parse_stack_index("foo"), None);
+        assert_eq!(stack_index_digits("-"), None);
+        assert_eq!(stack_index_digits("+"), None);
+        assert_eq!(stack_index_digits("-2a"), None);
+        assert_eq!(stack_index_digits("foo"), None);
     }
 
     #[test]
     fn goto_rotates_so_the_chosen_entry_is_on_top() {
         let mut proxy = StackProxy::new(&["/a", "/b", "/c"]);
-        assert_eq!(goto_stack_index(&mut proxy, 2), Ok("/c".to_string()));
+        assert_eq!(goto_stack_index(&mut proxy, "2"), Ok("/c".to_string()));
         assert_eq!(proxy.stack, vec!["/c", "/a", "/b"]);
     }
 
     #[test]
     fn goto_rejects_out_of_range_index() {
         let mut proxy = StackProxy::new(&["/a", "/b"]);
-        assert!(goto_stack_index(&mut proxy, 5).is_err());
+        assert!(goto_stack_index(&mut proxy, "5").is_err());
         assert_eq!(proxy.stack, vec!["/a", "/b"]);
     }
 
@@ -496,7 +501,7 @@ mod tests {
     fn failed_chdir_leaves_the_stack_untouched() {
         let mut proxy = StackProxy::new(&["/a", "/b", "/c"]);
         proxy.chdir_fails = true;
-        assert!(goto_stack_index(&mut proxy, 1).is_err());
+        assert!(goto_stack_index(&mut proxy, "1").is_err());
         assert_eq!(proxy.stack, vec!["/a", "/b", "/c"]);
         assert_eq!(proxy.cwd, "/a");
     }
@@ -510,7 +515,7 @@ mod tests {
         proxy.hook_fails = true;
 
         // The error is still reported...
-        assert!(goto_stack_index(&mut proxy, 2).is_err());
+        assert!(goto_stack_index(&mut proxy, "2").is_err());
         // ...but we did move, so the stack has to say so.
         assert_eq!(proxy.cwd, "/c");
         assert_eq!(proxy.stack, vec!["/c", "/a", "/b"]);

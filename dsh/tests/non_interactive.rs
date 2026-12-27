@@ -15,6 +15,36 @@ fn pipe_input_joins_a_final_backslash_newline_at_eof() {
 }
 
 #[test]
+fn command_startup_checks_inherited_pwd_before_exporting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let work = root.join("work");
+    let link = root.join("link");
+    std::fs::create_dir(&work).unwrap();
+    std::os::unix::fs::symlink(&work, &link).unwrap();
+    let output = common::run_dsh(
+        [
+            "-c",
+            r#"cd "$1/work" || exit 1
+PWD="$1" "$0" --no-config -c 'echo "$PWD"; printenv PWD'
+PWD=. "$0" --no-config -c 'echo "$PWD"; printenv PWD'
+unset PWD
+"$0" --no-config -c 'echo "$PWD"; printenv PWD'
+PWD="$1/link" "$0" --no-config -c 'echo "$PWD"; printenv PWD'"#,
+            env!("CARGO_BIN_EXE_dogesh"),
+            root.to_str().unwrap(),
+        ],
+        Duration::from_secs(10),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let expected = [&work, &work, &work, &link]
+        .map(|path| format!("{0}\n{0}\n", path.display()))
+        .concat();
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+}
+
+#[test]
 fn command_mode_exits_without_waiting_for_interactive_prewarm() {
     let output = common::run_dsh(["-c", "true"], Duration::from_secs(2));
     assert!(

@@ -4,80 +4,55 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
+/// Expand the leftmost complete brace list. An unmatched opener is literal
+/// text and must not hide a later list, e.g. "log-{date-{a,b}.txt".
 pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
-    // Backslashes quote one another in pairs. Only an unmatched final
-    // backslash protects a brace or a comma.
-    fn escaped(chars: &[char], index: usize) -> bool {
-        chars[..index]
-            .iter()
-            .rev()
-            .take_while(|&&c| c == '\\')
-            .count()
-            % 2
-            == 1
-    }
-
-    let mut result = Vec::new();
     let mut stack = Vec::new();
-    let mut i = 0;
-    let chars: Vec<char> = pattern.chars().collect();
-
-    while i < chars.len() {
-        if chars[i] == '{' && !escaped(&chars, i) {
-            stack.push(i);
-        } else if chars[i] == '}'
-            && !escaped(&chars, i)
-            && let Some(start) = stack.pop()
-            && stack.is_empty()
-        {
-            // Found outermost brace pair
-            let prefix: String = chars[0..start].iter().collect();
-            let suffix: String = chars[i + 1..].iter().collect();
-            // Split content by comma, respecting nested braces
-            let mut parts = Vec::new();
-            let mut current_part = String::new();
-            let mut depth = 0;
-            let content_slice = &chars[start + 1..i];
-            let mut j = 0;
-            while j < content_slice.len() {
-                let c = content_slice[j];
-                if c == '{' && !escaped(content_slice, j) {
-                    depth += 1;
-                    current_part.push(c);
-                } else if c == '}' && !escaped(content_slice, j) {
-                    depth -= 1;
-                    current_part.push(c);
-                } else if c == ',' && depth == 0 && !escaped(content_slice, j) {
-                    parts.push(current_part.clone());
-                    current_part.clear();
-                } else {
-                    current_part.push(c);
+    let mut selected = None;
+    let mut chars = pattern.char_indices();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                // Skip the quoted character, including a second backslash.
+                chars.next();
+            }
+            '{' => stack.push((i, Vec::new())),
+            ',' => {
+                if let Some((_, commas)) = stack.last_mut() {
+                    commas.push(i);
                 }
-                j += 1;
             }
-            parts.push(current_part);
-
-            if parts.len() < 2 {
-                // Bash expands a brace pair only when it has a top-level
-                // comma: `{}`, `{a}` and `HEAD@{1}` stay literal. Keep this
-                // `{` as text and rescan after it, so a nested pair such as
-                // `{a{b,c}}` still expands.
-                i = start + 1;
-                stack.clear();
-                continue;
+            '}' => {
+                let Some((start, commas)) = stack.pop() else {
+                    continue;
+                };
+                // A complete outer list takes priority over its nested lists.
+                // Without a comma at its own depth, keep the inner selection.
+                if !commas.is_empty() && selected.as_ref().is_none_or(|(open, _, _)| start < *open)
+                {
+                    selected = Some((start, commas, i));
+                }
+                if stack.is_empty() && selected.is_some() {
+                    break;
+                }
             }
-
-            for part in parts {
-                let new_pattern = format!("{}{}{}", prefix, part, suffix);
-                result.extend(expand_braces(&new_pattern));
-            }
-            return result;
+            _ => {}
         }
-        i += 1;
     }
 
-    // No top-level braces found to expand
-    vec![pattern.to_string()]
+    let Some((start, commas, end)) = selected else {
+        return vec![pattern.to_owned()];
+    };
+    let prefix = &pattern[..start];
+    let suffix = &pattern[end + 1..];
+    let mut result = Vec::new();
+    let mut left = start + 1;
+    for right in commas.into_iter().chain([end]) {
+        let part = &pattern[left..right];
+        result.extend(expand_braces(&format!("{prefix}{part}{suffix}")));
+        left = right + 1;
+    }
+    result
 }
 
 /// Shell arguments are UTF-8 strings. A lossy conversion can name a different file.

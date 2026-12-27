@@ -77,7 +77,10 @@ glob_char           = _{ "*" | "?" | "[" }
 glob_remaining_char = _{ word_char | glob_char | "]" | "{" | "}" | escape_sequence }
 glob_word           =  { (word_char | escape_sequence)* ~ glob_char ~ glob_remaining_char* }
 
-brace_word = { (word_char | escape_sequence | glob_char)* ~ "{" ~ glob_remaining_char* }
+// A glob prefix can already contain a literal '}', as in x[}]{a,"b"}.
+// Stop at its first unescaped '{' so the brace list owns the rest of the word.
+brace_start = _{ (word_char | escape_sequence)* ~ (glob_char ~ (!"{" ~ glob_remaining_char)*)? ~ "{" }
+brace_word  = { (brace_start | "}") ~ glob_remaining_char* }
 
 s_quoted         =  { "\'" ~ s_quoted_inner* ~ "\'" }
 s_quoted_inner   = _{
@@ -175,8 +178,11 @@ fd_redirect_in                      = { "<" ~ !"(" }
 fd_redirect_direction               = { fd_number ~ (fd_redirect_append | fd_redirect_out | fd_redirect_in) }
 redirect                            = { fd_dup | (stdouterr_redirect_direction | stderr_redirect_direction | fd_redirect_direction | stdout_redirect_direction | stdin_redirect_direction) ~ sp* ~ !"#" ~ span }
 word_part                           = _{ arithmetic_expansion | parameter_expansion | quoted | command_subst | proc_subst | subshell | invocation_parameter
-    | variable | glob_word | brace_word | word }
-span                                = { word_part+ }
+    | variable | glob_word | word }
+// A quote or expansion can split a brace list into several parts. Only
+// allow a closing part after an unquoted opener in this same shell word.
+brace_span_tail = _{ !"}" ~ brace_word ~ (brace_word | word_part)* }
+span            = { (brace_span_tail | word_part)+ }
 argv0                               = { !"#" ~ span }
 args                                = { (sp* ~ redirect | sp+ ~ !"#" ~ span)+ }
 

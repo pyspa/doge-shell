@@ -742,6 +742,57 @@ status = 0
 stdout_exact = "[{}]\n[{a}]\n[HEAD@{1}]\n[@{u}]\n"
 stderr_exact = ""
 
+[[case]]
+id = "expansion.unmatched-opener-preserves-complete-brace-lists"
+class = "bash"
+mode = "command"
+script = '''printf '<%s>\n' 文{open-{a,b}-{1,2} x{open-{a,{b,c}} a{b,{c,d} x{open-{a\,b} 'x{open-{a,b}' z{abc'''
+
+[case.expect]
+status = 0
+stdout_exact = "<文{open-a-1>\n<文{open-a-2>\n<文{open-b-1>\n<文{open-b-2>\n<x{open-a>\n<x{open-b>\n<x{open-c>\n<a{b,c>\n<a{b,d>\n<x{open-{a,b}>\n<x{open-{a,b}>\n<z{abc>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-list-across-quoted-parts"
+class = "bash"
+mode = "command"
+script = '''
+value='b,c'
+printf '<%s>\n' x{a,"b,c"} y{'a,b',c} z{a,"$value"} w{a","b} q{a,"b c"}{1,2}
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<xa>\n<xb,c>\n<ya,b>\n<yc>\n<za>\n<zb,c>\n<w{a,b}>\n<qa1>\n<qa2>\n<qb c1>\n<qb c2>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-brace-choice-after-glob-closer"
+class = "bash"
+mode = "command"
+script = '''
+touch 'x}a' 'x}b'
+printf '<%s>\n' x[}]{a,"b"} y[}]{a,"b"} x?{a,"b"}
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<x}a>\n<x}b>\n<y[}]a>\n<y[}]b>\n<x}a>\n<x}b>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-closer-cannot-start-a-new-word"
+class = "dogesh"
+mode = "command"
+script = "echo {a,b} > marker; echo }"
+
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+files = [{ path = "marker", exists = false }]
+
 # An escaped comma only stops brace splitting; the backslash goes away.
 [[case]]
 id = "expansion.brace-escaped-comma-is-removed"

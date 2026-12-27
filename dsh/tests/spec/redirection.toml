@@ -556,6 +556,47 @@ status = 0
 stdout_contains = ["RECOVERED"]
 stderr_contains = ["ambiguous redirect"]
 
+[[case]]
+id = "redirection.unmatched-opener-does-not-hide-ambiguous-braces"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > 'log-{date-{a,b}.txt'
+echo changed > log-{date-{a,b}.txt || echo BLOCKED:$?
+echo literal > 'log-{date-{a,b}.quoted'
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "BLOCKED:1\n"
+stderr_contains = ["ambiguous redirect"]
+files = [
+  { path = "log-{date-{a,b}.txt", content_exact = "keep\n" },
+  { path = "log-{date-a.txt", exists = false },
+  { path = "log-{date-b.txt", exists = false },
+  { path = "log-{date-{a,b}.quoted", content_exact = "literal\n" },
+]
+
+[[case]]
+id = "redirection.brace-list-with-quoted-choice"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > report-a
+echo changed > report-{a,"b,c"} || echo BLOCKED:$?
+echo one > report-{a","b}
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "BLOCKED:1\n"
+stderr_contains = ["ambiguous redirect"]
+files = [
+  { path = "report-a", content_exact = "keep\n" },
+  { path = "report-b,c", exists = false },
+  { path = "report-{a,b}", content_exact = "one\n" },
+]
+
 # `> ""` is an open failure on the empty path, not an ambiguous redirect.
 [[case]]
 id = "redirection.empty-quoted-target-is-open-failure"

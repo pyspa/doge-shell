@@ -1375,6 +1375,8 @@ fn test_expand_braces() {
 
     // Unmatched opening brace
     assert_eq!(expand_braces("a{b,cd"), vec!["a{b,cd"]);
+    assert_eq!(expand_braces("a{b,{c,d}"), vec!["a{b,c", "a{b,d"]);
+    assert_eq!(expand_braces("{{a,b}"), vec!["{a", "{b"]);
 
     // Empty comma (implicit empty string)
     assert_eq!(expand_braces("a{,c}d"), vec!["ad", "acd"]);

@@ -45,6 +45,13 @@ Use `|` for text pipelines or [`|:` for structured data](structured-pipelines.md
 The shell also supports redirection, command substitution, process
 substitution (`<(...)` and `>(...)`) and integer arithmetic in `$((...))`.
 
+Brace lists expand from left to right. For example, `log-{a,"b,c"}.txt`
+produces `log-a.txt` and `log-b,c.txt`. Quote variables inside a list, as
+in `log-{today,"$label"}.txt`, to keep spaces together during field splitting.
+An unmatched `{` stays literal and leaves later lists active. A redirect
+such as `> log-{a,b}.txt` fails before opening either file. To use the
+literal filename, write `> 'log-{a,b}.txt'`.
+
 ### Finding and running commands
 
 Use `command -v NAME` for a quiet presence check. It prints the first

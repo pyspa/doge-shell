@@ -81,8 +81,7 @@ fn list_all_aliases(ctx: &Context, proxy: &mut dyn ShellProxy) -> ExitStatus {
     let aliases = proxy.list_aliases();
 
     if aliases.is_empty() {
-        ctx.write_stdout("No aliases defined").ok();
-        return ExitStatus::ExitedWith(0);
+        return crate::text::output_status(ctx, "alias", ctx.write_stdout("No aliases defined"));
     }
 
     // Convert HashMap to sorted vector for consistent output
@@ -111,7 +110,7 @@ fn show_specific_alias(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) ->
     match proxy.get_alias(name) {
         Some(command) => {
             // Display in format: name='command'
-            let output = format!("{name}='{command}'");
+            let output = format!("{name}={}", dsh_types::text::quote_shell_word(&command));
             match ctx.write_stdout(&output) {
                 Ok(_) => ExitStatus::ExitedWith(0),
                 Err(err) => {
@@ -134,15 +133,12 @@ fn set_alias_from_assignment(
     assignment: &str,
     proxy: &mut dyn ShellProxy,
 ) -> ExitStatus {
-    // Parse the assignment string
-    let parts: Vec<&str> = assignment.splitn(2, '=').collect();
-    if parts.len() != 2 {
+    // The shell already removed the assignment's quoting. Any quotes left
+    // in the replacement are part of the command parsed at alias use time.
+    let Some((name, command)) = assignment.split_once('=') else {
         ctx.write_stderr("alias: invalid assignment format").ok();
         return ExitStatus::ExitedWith(1);
-    }
-
-    let name = parts[0].trim();
-    let command = parts[1].trim();
+    };
 
     // Validate alias name
     if name.is_empty() {
@@ -151,14 +147,11 @@ fn set_alias_from_assignment(
     }
 
     // Removing an alias is explicit.
-    if command.is_empty() {
+    if command.trim().is_empty() {
         ctx.write_stderr("alias: empty command (use unalias to remove aliases)")
             .ok();
         return ExitStatus::ExitedWith(1);
     }
-
-    // Remove surrounding quotes if present
-    let command = remove_surrounding_quotes(command);
 
     // Validate alias name format (basic validation)
     if !is_valid_alias_name(name) {
@@ -170,16 +163,6 @@ fn set_alias_from_assignment(
     // Set the alias
     proxy.set_alias(name.to_string(), command.to_string());
     ExitStatus::ExitedWith(0)
-}
-
-/// Removes surrounding single or double quotes from a string
-fn remove_surrounding_quotes(s: &str) -> &str {
-    if s.len() >= 2
-        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
-    {
-        return &s[1..s.len() - 1];
-    }
-    s
 }
 
 /// Validates alias name format
@@ -213,17 +196,6 @@ mod tests {
     use super::*;
     use crate::test_support::TestShellProxy;
     type MockShellProxy = TestShellProxy;
-
-    #[test]
-    fn test_remove_surrounding_quotes() {
-        assert_eq!(remove_surrounding_quotes("\"hello world\""), "hello world");
-        assert_eq!(remove_surrounding_quotes("'hello world'"), "hello world");
-        assert_eq!(remove_surrounding_quotes("hello world"), "hello world");
-        assert_eq!(remove_surrounding_quotes("\"hello"), "\"hello");
-        assert_eq!(remove_surrounding_quotes("hello\""), "hello\"");
-        assert_eq!(remove_surrounding_quotes("\"\""), "");
-        assert_eq!(remove_surrounding_quotes("''"), "");
-    }
 
     #[test]
     fn test_is_valid_alias_name() {
@@ -319,19 +291,22 @@ mod tests {
     }
 
     #[test]
-    fn test_alias_command_with_quotes() {
+    fn alias_preserves_the_materialized_body_verbatim() {
         use nix::unistd::getpid;
         let pid = getpid();
         let pgid = pid;
         let ctx = Context::new_safe(pid, pgid, false);
         let mut proxy = MockShellProxy::default();
 
-        // Test alias with quoted command
-        let argv = vec!["alias".to_string(), "ll='ls -la'".to_string()];
-        let result = command(&ctx, argv, &mut proxy);
-        assert_eq!(result, ExitStatus::ExitedWith(0));
-
-        // Verify quotes were removed
-        assert_eq!(proxy.get_alias("ll"), Some("ls -la".to_string()));
+        for body in [
+            "'my tool'",
+            "\"echo\" \"two words\"",
+            "  echo a=b  ",
+            "echo end\\ ",
+        ] {
+            let argv = vec!["alias".to_string(), format!("ll={body}")];
+            assert_eq!(command(&ctx, argv, &mut proxy), ExitStatus::ExitedWith(0));
+            assert_eq!(proxy.get_alias("ll").as_deref(), Some(body));
+        }
     }
 }

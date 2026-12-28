@@ -130,6 +130,25 @@ fn alias_body_remains_dynamic() {
 }
 
 #[test]
+fn alias_query_and_command_lookup_round_trip_the_same_body() {
+    let listing = run_interactive(&[
+        r#"alias probe="printf '<%s>\\n' 'one two' 'three'""#,
+        "alias probe",
+        "command -v probe",
+    ]);
+    assert!(listing.status.success(), "{listing:?}");
+    let output = String::from_utf8(listing.stdout).unwrap();
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines.len(), 2, "{output:?}");
+    let definition = format!("alias {}", lines[0]);
+    assert_eq!(definition, lines[1]);
+    let replay = run_interactive(&[&definition, "probe"]);
+    assert!(replay.status.success(), "{replay:?}");
+    assert_eq!(replay.stdout, b"<one two>\n<three>\n");
+    assert!(replay.stderr.is_empty(), "{replay:?}");
+}
+
+#[test]
 fn mixed_double_quoted_substitution_is_one_argv() {
     let out = stdout_of("/usr/bin/printf '[%s]\\n' \"a $(/usr/bin/printf 'x y') b\"");
     assert_eq!(

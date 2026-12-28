@@ -274,6 +274,53 @@ stdout_exact = "ok\nbad option:ok\ninvalid\nparent:ok\n"
 stderr_contains = ["unset:", "invalid variable name"]
 
 [[case]]
+id = "assignment.alias-keeps-quoted-command-path"
+class = "dogesh"
+mode = "interactive"
+script = '''
+printf '%s\n' '#!{{SH}}' 'echo WRONG > marker' > tool
+printf '%s\n' '#!{{SH}}' 'echo RIGHT' > 'tool name'
+chmod +x tool 'tool name'
+alias run='"./tool name"'
+run
+alias say='"echo" "two words"'
+say
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "RIGHT\ntwo words\n"
+stderr_exact = ""
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "assignment.alias-rejects-whitespace-in-name-before-overwrite"
+class = "dogesh"
+mode = "interactive"
+script = '''
+alias demo='echo ORIGINAL'
+alias 'demo =echo REPLACEMENT' || echo INVALID
+alias 'demo=   ' || echo EMPTY
+demo
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "INVALID\nEMPTY\nORIGINAL\n"
+stderr_contains = ["alias: invalid alias name", "alias: empty command"]
+
+[[case]]
+id = "assignment.alias-empty-list-fails-on-write-error"
+class = "dogesh"
+mode = "command"
+script = "unalias -a; alias 1</dev/null && echo WRONG || echo LIST:$?"
+
+[case.expect]
+status = 0
+stdout_exact = "LIST:1\n"
+stderr_contains = ["alias: write error"]
+
+[[case]]
 id = "assignment.unalias-live-and-isolated"
 class = "dogesh"
 mode = "interactive"

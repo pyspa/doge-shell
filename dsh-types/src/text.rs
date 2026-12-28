@@ -33,21 +33,22 @@ pub fn shell_quote(value: &str) -> String {
     out
 }
 
+/// Quote a literal word for both dogesh and POSIX shells. Dogesh recognizes
+/// an escaped apostrophe inside single quotes, so keep backslashes outside.
+pub fn quote_shell_word(word: &str) -> String {
+    word.split('\\')
+        .map(shell_quote)
+        .collect::<Vec<_>>()
+        .join("\\\\")
+}
+
 /// A single argument supplies a script; multiple arguments supply literal words.
 pub fn saved_shell_command(args: &[String]) -> String {
     match args {
         [script] => script.clone(),
         words => words
             .iter()
-            // Snippets can also be inserted back into dogesh. Its
-            // single quotes recognize an escaped quote, so spell a literal
-            // backslash outside quotes in both interpreters.
-            .map(|word| {
-                word.split('\\')
-                    .map(shell_quote)
-                    .collect::<Vec<_>>()
-                    .join("\\\\")
-            })
+            .map(|word| quote_shell_word(word))
             .collect::<Vec<_>>()
             .join(" "),
     }

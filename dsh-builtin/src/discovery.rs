@@ -70,11 +70,11 @@ pub fn query(ctx: &Context, args: Vec<String>, proxy: &mut dyn ShellProxy) -> Ex
         for item in matches {
             let line = match item {
                 CommandMatch::Alias(value) => {
-                    let quoted = value.replace('\'', "'\\''");
+                    let quoted = dsh_types::text::quote_shell_word(&value);
                     if terse {
-                        format!("alias {name}='{quoted}'")
+                        format!("alias {name}={quoted}")
                     } else {
-                        format!("{name} is aliased to '{quoted}'")
+                        format!("{name} is aliased to {quoted}")
                     }
                 }
                 CommandMatch::External(path) if terse => path,

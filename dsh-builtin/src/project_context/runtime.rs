@@ -138,7 +138,7 @@ fn detect_runtime_from_text_file(
     })
 }
 
-fn detect_runtime_from_tool_versions(
+pub(super) fn detect_runtime_from_tool_versions(
     current_dir: &Path,
     runtime_name: &str,
     tool_names: &[&str],
@@ -154,12 +154,17 @@ fn detect_runtime_from_tool_versions(
     })
 }
 
-fn detect_runtime_from_mise(
+pub(super) fn detect_runtime_from_mise(
     current_dir: &Path,
     runtime_name: &str,
     tool_names: &[&str],
 ) -> Option<RuntimeContext> {
-    let path = find_path_upwards(current_dir, "mise.toml")?;
+    let path = current_dir.ancestors().find_map(|dir| {
+        ["mise.toml", ".mise.toml"]
+            .into_iter()
+            .map(|name| dir.join(name))
+            .find(|p| p.is_file())
+    })?;
     let content = fs::read_to_string(&path).ok()?;
     let version = parse_mise_tool_version(&content, tool_names)?;
     Some(RuntimeContext {

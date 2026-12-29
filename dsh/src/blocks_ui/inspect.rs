@@ -13,6 +13,7 @@ use ratatui::{
 };
 
 pub(super) enum Inspect {
+    Failures(super::failures::Failures),
     Compare {
         pair: Box<Pair>,
         tail: bool,
@@ -71,6 +72,7 @@ impl Inspect {
     pub fn key(&mut self, key: KeyEvent) -> BrowserAction {
         use KeyCode::*;
         match self {
+            Self::Failures(view) => return view.key(key.code),
             Self::Compare {
                 pair,
                 tail,
@@ -170,6 +172,7 @@ impl Inspect {
         let highlight = Style::default().fg(Color::Cyan);
         let area = frame.area();
         match self {
+            Self::Failures(view) => view.draw(frame),
             Self::Compare {
                 tail,
                 report,

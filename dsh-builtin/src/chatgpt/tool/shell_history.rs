@@ -191,6 +191,7 @@ mod tests {
         CommandBlock {
             id,
             command: command.to_string(),
+            worktree: None,
             cwd: Some("/work".to_string()),
             stdout: stdout.to_string(),
             stderr: stderr.to_string(),

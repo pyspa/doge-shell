@@ -64,6 +64,7 @@ pub enum BrowserOutcome {
     InsertArgument(String),
     /// Put the text in the input buffer and execute it.
     Run(String),
+    OpenSource(std::path::PathBuf, u32, u32),
     /// Leave the input buffer alone.
     Quit,
 }
@@ -548,6 +549,7 @@ impl BlockBrowser {
                 None => BrowserAction::Noop,
             },
 
+            (KeyCode::Char('t'), KeyModifiers::NONE) => self.rust_failures(),
             (KeyCode::Char('b'), KeyModifiers::NONE) => self.compare_success(),
             (KeyCode::Char('v'), KeyModifiers::NONE) => self.pick_value(),
             (KeyCode::Char('m'), _) => self.toggle_mark(),
@@ -560,6 +562,29 @@ impl BlockBrowser {
 
             _ => BrowserAction::Noop,
         }
+    }
+
+    fn rust_failures(&mut self) -> BrowserAction {
+        if self.draft.is_none() {
+            self.set_status("Open with Ctrl+O to select Rust failures.");
+            return BrowserAction::Redraw;
+        }
+        let Some(&index) = self.filtered.get(self.selected) else {
+            return BrowserAction::Noop;
+        };
+        match std::env::current_dir()
+            .map_err(|_| "Unknown cwd")
+            .and_then(|cwd| super::failures::Failures::new(&self.blocks[index], &cwd))
+        {
+            Ok(view) => self.inspect = Some(Inspect::Failures(view)),
+            Err(message) => {
+                self.folded.remove(&index);
+                self.stream = OutputStream::Both;
+                self.reset_output_view();
+                self.set_status(format!("{message}; showing saved output"));
+            }
+        }
+        BrowserAction::Redraw
     }
 
     fn compare_success(&mut self) -> BrowserAction {

@@ -38,7 +38,7 @@ Run `help` to browse built-ins, `help project` to inspect a command, or
 | `dirs` | Show the directory stack |
 | `bookmark` | Bookmark management command |
 | `project` | Project management (see also `pm`, `pj`) |
-| `pm` | Project Manager (init, status, add, list, remove, work, jump, activate, activate --dry-run) |
+| `pm` | Project Manager (init, status, explain, add, list, remove, work, jump, activate, activate --dry-run) |
 | `pj` | Jump to a project (alias for `pm jump`) |
 | `task` | Task runner command |
 
@@ -73,7 +73,7 @@ Run `help` to browse built-ins, `help project` to inspect a command, or
 | `gco` | Git checkout with interactive branch selection |
 | `ga` | Git add with interactive file selection |
 | `gpr` | GitHub Pull Request checkout with interactive selection |
-| `gwt` | Git Worktree management (add, list, remove) |
+| `gwt` | Git Worktree management (add, list, --switch, remove) |
 | `gh-notify` | View GitHub notifications interactively |
 | `eproject` | Open current project in Emacs |
 | `eview` | Pipe content to external editor |

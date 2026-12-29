@@ -82,6 +82,26 @@ fn expanded_tail_is_rejected_after_expansion() {
     );
 }
 
+#[test]
+fn planning_reuses_unmodified_commands_and_rechecks_rewrites() {
+    let env = test_env();
+    {
+        let mut guard = env.write();
+        let aliases = &mut guard.variable_state.alias;
+        aliases.insert("twice".into(), "echo one; ec\\\nho two".into());
+        aliases.insert("empty".into(), "  ".into());
+        aliases.insert("hide".into(), "echo #".into());
+    }
+    let plan = |input| parse_execution_plan(input, Arc::clone(&env));
+    assert_eq!(plan("echo twice; 'twice'").unwrap().lists.len(), 2);
+    assert_eq!(plan("echo before; twice").unwrap().lists.len(), 3);
+    assert!(plan("empty").unwrap().lists.is_empty());
+    assert!(
+        plan("hide )").is_err(),
+        "an alias must not hide an invalid tail"
+    );
+}
+
 /// Boundary pin: `Rule::commands` stays tolerant for REPL highlighting and
 /// completion, while execution is strict. The editor sees the partial
 /// prefix plus an `unparsed_tail`; the planner returns an error.

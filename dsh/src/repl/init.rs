@@ -174,7 +174,7 @@ impl<'a> Repl<'a> {
         shell.completion_runtime = Some(integrated_completion.runtime());
         // Legacy path completion still uses its own cache; keep it connected
         // until that cache is moved behind CompletionRuntime as well.
-        completion_lib::set_completion_notifier(completion_tx);
+        completion_lib::set_completion_notifier(completion_tx.clone());
         let event_loop = event_loop::ReplEventLoop::new(
             AI_SUGGESTION_REFRESH_MS,
             git_rx,
@@ -214,6 +214,7 @@ impl<'a> Repl<'a> {
             completion_ui: CompletionUiState {
                 start_completion: false,
                 path_feedback: Default::default(),
+                executable_ghost: executable_ghost::ExecutableGhost::new(completion_tx),
                 completion: Completion::new(),
                 integrated_completion,
                 dismissed_suggestion_revision: None,

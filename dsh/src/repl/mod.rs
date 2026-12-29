@@ -54,6 +54,7 @@ mod handler;
 mod history_nav;
 mod init;
 use init::*;
+mod executable_ghost;
 pub(crate) mod job_notify;
 pub mod key_action;
 mod key_handlers;
@@ -141,6 +142,7 @@ pub(crate) struct TerminalUiState {
 pub(crate) struct CompletionUiState {
     pub(crate) start_completion: bool,
     pub(crate) path_feedback: path_feedback::PathFeedback,
+    executable_ghost: executable_ghost::ExecutableGhost,
     pub(crate) completion: Completion,
     pub(crate) integrated_completion: IntegratedCompletionEngine,
     pub(crate) dismissed_suggestion_revision: Option<u64>,

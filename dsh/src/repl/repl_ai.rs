@@ -173,6 +173,9 @@ impl<'a> Repl<'a> {
             return false;
         }
         self.completion_ui.history_prediction = false;
+        self.completion_ui
+            .executable_ghost
+            .begin_refresh(self.input.edit_revision());
         let current_input = self.input.as_str();
         let logical_input = self.state.logical_input(current_input);
         let automatic = self.automatic_suggestion_allowed();
@@ -269,6 +272,7 @@ impl<'a> Repl<'a> {
         // again once typing stops, so waiting for a quiet moment costs no
         // suggestions but stops a request per character.
         if self.ai_ui.input_preferences.ai_backfill
+            && !self.completion_ui.executable_ghost.pending()
             && !self.shell.environment.read().path_ghost_pending()
             && self.ai_ui.last_input_change_time.elapsed() >= AI_BACKFILL_DEBOUNCE
         {

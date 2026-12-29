@@ -3,7 +3,7 @@ use super::{
     ParseContext, Rule, ShellParser, WordPart, build_commands, control, parse_commands_strict,
     parse_word,
 };
-use crate::parser::check::{SHELL_WHITESPACE, join_continued_lines};
+use crate::parser::check::{SHELL_WHITESPACE, ScriptInput, join_continued_lines};
 use pest::{Parser, iterators::Pair};
 
 pub(crate) fn check_input(source: &str, single_command: bool) -> Result<(), String> {
@@ -12,27 +12,15 @@ pub(crate) fn check_input(source: &str, single_command: bool) -> Result<(), Stri
     }
     // Match stdin execution: Smart Pipe starts at a logical line boundary,
     // never at a newline in a quoted word or after a trailing operator.
-    let mut pending = String::new();
+    let mut pending = ScriptInput::default();
     let mut line_base = 0;
     for (index, line) in source.split_inclusive('\n').enumerate() {
-        let content = line
-            .strip_suffix("\r\n")
-            .or_else(|| line.strip_suffix('\n'))
-            .unwrap_or(line);
-        pending.push_str(content);
-        if crate::ai_task_input::classify(&pending).is_none()
-            && crate::parser::is_incomplete_input(&pending)
-        {
-            if line.ends_with('\n') {
-                pending.push('\n');
-            }
-            continue;
+        if let Some(input) = pending.push_line(line) {
+            check_logical_input(input, line_base, Mode::Cli)?;
+            line_base = index + 1;
         }
-        check_logical_input(&pending, line_base, Mode::Cli)?;
-        pending.clear();
-        line_base = index + 1;
     }
-    check_logical_input(&pending, line_base, Mode::Cli)
+    check_logical_input(pending.remainder(), line_base, Mode::Cli)
 }
 
 #[derive(PartialEq)]

@@ -386,3 +386,22 @@ fn short_piped_cd_persists_the_visit_once() {
         .unwrap();
     assert_eq!(visits, 1);
 }
+
+#[test]
+fn multiline_script_keeps_literal_lines_and_stops_at_the_closing_quote() {
+    let body = "first  \r\n  あ\r\n\r\n!& literal\r\n# still quoted\r\nlast";
+    let script = format!("  echo \"{body}\"\r\necho done");
+    for (args, expected) in [
+        (
+            ["--no-config"],
+            format!("{}\ndone\n", body.replace("\r\n", "\n")),
+        ),
+        (["--check"], String::new()),
+    ] {
+        let output =
+            common::run_dsh_with_input(args, Some(script.as_bytes()), DEFAULT_CASE_TIMEOUT);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}

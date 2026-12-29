@@ -8,7 +8,7 @@ use crate::cli::{Cli, RunMode, SubCommand};
 use crate::environment::Environment;
 use crate::errors::display_user_error;
 use crate::lisp::Value;
-use crate::parser::check::SHELL_WHITESPACE;
+use crate::parser::check::{SHELL_WHITESPACE, ScriptInput};
 use crate::repl::Repl;
 use crate::shell::Shell;
 use crate::subcommands::{handle_completion_command, handle_import_command};
@@ -611,7 +611,7 @@ async fn run_piped(shell: &mut Shell, ctx: &mut Context) -> ExitCode {
     // open quote, ...). Running each physical line alone would let
     // `false &&` fail as a syntax error and then run the next line
     // unconditionally.
-    let mut pending = String::new();
+    let mut pending = ScriptInput::default();
     let mut reader = reader;
     let mut line = String::new();
     loop {
@@ -619,35 +619,20 @@ async fn run_piped(shell: &mut Shell, ctx: &mut Context) -> ExitCode {
         match reader.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {
-                let content = line
-                    .strip_suffix("\r\n")
-                    .or_else(|| line.strip_suffix('\n'))
-                    .unwrap_or(&line);
-                if pending.is_empty() {
-                    // Only leading space: trailing space may sit inside
-                    // a quote that continues on the next line.
-                    pending.push_str(content.trim_start_matches(SHELL_WHITESPACE));
+                // Trim only at the start of a command. Leading and trailing
+                // spaces on subsequent lines can be part of a quoted word.
+                let line = if pending.remainder().is_empty() {
+                    line.trim_start_matches(SHELL_WHITESPACE)
                 } else {
-                    pending.push_str(content);
-                }
-                if pending.is_empty() {
+                    &line
+                };
+                if line.is_empty() {
                     continue;
                 }
-                // `!&` takes the rest of its line as literal task text
-                // (the REPL makes the same exception), so a quote in it
-                // never continues onto the next line.
-                if crate::ai_task_input::classify(&pending).is_none()
-                    && crate::parser::is_incomplete_input(&pending)
+                if let Some(input) = pending.push_line(line)
+                    && !input.is_empty()
+                    && run_piped_command(shell, ctx, input).await
                 {
-                    // Keep a real delimiter even at EOF: a final backslash
-                    // joins it, whereas a bare final backslash is incomplete.
-                    if line.ends_with('\n') {
-                        pending.push('\n');
-                    }
-                    continue;
-                }
-                let input = std::mem::take(&mut pending);
-                if run_piped_command(shell, ctx, &input).await {
                     return finish_noninteractive(shell, last_status_exit_code(shell));
                 }
             }
@@ -659,8 +644,8 @@ async fn run_piped(shell: &mut Shell, ctx: &mut Context) -> ExitCode {
     }
     // Input ended mid-command: run it anyway so the syntax error is
     // reported, as `sh` reports an unexpected end of file.
-    if !pending.is_empty() {
-        run_piped_command(shell, ctx, &pending).await;
+    if !pending.remainder().is_empty() {
+        run_piped_command(shell, ctx, pending.remainder()).await;
     }
     // End of input: like `sh < script`, the status of the last command.
     finish_noninteractive(shell, last_status_exit_code(shell))

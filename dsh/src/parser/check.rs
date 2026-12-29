@@ -1,3 +1,5 @@
+//! Shell continuation detection and logical line assembly for script input.
+
 use super::{Rule, ShellParser};
 use pest::Parser as _;
 use std::borrow::Cow;
@@ -71,6 +73,71 @@ fn continuation_source(input: &str) -> Option<Cow<'_, str>> {
     })
 }
 
+#[derive(Default, PartialEq)]
+enum Continuation {
+    #[default]
+    Complete,
+    NextLine,
+    Open,
+}
+
+/// Collect physical lines for stdin execution and syntax-only checks. Only the
+/// full grammar may decide that a command is complete.
+#[derive(Default)]
+pub(crate) struct ScriptInput {
+    text: String,
+    state: Continuation,
+}
+
+impl ScriptInput {
+    /// A complete line stays borrowed until the next push. At EOF only an
+    /// unfinished command still needs to be evaluated or diagnosed.
+    pub(crate) fn remainder(&self) -> &str {
+        if self.state == Continuation::Complete {
+            ""
+        } else {
+            &self.text
+        }
+    }
+
+    pub(crate) fn push_line(&mut self, line: &str) -> Option<&str> {
+        if self.state == Continuation::Complete {
+            self.text.clear();
+        }
+        let content = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        self.text.push_str(content);
+
+        // A plain body line cannot close a previously open quote or group.
+        // Re-scan at a possible closer or when escapes, expansions or the
+        // structured pipe grammar could change the interpretation of a prefix.
+        if self.state != Continuation::Open
+            || content.contains(['\'', '"', ')', ']', '}', '\\', '$', '|'])
+        {
+            self.state = if crate::ai_task_input::classify(&self.text).is_some() {
+                // The !& shortcut takes literal text, even unmatched quotes.
+                Continuation::Complete
+            } else {
+                continuation(&self.text)
+            };
+            if self.state == Continuation::Open && self.text.contains(['\\', '$', '|']) {
+                self.state = Continuation::NextLine;
+            }
+        }
+        if self.state == Continuation::Complete {
+            return Some(&self.text);
+        }
+        // Keep the real line break even at EOF. A final backslash joins it,
+        // whereas a bare final backslash is incomplete.
+        if line.ends_with('\n') {
+            self.text.push('\n');
+        }
+        None
+    }
+}
+
 /// Checks if the input string is incomplete and more input is expected.
 /// This happens if:
 /// 1. There are unclosed quotes (' or ").
@@ -78,9 +145,13 @@ fn continuation_source(input: &str) -> Option<Cow<'_, str>> {
 /// 3. The line ends with a backslash (\).
 /// 4. The line ends with an operator that expects more input (|, &&, ||).
 pub fn is_incomplete_input(input: &str) -> bool {
+    continuation(input) != Continuation::Complete
+}
+
+fn continuation(input: &str) -> Continuation {
     let joined = join_continued_lines(input);
     let Some(masked) = continuation_source(&joined) else {
-        return true;
+        return Continuation::Open;
     };
     let input = masked.as_ref();
     let trimmed = input.trim_end_matches(SHELL_WHITESPACE);
@@ -135,28 +206,105 @@ pub fn is_incomplete_input(input: &str) -> bool {
         }
     }
 
-    // 1. Unclosed quotes
-    if quote_char.is_some() {
-        return true;
+    if quote_char.is_some() || !braces.is_empty() {
+        Continuation::Open
+    } else if in_backslash || trailing_operator {
+        Continuation::NextLine
+    } else {
+        Continuation::Complete
     }
-
-    // 2. Unclosed braces
-    if !braces.is_empty() {
-        return true;
-    }
-
-    // 3. Trailing backslash (escaped newline)
-    if in_backslash {
-        return true;
-    }
-
-    // 4. Trailing operators
-    trailing_operator
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_input_tracks_open_constructs_until_a_possible_closer() {
+        for (start, end) in [
+            ("echo \"", "\""),
+            ("echo '", "'"),
+            ("(", ")"),
+            ("echo [", "]"),
+        ] {
+            let mut script = ScriptInput::default();
+            let mut expected = format!("{start}\n");
+            assert!(script.push_line(&expected).is_none());
+            for _ in 0..512 {
+                assert!(script.push_line("あいうえお\r\n").is_none());
+                assert!(script.state == Continuation::Open);
+                expected.push_str("あいうえお\n");
+            }
+            expected.push_str(end);
+            assert_eq!(script.push_line(end), Some(expected.as_str()));
+            assert_eq!(script.remainder(), "");
+            assert_eq!(script.push_line("echo next\n"), Some("echo next"));
+        }
+    }
+
+    #[test]
+    fn script_boundaries_match_full_rescans() {
+        for start in [
+            "echo \"",
+            "echo '",
+            "echo (",
+            "echo [",
+            "echo {",
+            "echo a |",
+            "echo &&",
+            "echo \\",
+            "echo # '",
+            "!& literal '",
+            "echo $(echo \"",
+            "echo \"${X:-",
+            "echo $((1 +",
+            "echo |: (list \"",
+            "echo 'a\\'",
+            "echo \"a\\",
+        ] {
+            for middle in [
+                "",
+                " \t",
+                "next",
+                "# comment",
+                "( { [",
+                "!& literal",
+                "λ🐕",
+                "'",
+                "\"",
+                "a\\\"",
+                "x \\",
+                "$((1))",
+                "${a:-\"b\"}",
+                "|: (list 'a)",
+                ")]}",
+            ] {
+                let mut script = ScriptInput::default();
+                let mut expected = String::new();
+                let source = format!("{start}\r\n{middle}\nordinary\n'\" ) ] }}\nlast\\");
+                for line in source.split_inclusive('\n') {
+                    let content = line
+                        .strip_suffix("\r\n")
+                        .or_else(|| line.strip_suffix('\n'))
+                        .unwrap_or(line);
+                    expected.push_str(content);
+                    let more = crate::ai_task_input::classify(&expected).is_none()
+                        && is_incomplete_input(&expected);
+                    assert_eq!(
+                        script.push_line(line),
+                        (!more).then_some(expected.as_str()),
+                        "{source:?} at {line:?}"
+                    );
+                    if !more {
+                        expected.clear();
+                    } else if line.ends_with('\n') {
+                        expected.push('\n');
+                    }
+                    assert_eq!(script.remainder(), expected, "{source:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn joining_shell_lines_preserves_embedded_languages_and_escaped_bytes() {

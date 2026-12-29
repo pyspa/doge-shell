@@ -192,3 +192,23 @@ fn completion_scope_selects_only_live_command_substitution_bodies() {
         );
     }
 }
+
+#[test]
+fn shared_scan_matches_tokenizing_only_the_active_segment() {
+    for input in [
+        "",
+        "echo あ  >出力",
+        "echo 'a|b' \"foo",
+        "echo a\\\n b # comment",
+        "echo $(a && b) | git --file=名",
+        "a && b\r\nc || echo d",
+        "| git status",
+        " \\\n|\\\n git status",
+        "echo x |: select field",
+    ] {
+        for cursor in 0..=input.len() {
+            let (segment, spans) = segment_with_words(input, cursor);
+            assert_eq!(spans, words(&input[segment.range]), "{input:?} at {cursor}");
+        }
+    }
+}

@@ -114,8 +114,8 @@ impl IntegratedCompletionEngine {
 }
 
 impl IntegratedCompletionEngine {
-    pub(crate) fn restricted_abbr_at(&self, input: &str, cursor: usize) -> bool {
-        let parsed = self.convert_to_parsed_command_line(input, cursor);
+    pub(crate) fn restricted_abbr_at(&self, source: &CompletionInput<'_>) -> bool {
+        let parsed = self.parsed_for_source(source);
         abbr_operand(&self.dynamic_provider_target(&parsed))
             .is_some_and(|operand| !matches!(operand, AbbrOperand::Free))
     }

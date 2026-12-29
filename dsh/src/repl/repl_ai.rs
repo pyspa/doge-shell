@@ -204,7 +204,7 @@ impl<'a> Repl<'a> {
         let restricted_abbr = self
             .completion_ui
             .integrated_completion
-            .restricted_abbr_at(&completion_input, completion_cursor);
+            .restricted_abbr_at(&source);
         let history = &mut self.ai_ui.suggestion_manager.engine;
         let history_ref = self.shell.cmd_history.as_ref();
         let engine = &self.completion_ui.integrated_completion;

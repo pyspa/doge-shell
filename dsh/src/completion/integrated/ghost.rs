@@ -36,7 +36,7 @@ impl IntegratedCompletionEngine {
         {
             return None;
         }
-        let parsed_command_line = self.convert_to_parsed_command_line(input, cursor_pos);
+        let parsed_command_line = self.parsed_for_source(source);
         let (mut target, completion_dir) =
             self.completion_target(&parsed_command_line, current_dir)?;
         let request = completion_dir.request(input, 10, cursor_pos);

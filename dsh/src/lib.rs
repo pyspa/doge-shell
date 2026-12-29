@@ -174,14 +174,15 @@ pub fn lib_main() -> ExitCode {
 
     install_panic_hook(background_worker, cli.private);
 
-    let rt = match tokio::runtime::Runtime::new() {
+    let invocation = run_modes::Invocation::from_cli(cli);
+    let rt = match bootstrap::build_runtime(invocation.interactive_input) {
         Ok(rt) => rt,
         Err(err) => {
             eprintln!("Failed to create Tokio runtime: {err}");
             return ExitCode::FAILURE;
         }
     };
-    rt.block_on(run_modes::run_with_cli(cli))
+    rt.block_on(run_modes::run_with_cli(invocation))
 }
 
 fn install_panic_hook(background_worker: bool, private: bool) {

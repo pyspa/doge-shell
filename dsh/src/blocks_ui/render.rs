@@ -341,7 +341,7 @@ fn draw_status(frame: &mut Frame, area: Rect, browser: &BlockBrowser) {
         Some(status) => status.to_string(),
         None => {
             let mut text =
-                "b last success  v value  Enter insert  r rerun  d cd  c/y copy  ? help  q quit"
+                "t failures  b last success  v value  Enter insert  r rerun  d cd  c/y copy  ? help  q quit"
                     .to_string();
             if browser.marked_count() > 0 {
                 text = format!("[{} marked] {}", browser.marked_count(), text);
@@ -349,11 +349,14 @@ fn draw_status(frame: &mut Frame, area: Rect, browser: &BlockBrowser) {
             text
         }
     };
+    // Paint notices distinctly from the key hints they replace.
+    let color = if browser.status().is_some() {
+        Color::Yellow
+    } else {
+        Color::DarkGray
+    };
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            text,
-            Style::default().fg(Color::DarkGray),
-        ))),
+        Paragraph::new(Line::from(Span::styled(text, Style::default().fg(color)))),
         area,
     );
 }
@@ -372,6 +375,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         "w               AI-watched blocks only",
         "c / y           copy command / output",
         "b               compare last success (t for tail)",
+        "t               Rust failures (Ctrl-O), o open source",
         "v               insert output value (Ctrl-O only)",
         "Enter           insert the command",
         "r               re-run the command",

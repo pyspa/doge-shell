@@ -245,6 +245,13 @@ impl crate::shell_capabilities::SavedEntryCapability for TestShellProxy {
 }
 
 impl crate::shell_capabilities::CommandBlockPairCapability for TestShellProxy {
+    fn command_block_activity(&self) -> Vec<crate::shell_capabilities::CommandActivity> {
+        self.command_blocks
+            .iter()
+            .filter_map(crate::shell_capabilities::CommandActivity::from_block)
+            .collect()
+    }
+
     fn command_block_pair(
         &self,
         selection: crate::block_diff::Selection,

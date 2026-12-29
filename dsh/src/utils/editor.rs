@@ -42,6 +42,16 @@ pub fn launch_editor(
     editor: Option<&str>,
     path: &std::path::Path,
 ) -> Result<()> {
+    launch_editor_at(snapshot, visual, editor, path, None)
+}
+
+pub(crate) fn launch_editor_at(
+    snapshot: &CommandRuntimeSnapshot,
+    visual: Option<&str>,
+    editor: Option<&str>,
+    path: &std::path::Path,
+    position: Option<(u32, u32)>,
+) -> Result<()> {
     let editor_cmd = editor_command_for(snapshot, visual, editor);
     anyhow::ensure!(!editor_cmd.contains('\0'), "NUL in editor command");
     // An editor setting is an argv list. Protect literal '#' from shell_words'
@@ -53,13 +63,38 @@ pub fn launch_editor(
         .map(|part| part.replace('\0', "#"))
         .collect::<Vec<_>>();
     let (program, args) = parts.split_first().context("No editor found")?;
-    let status = snapshot
-        .std_command(program)
-        .context("No editor found")?
-        .args(args)
-        .arg(path)
-        .status()
-        .context("Failed to launch editor")?;
+    let mut command = snapshot.std_command(program).context("No editor found")?;
+    command.args(args);
+    if let Some((line, col)) = position {
+        let name = std::path::Path::new(program)
+            .file_name()
+            .and_then(|p| p.to_str())
+            .unwrap_or_default();
+        match name {
+            "vi" | "vim" | "nvim" | "view" => {
+                command.arg(format!("+call cursor({line},{col})")).arg(path);
+            }
+            "nano" => {
+                command.arg(format!("+{line},{col}")).arg(path);
+            }
+            "emacs" | "emacsclient" => {
+                command
+                    .arg(format!("+{line}:{}", col.saturating_sub(1)))
+                    .arg(path);
+            }
+            "code" | "code-insiders" | "codium" | "cursor" => {
+                let mut target = path.as_os_str().to_owned();
+                target.push(format!(":{line}:{col}"));
+                command.arg("--goto").arg(target);
+            }
+            _ => {
+                command.arg(path);
+            }
+        }
+    } else {
+        command.arg(path);
+    }
+    let status = command.status().context("Failed to launch editor")?;
 
     if !status.success() {
         return Err(anyhow::anyhow!("Editor exited with non-zero status"));

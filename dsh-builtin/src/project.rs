@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use wait_timeout::ChildExt;
 
+mod explain;
 mod registry;
 use registry::RegistryUpdate;
 mod activate;
@@ -29,7 +30,7 @@ use status::*;
 const PROJECTS_FILE: &str = "projects.json";
 
 pub fn description() -> &'static str {
-    "Manage projects (init, status, add, list, remove, work, activate)"
+    "Manage projects (init, status, explain, add, list, remove, work, activate)"
 }
 
 pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
@@ -60,6 +61,13 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             Ok(_) => ExitStatus::ExitedWith(0),
             Err(e) => {
                 let _ = ctx.write_stderr(&format!("pm init error: {}", e));
+                ExitStatus::ExitedWith(1)
+            }
+        },
+        "explain" => match explain::show(ctx, &argv[2..], proxy) {
+            Ok(()) => ExitStatus::ExitedWith(0),
+            Err(e) => {
+                let _ = ctx.write_stderr(&format!("pm explain: {e}"));
                 ExitStatus::ExitedWith(1)
             }
         },
@@ -121,10 +129,11 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
 
 fn help_text() -> &'static str {
     concat!(
-        "Usage: pm <init|status|add|list|remove|work|jump|activate> [args]\n",
+        "Usage: pm <init|status|explain|add|list|remove|work|jump|activate> [args]\n",
         "\n",
         "Subcommands:\n",
         "  init [name]          Register the current project root and show onboarding status\n",
+        "  explain <node|python|python3> [--json]  Explain resolution without running the tool\n",
         "  status [--json]      Show project, provider, trust, lockfile, tools, and tasks\n",
         "  add [path] [name]    Register a project path\n",
         "  list | ls            List registered projects\n",

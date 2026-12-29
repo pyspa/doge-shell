@@ -6,10 +6,10 @@ use dsh_openai::turn::truncate_middle;
 use dsh_types::quick_fix::{DeterministicQuickFixProvider, QuickFix, QuickFixProvider};
 
 fn deterministic_fixes(block: &CommandBlock, proxy: &dyn ShellProxy) -> Vec<QuickFix> {
-    if let Some(fix) =
-        dsh_types::quick_fix::rust_test_fix(block, proxy.get_current_dir().ok().as_deref())
+    if let Ok(tests) =
+        dsh_types::quick_fix::rust_test_failures(block, proxy.get_current_dir().ok().as_deref())
     {
-        return vec![fix];
+        return tests.into_iter().map(|test| test.fix).collect();
     }
     let output = if block.stderr.is_empty() {
         block.stdout.as_str()

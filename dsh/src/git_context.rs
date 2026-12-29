@@ -25,6 +25,11 @@ pub fn find_marker_root(cwd: &Path) -> Option<PathBuf> {
     find_marker_root_with(cwd, |dir| git_dir_for_worktree(dir).is_some())
 }
 
+/// Identify the enclosing worktree for session history and failure navigation.
+pub(crate) fn worktree_identity(cwd: &Path) -> Option<dsh_types::command_block::WorktreeIdentity> {
+    dsh_types::command_block::WorktreeIdentity::at_root(&find_marker_root(cwd)?)
+}
+
 /// Resolve a worktree's metadata directory, including relative gitfile pointers.
 /// An empty or dangling marker has no HEAD and must not capture its descendants.
 pub(crate) fn git_dir_for_worktree(root: &Path) -> Option<PathBuf> {

@@ -37,11 +37,38 @@ impl AiWatchSummary {
     }
 }
 
+/// Physical marker captured before running a command. Paths alone can be reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorktreeIdentity {
+    device: u64,
+    inode: u64,
+    created: Option<SystemTime>,
+}
+
+impl WorktreeIdentity {
+    pub fn at_root(root: &std::path::Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = root.join(".git").symlink_metadata().ok()?;
+        if !(meta.is_file() || meta.is_dir()) {
+            return None;
+        }
+        Some(Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            created: meta
+                .created()
+                .ok()
+                .or_else(|| meta.is_file().then(|| meta.modified().ok()).flatten()),
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CommandBlock {
     pub id: u64,
     pub command: String,
     pub cwd: Option<String>,
+    pub worktree: Option<WorktreeIdentity>,
     pub stdout: String,
     pub stderr: String,
     pub exit_code: i32,
@@ -69,6 +96,7 @@ impl CommandBlock {
             id: 0,
             command,
             cwd,
+            worktree: None,
             stdout,
             stderr,
             exit_code,

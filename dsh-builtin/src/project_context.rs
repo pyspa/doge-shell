@@ -1,3 +1,7 @@
+//! Project root detection and local project metadata shared by pm and task.
+//! Resolve version requests and activation markers without starting providers.
+//! Runtime file parsers, task discovery and traversal live in child modules.
+
 use anyhow::Result;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeSet;
@@ -62,6 +66,19 @@ pub struct ProjectContext {
 }
 
 impl ProjectContext {
+    /// Tool managers can specify a version without a language manifest.
+    pub(crate) fn runtime_request(&self, name: &str) -> Option<RuntimeContext> {
+        let tools: &[&str] = if name == "node" {
+            &["node", "nodejs"]
+        } else {
+            &[name]
+        };
+        self.runtime(name)
+            .cloned()
+            .or_else(|| runtime::detect_runtime_from_mise(&self.cwd, name, tools))
+            .or_else(|| runtime::detect_runtime_from_tool_versions(&self.cwd, name, tools))
+    }
+
     pub fn runtime(&self, name: &str) -> Option<&RuntimeContext> {
         self.runtimes.iter().find(|runtime| runtime.name == name)
     }

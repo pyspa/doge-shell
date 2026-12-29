@@ -252,8 +252,28 @@ pub trait SavedEntryCapability {
     fn try_remove_dir_alias(&mut self, name: &str) -> Result<bool>;
 }
 
-/// Select both blocks from the same newest-first session snapshot.
+/// Lightweight session metadata. No captured output crosses this boundary.
+pub struct CommandActivity {
+    pub cwd: String,
+    pub command: String,
+    pub exit_code: i32,
+    pub worktree: dsh_types::command_block::WorktreeIdentity,
+}
+
+impl CommandActivity {
+    pub fn from_block(block: &CommandBlock) -> Option<Self> {
+        Some(Self {
+            cwd: block.cwd.clone()?,
+            command: block.command.clone(),
+            exit_code: block.exit_code,
+            worktree: block.worktree?,
+        })
+    }
+}
+
+/// Select blocks from the same newest-first session snapshot.
 pub trait CommandBlockPairCapability {
+    fn command_block_activity(&self) -> Vec<CommandActivity>;
     fn command_block_pair(
         &self,
         selection: crate::block_diff::Selection,

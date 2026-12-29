@@ -394,3 +394,90 @@ fn a_duplicate_command_scoped_path_keeps_the_last_assignment() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn explain_uses_logical_alias_and_path_without_running_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join(".nvmrc"), "22\n").unwrap();
+    std::fs::write(root.join(".env"), "EXAMPLE=ENV_VALUE\n").unwrap();
+    let node = write_script(&root, "node", "ran");
+    std::fs::write(&node, "#!/bin/sh\necho ran > ran\n").unwrap();
+    let cmd = format!(
+        "cd '{}' && export PATH='{}' && alias node=PRIVATE_ALIAS && pm explain node --json",
+        root.display(),
+        root.display()
+    );
+    let out = run_command(&cmd);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("PRIVATE_ALIAS") && !text.contains("ENV_VALUE"));
+    let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(data["requested"]["version"], "22");
+    assert_eq!(data["candidates"][0]["kind"], "alias");
+    assert_eq!(data["candidates"][1]["path"], node.to_str().unwrap());
+    assert!(data["actual_version"].is_null());
+    assert!(!root.join("ran").exists());
+}
+
+#[test]
+fn explain_reads_project_requests_without_starting_mise() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(root.join(".mise.toml"), "[tools]\npython='3.13'\n").unwrap();
+    let mise = write_script(&root, "mise", "ran");
+    std::fs::write(&mise, "#!/bin/sh\necho ran > ran\n").unwrap();
+    let bin = root.join(".venv/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    write_script(&bin, "python3", "venv");
+    let cmd = format!(
+        "cd '{}' && export PATH='{}' && pm explain python3 --json",
+        root.display(),
+        root.display()
+    );
+    let out = run_command(&cmd);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(data["requested"]["version"], "3.13");
+    assert_eq!(data["candidates"], serde_json::json!([]));
+    assert!(data["activation"].to_string().contains(".venv/bin"));
+    assert!(!root.join("ran").exists());
+    assert!(!run_command("pm explain unknown").status.success());
+}
+
+#[test]
+fn explain_json_reports_non_utf8_root_without_panicking() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    if let Err(error) = std::fs::create_dir(&cwd) {
+        // APFS can reject the fixture before the shell starts.
+        if error.raw_os_error() == Some(nix::errno::Errno::EILSEQ as i32) {
+            eprintln!("filesystem rejects non-UTF-8 names");
+            return;
+        }
+        panic!("cannot create non-UTF-8 fixture: {error}");
+    }
+    std::fs::write(cwd.join(".nvmrc"), "22").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_dogesh"))
+        .env_clear()
+        .envs(common::process::contract_env(&root))
+        .current_dir(cwd)
+        .args(["--no-config", "-c", "pm explain node --json"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("UTF-8") && !stderr.contains("panicked"),
+        "{stderr}"
+    );
+}

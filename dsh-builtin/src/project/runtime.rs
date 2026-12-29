@@ -60,7 +60,7 @@ impl std::fmt::Debug for ProjectProviderRuntime {
     }
 }
 
-fn is_executable_file(path: &std::path::Path) -> bool {
+pub(super) fn is_executable_file(path: &std::path::Path) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
     };

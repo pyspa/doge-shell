@@ -45,11 +45,18 @@ pub(crate) async fn handle_open_command_palette(repl: &mut Repl<'_>) -> Result<R
 /// boundary into the `RunInteractive` closure without dragging `Environment`
 /// (which is `!Send`) along.
 pub(crate) fn handle_open_block_browser(repl: &mut Repl<'_>) -> Result<ReplControlFlow> {
-    let (blocks, aliases) = {
+    let (blocks, aliases, editor_env) = {
         let env = repl.shell.environment.read();
         (
             env.session_output_state.command_blocks.get_all_blocks(),
             env.variable_state.alias.keys().cloned().collect(),
+            std::env::current_dir().ok().map(|cwd| {
+                (
+                    env.command_runtime_snapshot(cwd),
+                    env.get_var("VISUAL"),
+                    env.get_var("EDITOR"),
+                )
+            }),
         )
     };
     if blocks.is_empty() {
@@ -71,6 +78,19 @@ pub(crate) fn handle_open_block_browser(repl: &mut Repl<'_>) -> Result<ReplContr
 
         Ok(
             match run(BlockBrowser::new(blocks).with_draft(draft, cursor, aliases))? {
+                BrowserOutcome::OpenSource(path, line, col) => {
+                    let Some((snapshot, visual, editor)) = editor_env else {
+                        anyhow::bail!("Cannot resolve editor cwd")
+                    };
+                    crate::utils::editor::launch_editor_at(
+                        &snapshot,
+                        visual.as_deref(),
+                        editor.as_deref(),
+                        &path,
+                        Some((line, col)),
+                    )?;
+                    None
+                }
                 BrowserOutcome::InsertArgument(text) => Some(InteractiveAction::ReplaceRange {
                     expected_input,
                     expected_cursor,

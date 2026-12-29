@@ -3,6 +3,16 @@ use dsh_builtin::block_diff::{Pair, Selection};
 use dsh_builtin::shell_capabilities::CommandBlockPairCapability;
 
 impl CommandBlockPairCapability for Shell {
+    fn command_block_activity(&self) -> Vec<dsh_builtin::shell_capabilities::CommandActivity> {
+        self.environment
+            .read()
+            .session_output_state
+            .command_blocks
+            .iter()
+            .filter_map(dsh_builtin::shell_capabilities::CommandActivity::from_block)
+            .collect()
+    }
+
     fn command_block_pair(&self, selection: Selection) -> Result<Pair, String> {
         let env = self.environment.read();
         let history = &env.session_output_state.command_blocks;

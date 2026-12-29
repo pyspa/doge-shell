@@ -5,6 +5,7 @@ fn block(id: u64, command: &str, exit_code: i32, stdout: &str) -> CommandBlock {
     CommandBlock {
         id,
         command: command.to_string(),
+        worktree: None,
         cwd: Some("/repo".to_string()),
         stdout: stdout.to_string(),
         stderr: String::new(),
@@ -554,5 +555,25 @@ fn option_like_value_needs_explicit_confirmation() {
     assert_eq!(
         b.on_key(key(KeyCode::Char('y'))),
         BrowserAction::Finish(BrowserOutcome::InsertArgument("'--version'".into()))
+    );
+}
+
+#[test]
+fn rust_failures_offer_only_the_selected_exact_test() {
+    let mut run = block(
+        5,
+        "cargo test -p demo --lib",
+        101,
+        "running 2 tests\ntest a ... FAILED\ntest b::one ... FAILED\nfailures:\n    a\n    b::one\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\nerror: test failed, to rerun pass `-p demo --lib`",
+    );
+    run.cwd = Some(std::env::current_dir().unwrap().to_str().unwrap().into());
+    let mut b = BlockBrowser::new(vec![run]).with_draft("".into(), 0, Default::default());
+    assert_eq!(b.on_key(key(KeyCode::Char('t'))), BrowserAction::Redraw);
+    b.on_key(key(KeyCode::Down));
+    assert_eq!(
+        b.on_key(key(KeyCode::Enter)),
+        BrowserAction::Finish(BrowserOutcome::Insert(
+            "cargo test -p demo --lib 'b::one' -- --exact".into()
+        ))
     );
 }

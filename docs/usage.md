@@ -293,6 +293,21 @@ so those blocks start folded.
 - `Enter` - replace the whole draft with the selected command · `r` - run that command, including from a continuation prompt · `d` - `cd` to where it ran
 - `e` - explain it with AI · `?` - key help · `q` / `Esc` - close
 - `m` - mark for export · `x` - export marked (or selected) blocks as a runbook
+- `t` - from Ctrl+O, inspect Rust failures. After `cargo test -p PACKAGE --lib`,
+  select a failed test with ↑/↓ and press Enter to put its `--exact` command
+  into the editor. Press Enter again to run it. Esc goes back. The list, test
+  outcomes, summary and Cargo rerun hint must agree. `blocks fix @ID --json`
+  also lists the individual reruns. Alt+F keeps its single-test behavior.
+- `o` inside the Rust failure list opens the selected panic location or compiler
+  diagnostic in `VISUAL` / `EDITOR`. Compiler locations require a simple
+  `cargo test`, `check`, `build` or `clippy` command and an error with a local
+  `--> file.rs:line:column`. Compound commands and alternate manifests are
+  excluded because they can change the base directory of relative paths. Only
+  existing Rust files within the original, current directory are opened.
+  Vim, Neovim, Nano, Emacs and VS Code get position arguments. Unknown editors
+  get the filename. Incomplete or inconsistent logs, a different directory
+  or a changed Git worktree
+  leave the saved output visible with an explanation.
 - `b` - compare the selected block with its last success, including successes
   hidden by filters. Use `t` to switch between the beginning and end, arrows
   to scroll and Esc to return. The draft stays intact.
@@ -716,6 +731,23 @@ help keys
 help --search ai
 ```
 
+### Switch between Git worktrees
+
+Run `gwt --switch` and filter by branch, path or last command. The picker
+marks the current tree with `*` and shows the last recorded command and exit
+status in each tree, including its subdirectories. Detached trees show a
+commit ID. Enter changes directory through the usual shell hooks. Esc cancels.
+To recall a command separately, open Ctrl+O and press Enter on its block.
+
+`gwt --switch --json` lists the same targets without moving. Only local Git
+registrations and this session's retained history are used. Bare, missing and
+prunable worktrees are omitted. Linked trees must point back to the same Git
+repository. History matches the `.git` identity recorded when the command
+started, so replacing a tree at the same path does not transfer its history.
+A missing or unverifiable history match
+shows as no record. Commands are shortened and common secrets are masked,
+but the list may still contain private arguments. Plain `gwt` keeps Git's list.
+
 ### Project Onboarding
 
 Register the current project and inspect what dogesh can activate or run.
@@ -724,6 +756,8 @@ Register the current project and inspect what dogesh can activate or run.
 pm init
 pm status
 pm status --json
+pm explain node
+pm explain python3 --json
 pm activate --provider auto --dry-run
 pm activate --provider auto
 task --json
@@ -742,6 +776,16 @@ tools, Dev Container detection, runtimes and tasks. Preview changes to
 `auto`, `native` or `mise`. For trusted or conservatively classified safe mise
 projects, activation can overlay `mise --no-hooks env --json`. It never runs
 `mise trust`, installs tools or runs mise hooks automatically.
+
+### Explain runtime selection
+
+`pm explain node`, `pm explain python` and `pm explain python3` show the
+project's requested version and source file, then the shell's current
+resolution order from `type -a`. The first entry wins. Alias bodies and
+environment values are omitted. The activation notes summarize possible
+changes from project files, virtual environments and mise. They do not
+apply them, run hooks or invoke any tool to check versions. An executable
+may itself be a shim. In `--json` mode, `actual_version` is therefore null.
 
 ### Task Catalog
 

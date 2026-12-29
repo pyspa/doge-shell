@@ -8,6 +8,7 @@
 //!
 //! [`CommandBlock`]: dsh_types::command_block::CommandBlock
 
+mod failures;
 mod inspect;
 pub mod model;
 mod render;

@@ -32,7 +32,7 @@ pub fn execute(shell: &mut Shell, ctx: &Context, _argv: Vec<String>) -> Result<(
         BrowserOutcome::Insert(text) | BrowserOutcome::InsertArgument(text) => {
             ctx.write_stdout(&text)?;
         }
-        BrowserOutcome::Quit => {}
+        BrowserOutcome::Quit | BrowserOutcome::OpenSource(..) => {}
     }
     Ok(())
 }

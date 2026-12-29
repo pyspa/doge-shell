@@ -30,7 +30,9 @@ pub async fn select_block_command(shell: &mut Shell) -> Result<Option<String>> {
 
     Ok(match run(BlockBrowser::new(blocks))? {
         BrowserOutcome::Insert(text) | BrowserOutcome::Run(text) => Some(text),
-        BrowserOutcome::Quit | BrowserOutcome::InsertArgument(_) => None,
+        BrowserOutcome::Quit
+        | BrowserOutcome::OpenSource(..)
+        | BrowserOutcome::InsertArgument(_) => None,
     })
 }
 

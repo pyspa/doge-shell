@@ -188,7 +188,11 @@ async fn execute_shell_command(
         .session_output_state
         .output_history
         .latest_id();
-    let cwd = crate::history::current_cwd();
+    let cwd = std::env::current_dir().ok();
+    let worktree = cwd
+        .as_deref()
+        .and_then(crate::git_context::worktree_identity);
+    let cwd = cwd.map(|path| path.to_string_lossy().into_owned());
     let shell_tmode = match get_tmode_safe(&repl.terminal_ui.tmode) {
         Ok(tmode) => tmode,
         Err(e) => {
@@ -299,6 +303,7 @@ async fn execute_shell_command(
             apply_observed_output_to_block(&mut block, output);
         }
         block.timestamp = command_timestamp;
+        block.worktree = worktree;
         repl.shell
             .environment
             .write()

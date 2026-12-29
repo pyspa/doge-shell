@@ -10,6 +10,7 @@ pub struct FileSystemGenerator;
 
 /// Request-local filesystem state. Resolve lookup paths against this snapshot
 /// while retaining the user's relative/tilde spelling in candidate text.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct FileSystemContext {
     current_dir: PathBuf,
     home: Option<String>,

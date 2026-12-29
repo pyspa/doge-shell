@@ -13,8 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+pub(crate) const PATH_CACHE_TTL: Duration = Duration::from_secs(2);
+
 static PATH_COMPLETION_CACHE: LazyLock<CompletionCache<Candidate>> =
-    LazyLock::new(|| CompletionCache::new(Duration::from_millis(2000)));
+    LazyLock::new(|| CompletionCache::new(PATH_CACHE_TTL));
 
 #[cfg(test)]
 mod membership_tests;
@@ -139,6 +141,11 @@ fn path_completion_prefix_strict_with_context(
     context: Option<&FileSystemContext>,
     eligible: impl Fn(&str) -> bool,
 ) -> Result<Option<String>> {
+    let paths = prefix_listing(input, context)?;
+    Ok(best_prefix(input, &paths, eligible))
+}
+
+fn prefix_listing(input: &str, context: Option<&FileSystemContext>) -> Result<Arc<Vec<Candidate>>> {
     let path = Path::new(input);
     // Path::parent("dir/") is empty. A trailing separator means list the
     // directory itself, before considering a parent or the cwd fallback.
@@ -149,8 +156,14 @@ fn path_completion_prefix_strict_with_context(
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
     };
-    let paths = path_completion_path_with_context(directory.to_path_buf(), context)?;
+    path_completion_path_with_context(directory.to_path_buf(), context)
+}
 
+fn best_prefix(
+    input: &str,
+    paths: &[Candidate],
+    eligible: impl Fn(&str) -> bool,
+) -> Option<String> {
     // Read the shared listing once and retain only a borrowed winner. Ghost
     // completion runs on every keystroke: cloning all paths and sorting the
     // matches makes even a warm cache expensive in large directories.
@@ -181,7 +194,7 @@ fn path_completion_prefix_strict_with_context(
             }
         });
 
-    Ok(best.map(str::to_owned))
+    best.map(str::to_owned)
 }
 
 pub(crate) fn path_completion_prefix_for_shell_token(
@@ -199,49 +212,77 @@ pub(crate) fn path_completion_prefix_for_shell_token_filtered(
     context: Option<&FileSystemContext>,
     eligible: impl Fn(&str) -> bool,
 ) -> Result<Option<String>> {
-    if raw_token.is_empty() {
-        return Ok(None);
+    Ok(ShellPathPrefix::new(raw_token, context)?
+        .and_then(|prefix| prefix.select(raw_token, eligible)))
+}
+
+/// The selection and permission check must use the same listing, even if
+/// another completion request refreshes the directory in the meantime.
+pub(crate) struct ShellPathPrefix {
+    lookup: String,
+    literal_home: bool,
+    paths: Arc<Vec<Candidate>>,
+}
+
+impl ShellPathPrefix {
+    pub(crate) fn new(
+        raw_token: &str,
+        context: Option<&FileSystemContext>,
+    ) -> Result<Option<Self>> {
+        if raw_token.is_empty() {
+            return Ok(None);
+        }
+
+        let normalized = normalize_path_token(raw_token);
+        // Preserve source provenance before the listing cache expands an unquoted
+        // home prefix. A quoted/escaped tilde names a local directory instead.
+        let literal_home =
+            !raw_token.starts_with("~/") && (normalized == "~" || normalized.starts_with("~/"));
+        let lookup = if literal_home {
+            format!("./{normalized}")
+        } else {
+            normalized.clone()
+        };
+        let mut example = normalized.clone();
+        example.push('a');
+        if !format_path_for_token(&example, raw_token).starts_with(raw_token) {
+            return Ok(None);
+        }
+        let paths = prefix_listing(&lookup, context)?;
+        Ok(Some(Self {
+            lookup,
+            literal_home,
+            paths,
+        }))
     }
 
-    let normalized = normalize_path_token(raw_token);
-    // Preserve source provenance before the listing cache expands an unquoted
-    // home prefix. A quoted/escaped tilde names a local directory instead.
-    let literal_home =
-        !raw_token.starts_with("~/") && (normalized == "~" || normalized.starts_with("~/"));
-    let lookup = if literal_home {
-        format!("./{normalized}")
-    } else {
-        normalized.clone()
-    };
-    let mut example = normalized.clone();
-    example.push('a');
-    if !format_path_for_token(&example, raw_token).starts_with(raw_token) {
-        return Ok(None);
-    }
-    let Some(candidate) = path_completion_prefix_strict_with_context(&lookup, context, |path| {
-        let suffix = &path[lookup.len()..];
-        !suffix.is_empty()
-            && !suffix.chars().any(char::is_control)
-            && crate::completion::shell_path::preserves_path_quote(raw_token, path)
-            && eligible(path)
-    })?
-    else {
-        return Ok(None);
-    };
-    let candidate = if literal_home {
-        candidate
-            .strip_prefix("./")
-            .unwrap_or(&candidate)
-            .to_string()
-    } else {
-        candidate
-    };
-
-    if candidate.len() <= normalized.len() || !candidate.starts_with(&normalized) {
-        return Ok(None);
+    pub(crate) fn len(&self) -> usize {
+        self.paths.len()
     }
 
-    Ok(Some(format_path_for_token(&candidate, raw_token)))
+    pub(crate) fn select(
+        &self,
+        raw_token: &str,
+        eligible: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let lookup = self.lookup.as_str();
+        let candidate = best_prefix(lookup, &self.paths, |path| {
+            let suffix = &path[lookup.len()..];
+            !suffix.is_empty()
+                && !suffix.chars().any(char::is_control)
+                && crate::completion::shell_path::preserves_path_quote(raw_token, path)
+                && eligible(path)
+        })?;
+        let (candidate, normalized) = if self.literal_home {
+            (candidate.strip_prefix("./")?, &lookup[2..])
+        } else {
+            (candidate.as_str(), lookup)
+        };
+        if candidate.len() <= normalized.len() || !candidate.starts_with(normalized) {
+            return None;
+        }
+        Some(format_path_for_token(candidate, raw_token))
+    }
 }
 
 fn entry_is_dir(entry: &std::fs::DirEntry) -> bool {

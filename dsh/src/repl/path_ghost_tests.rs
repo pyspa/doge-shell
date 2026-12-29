@@ -162,3 +162,54 @@ async fn ai_backfill_uses_the_logical_input_and_skips_opaque_regions() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(repl.inline_suggestion_suffix(), None);
 }
+
+#[tokio::test]
+async fn large_executable_ghost_defers_permissions_and_tracks_edits() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..100 {
+        std::fs::write(dir.path().join(format!("tool{i:02}")), "").unwrap();
+    }
+    let path = dir.path().join("tool99");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut shell = crate::shell::Shell::new(Environment::new_isolated());
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    repl.input.reset("./tool".into());
+    repl.print_input(&mut Vec::new(), false, true);
+    assert!(
+        repl.input.completion.is_none(),
+        "large searches must return before the result"
+    );
+
+    async fn refresh(repl: &mut Repl<'_>) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(
+                repl.event_loop.next_event().await,
+                event_loop::LoopEvent::CompletionRefresh
+            ) {}
+        })
+        .await
+        .unwrap();
+        repl.print_input(&mut Vec::new(), false, true);
+    }
+
+    refresh(&mut repl).await;
+    assert_eq!(repl.input.completion.as_deref(), Some("./tool99"));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    repl.input.reset("./tool".into());
+    repl.print_input(&mut Vec::new(), false, true);
+    assert!(repl.input.completion.is_none());
+    refresh(&mut repl).await;
+    assert!(repl.input.completion.is_none());
+    assert!(!repl.completion_ui.executable_ghost.pending());
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    repl.input.reset("./tool".into());
+    repl.print_input(&mut Vec::new(), false, true);
+    repl.input.reset("./tool8".into());
+    refresh(&mut repl).await;
+    assert!(repl.input.completion.is_none());
+    refresh(&mut repl).await;
+    assert!(repl.input.completion.is_none());
+}

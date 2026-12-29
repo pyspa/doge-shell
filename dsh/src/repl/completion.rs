@@ -76,6 +76,19 @@ pub(super) fn filesystem_suggestion(
             return Some(full);
         }
     }
+    if matches!(
+        policy,
+        GenericCompletion::Command | GenericCompletion::ExternalCommand
+    ) && decode_literal_word(token).contains('/')
+    {
+        let prefix = input.strip_suffix(token)?;
+        let candidate = repl.completion_ui.executable_ghost.suggest(
+            repl.input.edit_revision(),
+            token,
+            &filesystem,
+        )?;
+        return Some(format!("{prefix}{candidate}"));
+    }
     completion_suggestion(&repl.input, input, token, &filesystem, &policy, |word| {
         if !session_path {
             return None;

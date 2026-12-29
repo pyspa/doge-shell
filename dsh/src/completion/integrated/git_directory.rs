@@ -44,8 +44,7 @@ impl IntegratedCompletionEngine {
         current_dir: &Path,
     ) -> Option<(FileSystemContext, GenericCompletion, &'a str)> {
         let input = source.text();
-        let cursor = source.cursor();
-        let parsed = self.convert_to_parsed_command_line(input, cursor);
+        let parsed = self.parsed_for_source(source);
         let (target, directory) = self.completion_target(&parsed, current_dir)?;
         let range = source.replacement_range(&target)?;
         let start = super::super::command_segment::char_to_byte(input, range.start);

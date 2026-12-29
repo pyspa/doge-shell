@@ -206,12 +206,11 @@ impl CommandLineParser {
     /// Parse the command at a byte cursor; invalid UTF-8 boundaries round down.
     pub fn parse(&self, input: &str, cursor_pos: usize) -> ParsedCommandLine {
         let cursor_pos = floor_byte(input, cursor_pos);
-        let segment = command_segment::command_segment_at_cursor(input, cursor_pos);
+        let (segment, mut spans) = command_segment::segment_with_words(input, cursor_pos);
         let source_input = &input[segment.range.clone()];
         let local_cursor = cursor_pos
             .saturating_sub(segment.range.start)
             .min(source_input.len());
-        let mut spans = self.tokenize_with_positions(source_input);
         let mut tokens: Vec<String> = spans.iter().map(|s| s.raw.clone()).collect();
         let (cursor_token_index, is_inside_token) =
             self.find_cursor_token_index(&spans, local_cursor);

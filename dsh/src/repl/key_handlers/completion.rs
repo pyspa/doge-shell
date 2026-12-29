@@ -188,10 +188,9 @@ async fn complete_shell_input(
     use completion::command_segment::{CompletionScope, char_to_byte, completion_scope};
     let scope = completion_scope(source, char_to_byte(source, cursor));
     if scope == CompletionScope::Outer
-        && !repl
-            .completion_ui
-            .integrated_completion
-            .restricted_abbr_at(source, cursor)
+        && !repl.completion_ui.integrated_completion.restricted_abbr_at(
+            &completion::integrated::CompletionInput::new(source, cursor),
+        )
         && completion::integrated::parameter_word_at_cursor(source, cursor)
             == completion::integrated::ParameterWord::None
     {

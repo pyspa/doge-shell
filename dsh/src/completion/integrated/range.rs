@@ -11,20 +11,22 @@ pub struct CompletionReplacementRange {
     pub end: usize,
 }
 
-/// One immutable input/cursor pair for a suggestion pass. Only the raw
-/// range is shared: alias and option corrections belong to the target.
+/// One immutable input/cursor pair for a suggestion pass. The range stays
+/// in raw coordinates even after handing off the parse for normalization.
 pub(crate) struct CompletionInput<'a> {
     input: &'a str,
     cursor: usize,
     range: std::cell::OnceCell<Option<CompletionReplacementRange>>,
+    pending: std::cell::Cell<Option<Box<ParsedCommandLine>>>,
 }
 
 impl<'a> CompletionInput<'a> {
-    pub(super) fn new(input: &'a str, cursor: usize) -> Self {
+    pub(crate) fn new(input: &'a str, cursor: usize) -> Self {
         Self {
             input,
             cursor,
             range: std::cell::OnceCell::new(),
+            pending: std::cell::Cell::new(None),
         }
     }
 
@@ -41,9 +43,11 @@ impl<'a> CompletionInput<'a> {
     }
 
     pub(crate) fn token_range(&self) -> Option<CompletionReplacementRange> {
-        *self
-            .range
-            .get_or_init(|| token_range_at_cursor(self.input, self.cursor))
+        *self.range.get_or_init(|| {
+            resolve_range(self.input, self.cursor, 0, |parsed| {
+                self.pending.set(Some(Box::new(parsed)));
+            })
+        })
     }
 
     pub(super) fn replacement_range(
@@ -56,6 +60,41 @@ impl<'a> CompletionInput<'a> {
             self.token_range()?,
             target,
         ))
+    }
+}
+
+impl IntegratedCompletionEngine {
+    /// Share the normalized parse across history, ghost and filesystem lookups.
+    pub(super) fn parsed_for_source(&self, source: &CompletionInput<'_>) -> Arc<ParsedCommandLine> {
+        let input = source.text();
+        let cursor_pos = source.cursor();
+        let alias_generation = self.environment.read().variable_state.alias.generation();
+        if let Some(cached) = self.parsed_cache.read().as_ref()
+            && cached.input == input
+            && cached.cursor_pos == cursor_pos
+            && cached.alias_generation == alias_generation
+        {
+            return cached.parsed.clone();
+        }
+
+        let mut parsed = match source.pending.take() {
+            Some(raw) => *raw,
+            None => self.parser.parse(
+                input,
+                crate::completion::command_segment::char_to_byte(input, cursor_pos),
+            ),
+        };
+        self.normalize_parsed_command_line(&mut parsed);
+
+        let parsed = Arc::new(parsed);
+        *self.parsed_cache.write() = Some(ParsedCommandLineCache {
+            input: input.to_string(),
+            cursor_pos,
+            alias_generation,
+            parsed: parsed.clone(),
+        });
+
+        parsed
     }
 }
 
@@ -114,17 +153,35 @@ pub(crate) fn editable_token_range_at_cursor(
     cursor_pos: usize,
     editable_start: usize,
 ) -> Option<CompletionReplacementRange> {
+    resolve_range(input, cursor_pos, editable_start, drop)
+}
+
+fn resolve_range(
+    input: &str,
+    cursor_pos: usize,
+    editable_start: usize,
+    save_outer: impl FnOnce(ParsedCommandLine),
+) -> Option<CompletionReplacementRange> {
     let cursor_pos = cursor_pos.min(input.chars().count());
     let cursor_byte = crate::completion::command_segment::char_to_byte(input, cursor_pos);
     match completion_scope(input, cursor_byte) {
-        CompletionScope::Outer => outer_editable_range(input, cursor_byte, editable_start),
+        CompletionScope::Outer => {
+            let parsed = parser::CommandLineParser::new().parse(input, cursor_byte);
+            let range = outer_editable_range(input, cursor_byte, editable_start, &parsed);
+            save_outer(parsed);
+            range
+        }
         CompletionScope::Opaque => None,
         CompletionScope::Substitution(body) => {
             let offset = input[..body.start].chars().count();
+            // A nested parse belongs to a different coordinate system.
+            let inner = &input[body.clone()];
+            let parsed = parser::CommandLineParser::new().parse(inner, cursor_byte - body.start);
             let range = outer_editable_range(
-                &input[body.clone()],
+                inner,
                 cursor_byte - body.start,
                 editable_start.saturating_sub(offset),
+                &parsed,
             )?;
             Some(CompletionReplacementRange {
                 start: offset + range.start,
@@ -138,8 +195,8 @@ fn outer_editable_range(
     input: &str,
     cursor_byte: usize,
     editable_start: usize,
+    parsed: &ParsedCommandLine,
 ) -> Option<CompletionReplacementRange> {
-    let parsed = parser::CommandLineParser::new().parse(input, cursor_byte);
     let source = parsed.source.as_ref()?;
     if source.suppressed {
         return None;
@@ -155,7 +212,7 @@ fn outer_editable_range(
         end: offset + word.char_end,
     };
     let reference_site =
-        reference::Reference::at_cursor(&parsed, input[..cursor_byte].chars().count());
+        reference::Reference::at_cursor(parsed, input[..cursor_byte].chars().count());
     if matches!(reference_site, reference::ReferenceSite::Protected { .. }) {
         return None;
     }
@@ -221,5 +278,37 @@ mod tests {
         assert_eq!(raw.token_range(), Some(expected));
         let other = CompletionInput::new(raw.text(), 6);
         assert_ne!(other.token_range(), Some(expected));
+    }
+
+    #[test]
+    fn normalization_consumes_the_outer_parse_without_changing_the_raw_range() {
+        let env = Environment::new_synthetic();
+        let engine = IntegratedCompletionEngine::new(env.clone());
+        let input = CompletionInput::at_end("a 名");
+        let range = input.token_range().unwrap();
+        assert_eq!(range, CompletionReplacementRange { start: 2, end: 3 });
+        let pending = input.pending.take().unwrap();
+        assert_eq!(pending.command, "a");
+        input.pending.set(Some(pending));
+        for command in ["git", "echo"] {
+            env.write()
+                .variable_state
+                .alias
+                .insert("a".into(), format!("{command} fixed"));
+            let parsed = engine.parsed_for_source(&input);
+            assert_eq!(parsed.command, command);
+            assert!(input.pending.take().is_none());
+            assert_eq!(input.token_range(), Some(range));
+        }
+    }
+
+    #[test]
+    fn a_substitution_range_never_supplies_an_outer_parse() {
+        let input = CompletionInput::at_end("echo $(git sta");
+        let range = input.token_range().unwrap();
+        assert_eq!(slice_chars(input.text(), range.start, range.end), "sta");
+        assert!(input.pending.take().is_none());
+        let engine = IntegratedCompletionEngine::new(Environment::new_synthetic());
+        assert_eq!(engine.parsed_for_source(&input).command, "echo");
     }
 }

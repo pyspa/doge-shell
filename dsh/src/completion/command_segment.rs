@@ -3,7 +3,7 @@
 //! split invocations. Coordinates are bytes until the editor replacement edge.
 use super::shell_token::ShellTokenSpan;
 use crate::parser::{Rule, ShellParser};
-use pest::Parser;
+use pest::{Parser, iterators::Pair};
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,11 +86,12 @@ pub(crate) fn words(input: &str) -> Vec<ShellTokenSpan> {
     let Ok(mut pairs) = ShellParser::parse(Rule::completion_scan, input) else {
         return Vec::new();
     };
+    scanned_words(input, pairs.next().unwrap())
+}
+
+fn scanned_words(input: &str, scan: Pair<'_, Rule>) -> Vec<ShellTokenSpan> {
     let (mut byte_end, mut char_end) = (0, 0);
-    pairs
-        .next()
-        .unwrap()
-        .into_inner()
+    scan.into_inner()
         .filter(|p| {
             matches!(
                 p.as_rule(),
@@ -221,6 +222,24 @@ fn parameter_allows_outer_scope(reference: Rule, input: &str, offset: usize) -> 
 }
 
 pub(crate) fn command_segment_at_cursor(input: &str, cursor: usize) -> CommandSegment {
+    segment_scan(input, cursor).0
+}
+
+pub(super) fn segment_with_words(
+    input: &str,
+    cursor: usize,
+) -> (CommandSegment, Vec<ShellTokenSpan>) {
+    let (segment, scan) = segment_scan(input, cursor);
+    // Only a scan of exactly the active segment has the right lexical context
+    // and coordinates. Re-tokenize isolated pipeline stages as before.
+    let spans = match scan {
+        Some(pair) if segment.range == (0..input.len()) => scanned_words(input, pair),
+        _ => words(&input[segment.range.clone()]),
+    };
+    (segment, spans)
+}
+
+fn segment_scan(input: &str, cursor: usize) -> (CommandSegment, Option<Pair<'_, Rule>>) {
     use crate::parser::check::{SHELL_WHITESPACE, after_leading_continuations};
 
     let cursor = floor_byte(input, cursor);
@@ -243,19 +262,22 @@ pub(crate) fn command_segment_at_cursor(input: &str, cursor: usize) -> CommandSe
         // The only completable sites in the skipped prefix are gaps after
         // the pipe. Inserting between a backslash and LF breaks the splice.
         let inside_splice = input[..cursor].ends_with('\\') && input[cursor..].starts_with('\n');
-        return CommandSegment {
-            range: cursor..cursor,
-            multiple: true,
-            suppressed: cursor <= pipe || inside_splice,
-        };
+        return (
+            CommandSegment {
+                range: cursor..cursor,
+                multiple: true,
+                suppressed: cursor <= pipe || inside_splice,
+            },
+            None,
+        );
     }
-    let mut segment = scan_segment(&input[start..], cursor - start);
+    let (mut segment, _) = scan_segment(&input[start..], cursor - start);
     segment.range = start + segment.range.start..start + segment.range.end;
     segment.multiple = true;
-    segment
+    (segment, None)
 }
 
-fn scan_segment(input: &str, cursor: usize) -> CommandSegment {
+fn scan_segment(input: &str, cursor: usize) -> (CommandSegment, Option<Pair<'_, Rule>>) {
     let mut result = CommandSegment {
         range: 0..input.len(),
         multiple: false,
@@ -263,11 +285,12 @@ fn scan_segment(input: &str, cursor: usize) -> CommandSegment {
     };
     let Ok(mut pairs) = ShellParser::parse(Rule::completion_scan, input) else {
         result.suppressed = true;
-        return result;
+        return (result, None);
     };
+    let scan = pairs.next().unwrap();
     let mut has_word = false;
     let mut special_start = None;
-    for pair in pairs.next().unwrap().into_inner() {
+    for pair in scan.clone().into_inner() {
         let span = pair.as_span();
         match pair.as_rule() {
             Rule::line_continuation => {
@@ -326,7 +349,7 @@ fn scan_segment(input: &str, cursor: usize) -> CommandSegment {
     if special_start.is_some_and(|start| cursor >= start) {
         result.suppressed = true;
     }
-    result
+    (result, Some(scan))
 }
 
 /// Tab and Enter recognize different input shortcuts.
@@ -371,7 +394,7 @@ pub(crate) fn top_level_pipe_marker(input: &str, trigger: PipeTrigger) -> Option
                 }
                 // Output analysis runs the left side in an isolated shell.
                 // Only interactive completion can use the previous output.
-                PipeTrigger::Enter => scan_segment(prefix, start),
+                PipeTrigger::Enter => scan_segment(prefix, start).0,
             };
             if !segment.suppressed {
                 return Some(start);

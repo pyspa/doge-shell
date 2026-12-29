@@ -149,6 +149,10 @@ fn base64_encode(input: &[u8]) -> String {
 }
 
 fn draw(frame: &mut Frame, browser: &mut BlockBrowser) {
+    if let Some(view) = &mut browser.inspect {
+        view.draw(frame, browser.draft.as_ref());
+        return;
+    }
     let area = frame.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -336,7 +340,9 @@ fn draw_status(frame: &mut Frame, area: Rect, browser: &BlockBrowser) {
     let text = match browser.status() {
         Some(status) => status.to_string(),
         None => {
-            let mut text = "Enter insert  r rerun  d cd  e explain  m mark  x export  c/y copy  Space fold  q quit".to_string();
+            let mut text =
+                "b last success  v value  Enter insert  r rerun  d cd  c/y copy  ? help  q quit"
+                    .to_string();
             if browser.marked_count() > 0 {
                 text = format!("[{} marked] {}", browser.marked_count(), text);
             }
@@ -365,6 +371,8 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         "f               failed blocks only",
         "w               AI-watched blocks only",
         "c / y           copy command / output",
+        "b               compare last success (t for tail)",
+        "v               insert output value (Ctrl-O only)",
         "Enter           insert the command",
         "r               re-run the command",
         "d               cd to where it ran",

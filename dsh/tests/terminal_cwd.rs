@@ -232,6 +232,59 @@ fn clearing_and_interrupting_restore_the_right_draft_and_prompt() {
 }
 
 #[test]
+fn block_picker_rejects_aliases_that_can_change_the_argument_position() {
+    let root = tempfile::tempdir().unwrap();
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell.master.write_all(b"alias 'save=echo ok >'\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+    shell.master.write_all(b"echo value\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 3);
+    shell.master.write_all(b"save \x0f").unwrap();
+    shell.pump(|b| count(b, b"\x1b[?1049h") > 0);
+    shell.master.write_all(b"v").unwrap();
+    shell.pump(|b| count(b, b"Place cursor") > 0 || count(b, b"Insert value") > 0);
+    assert_eq!(count(&shell.bytes, b"Insert value"), 0);
+}
+
+#[test]
+fn block_picker_inserts_one_literal_argument_without_submitting_the_draft() {
+    let root = tempfile::tempdir().unwrap();
+    let value = r"O'Reilly 日本\path $(echo nope) ; * $HOME";
+    fs::write(
+        root.path().join("items"),
+        serde_json::json!({"name": value}).to_string(),
+    )
+    .unwrap();
+    let mut shell = start_capture(&root, root.path());
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell.master.write_all(b"cat items\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+    shell
+        .master
+        .write_all(b"printf '<%s>\\n'  end > result")
+        .unwrap();
+    for _ in 0.." end > result".len() {
+        shell.master.write_all(b"\x1b[D").unwrap();
+    }
+    shell.master.write_all(b"\x0f").unwrap();
+    shell.pump(|b| count(b, b"\x1b[?1049h") > 0);
+    shell.master.write_all(b"v").unwrap();
+    shell.pump(|b| count(b, b"Preview:") > 0);
+    shell.master.write_all(b"\r").unwrap();
+    shell.pump(|b| count(b, b"\x1b[?1049l") > 0);
+    assert!(!root.path().join("result").exists());
+    shell.master.write_all(b"\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 3);
+    assert_eq!(
+        fs::read_to_string(root.path().join("result")).unwrap(),
+        format!("<{value}>\n<end>\n")
+    );
+}
+
+#[test]
 fn rerunning_a_block_replaces_the_entire_continuation() {
     let root = tempfile::tempdir().unwrap();
     let mut shell = start_capture(&root, root.path());
@@ -437,9 +490,14 @@ fn ambiguous_paste_stops_before_side_effects_and_keeps_the_prompt() {
     .iter()
     .enumerate()
     {
-        write!(shell.master, "\x1b[200~{input}\x1b[201~\r").unwrap();
+        write!(shell.master, "\x1b[200~{input}\x1b[201~").unwrap();
+        shell.pump(|b| count(b, b"Paste:") == i + 1 && count(b, diagnostic.as_bytes()) > 0);
+        assert_eq!(count(&shell.bytes, prompt), i + 1);
+        assert!(!root.path().join("before").exists());
+        assert!(!root.path().join("ran").exists());
+        shell.master.write_all(b"\r").unwrap();
         shell.pump(|b| count(b, prompt) == i + 2);
-        assert!(count(&shell.bytes, diagnostic.as_bytes()) > 0);
+        assert!(count(&shell.bytes, diagnostic.as_bytes()) >= 2);
         assert!(!root.path().join("before").exists());
         assert!(!root.path().join("ran").exists());
     }

@@ -83,6 +83,15 @@ if the name starts with a dash.
   command availability or runtime failures.
 - See `help syntax` and `help compatibility` at the prompt.
 
+When you paste into the editor, a `Paste:` notice above the prompt flags
+recognized compatibility issues such as Bash arrays, `[[ ... ]]`, here-documents
+and unsupported `set` options. It checks the whole draft, including earlier
+continuation lines, and suggests an alternative before you press Enter. A leading
+`!` or `!&` gets a chat or background AI task reminder. Pasting leaves the text
+editable and never runs it or sends it to chat. Syntax hints skip incomplete
+drafts, interactive AI output pipes (`|!`) and drafts larger than 64 KiB.
+Silence does not guarantee valid syntax.
+
 ### Batch input and compatibility
 
 - Unquoted `NAME=(...)` and `NAME+=(...)` assignments, including operands
@@ -180,8 +189,11 @@ blocks
 blocks list --failed
 blocks show 1 --stderr
 blocks diff 4 1 --stderr
+blocks diff @23 @29 --tail
 blocks diff --previous
 blocks diff --previous 3 --stdout
+blocks diff --last-success
+blocks diff --last-success @29 --tail
 
 # Reuse or explain a block
 blocks command 1
@@ -202,11 +214,13 @@ blocks export --ids 3,7 --title "Deploy" --ai   # AI adds one-line step notes
 notebook-play runbook.md                        # replay it step by step
 ```
 
-#### Runbooks
+#### Comparing runs
 
 `blocks diff A B` compares saved session output without rerunning either command.
-Use unfiltered `blocks list` numbers (1 is newest). The headers show exit codes and
-durations. Lines marked `-` come from A and `+` from B. Choose one of `--stdout`,
+Use unfiltered `blocks list` positions (1 is newest) or fixed session IDs like
+`@23`. Positions shift on each command. IDs only work while the block is retained.
+The headers show IDs, timestamps, exit codes and durations.
+Lines marked `-` come from A and `+` from B. Choose one of `--stdout`,
 `--stderr`, or `--all` (default, separate streams). A successful comparison exits 0
 even when lines differ. Display lines normalize terminal escapes and overwrites,
 so matching lines do not imply identical bytes.
@@ -217,7 +231,10 @@ full command (including spaces and quotes) and known working directory.
 For example, with `cargo test` in `/a`, `/b`, and `/a` at indices 1, 2, and 3,
 `--previous` compares 3 to 1, just like `blocks diff 3 1`. The older block
 appears first with `-` lines. The same stream options apply. A failed run
-or partial capture still counts. An invalid index, unknown base directory,
+or partial capture still counts. `--last-success [A]` uses the same rules
+but skips older nonzero exits. Both searches accept a position or `@ID` for A.
+They match command text and directory even if the branch or environment changed.
+An invalid index, unknown base directory,
 or no retained match writes an error to stderr and exits nonzero.
 
 An empty stream may be empty or uncaptured. A PTY can merge stderr into stdout.
@@ -225,7 +242,11 @@ Treat changes as partial when data is missing or truncated. Each stream compares
 up to 64 KiB and 400 display lines per block and shows up to 100 changed lines
 and 16 KiB. If the changes exceed the byte limit, long lines are shortened
 with `…` to leave room for later changes. Command headings are shortened
-after 512 bytes.
+after 512 bytes. Add `--tail` to compare the last 64 KiB and last 400 display
+lines per stream instead of the beginning. When the report itself is limited,
+`--tail` keeps the final changes. Only retained output is available.
+
+#### Runbooks
 
 `blocks export` turns recorded blocks into a Markdown runbook: each command is
 a ```` ```sh ```` block, output excerpts are quoted (never re-executed), and
@@ -272,6 +293,26 @@ so those blocks start folded.
 - `Enter` - replace the whole draft with the selected command · `r` - run that command, including from a continuation prompt · `d` - `cd` to where it ran
 - `e` - explain it with AI · `?` - key help · `q` / `Esc` - close
 - `m` - mark for export · `x` - export marked (or selected) blocks as a runbook
+- `b` - compare the selected block with its last success, including successes
+  hidden by filters. Use `t` to switch between the beginning and end, arrows
+  to scroll and Esc to return. The draft stays intact.
+- `v` - from Ctrl+O, insert one captured value into the current draft.
+  For example, after running `docker ps`, type `docker logs ` with a trailing
+  space, press Ctrl+O, select the block, press `v`, and type part of an ID.
+  Use ↑/↓ to select, Enter to insert the previewed argument, or Esc to go
+  back. A leading `-` requires an extra `y` because it may act as an option.
+  The command stays in the editor until you submit it.
+
+Place the cursor in an empty argument position outside quotes, after a literal
+command name. Command positions (including after `command --` or `nopty`),
+redirect targets, AI prompts, `ai-watch` and drafts using command aliases are
+excluded. The picker
+uses the selected streams and offers plain lines, whitespace-separated words
+and fields of JSON objects, arrays and JSON Lines. It skips marked incomplete
+streams and values with unsafe control characters. It shows up to 4,096
+candidates with a 1,024-byte limit per value. JSON streams must fit in
+256 KiB, with unique keys of at most 100 bytes, no control characters in
+keys and field paths up to 160 bytes. No command is rerun to discover values.
 
 Copying uses the system clipboard, falling back to OSC 52 so it still works over
 SSH. Blocks remain session-local by default. `blocks --scope persistent` reads

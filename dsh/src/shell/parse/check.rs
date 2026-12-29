@@ -1,4 +1,4 @@
-//! Syntax-only CLI checks. Never construct a Shell, load aliases or materialize jobs.
+//! Syntax-only CLI checks and paste advice. Never construct a Shell, load aliases or materialize jobs.
 use super::{
     ParseContext, Rule, ShellParser, WordPart, build_commands, control, parse_commands_strict,
     parse_word,
@@ -8,7 +8,7 @@ use pest::{Parser, iterators::Pair};
 
 pub(crate) fn check_input(source: &str, single_command: bool) -> Result<(), String> {
     if single_command {
-        return check_logical_input(source, 0);
+        return check_logical_input(source, 0, Mode::Cli);
     }
     // Match stdin execution: Smart Pipe starts at a logical line boundary,
     // never at a newline in a quoted word or after a trailing operator.
@@ -28,14 +28,123 @@ pub(crate) fn check_input(source: &str, single_command: bool) -> Result<(), Stri
             }
             continue;
         }
-        check_logical_input(&pending, line_base)?;
+        check_logical_input(&pending, line_base, Mode::Cli)?;
         pending.clear();
         line_base = index + 1;
     }
-    check_logical_input(&pending, line_base)
+    check_logical_input(&pending, line_base, Mode::Cli)
 }
 
-fn check_logical_input(source: &str, line_base: usize) -> Result<(), String> {
+#[derive(PartialEq)]
+enum Mode {
+    Cli,
+    Paste,
+}
+
+/// Inspect the whole REPL draft once on paste, never on each keystroke.
+/// Leave incomplete input and generic parse errors to the normal editor.
+pub(crate) fn paste_advice(source: &str) -> Option<String> {
+    if let Some(rest) = crate::ai_task_input::chat_prompt(source) {
+        return Some(
+            if rest.starts_with('&') {
+                "!& is the background AI task shortcut. Check the prompt before Enter."
+            } else {
+                "Leading ! starts chat. Check the prompt before Enter or use || for failure."
+            }
+            .into(),
+        );
+    }
+    if source.len() > 64 * 1024
+        || crate::ai_task_input::output_pipe(source).is_some()
+        || crate::parser::is_incomplete_input(source)
+    {
+        return None;
+    }
+    let hint = check_logical_input(source, 0, Mode::Paste).err()?;
+    let line = hint
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect::<String>();
+    Some(dsh_types::text::clamp_chars(&line, 200))
+}
+
+/// Only accept an entire, top-level argument. Normalize physical continuations
+/// as execution does, mapping the sentinel into the joined input.
+pub(crate) fn accepts_argument(
+    before: &str,
+    after: &str,
+    aliases: &std::collections::HashSet<String>,
+) -> bool {
+    use crate::ai_task_input::{TabAction, output_pipe, tab_action};
+    let probe = format!("{before}x{after}");
+    if output_pipe(&probe).is_some()
+        || tab_action(&probe, before.chars().count()) != TabAction::Shell
+    {
+        return false;
+    }
+    let joined = join_continued_lines(&probe);
+    let prefix = join_continued_lines(before);
+    if !joined.starts_with(prefix.as_ref()) {
+        return false;
+    }
+    parse_commands_strict(&joined)
+        .ok()
+        .and_then(|mut pairs| pairs.next())
+        .is_some_and(|root| {
+            // Rewriting an alias can introduce a pipe, a redirect or a new
+            // command anywhere in the draft. Keep the original syntax intact.
+            let rewrites = !aliases.is_empty()
+                && root
+                    .clone()
+                    .into_inner()
+                    .flatten()
+                    .any(|p| p.as_rule() == Rule::argv0 && aliases.contains(p.as_str()));
+            !rewrites && argument_at(root, prefix.len())
+        })
+}
+
+fn argument_at(pair: Pair<'_, Rule>, byte: usize) -> bool {
+    match pair.as_rule() {
+        Rule::commands | Rule::and_or_list | Rule::command | Rule::pipe_command => {
+            pair.into_inner().any(|p| argument_at(p, byte))
+        }
+        Rule::simple_command if pair.as_span().start() <= byte && byte < pair.as_span().end() => {
+            // nopty and command can consume prefixes. Dynamic words may
+            // disappear, so require a literal command before the insertion.
+            let ctx = ParseContext::new();
+            let mut prefix = Vec::new();
+            let mut dynamic = false;
+            for part in pair
+                .into_inner()
+                .filter(|p| matches!(p.as_rule(), Rule::argv0 | Rule::args))
+            {
+                let args = part.as_rule() == Rule::args;
+                for span in part.into_inner().filter(|p| p.as_rule() == Rule::span) {
+                    if span.as_span().start() == byte {
+                        // Include a following word when resolving prefixes:
+                        // e.g. "command --" consumes both words only then.
+                        prefix.push("x".into());
+                        let index = command_index(&prefix);
+                        return args
+                            && span.as_str() == "x"
+                            && index < prefix.len() - 1
+                            && !prefix[index].is_empty();
+                    }
+                    if !dynamic {
+                        match literal_word(span, &ctx) {
+                            Some(word) => prefix.push(word),
+                            None => dynamic = true,
+                        }
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn check_logical_input(source: &str, line_base: usize, mode: Mode) -> Result<(), String> {
     let joined = join_continued_lines(source);
     let smart_pipe = crate::shell::eval::is_smart_pipe_input(&joined);
     let input = if smart_pipe {
@@ -74,10 +183,16 @@ fn check_logical_input(source: &str, line_base: usize) -> Result<(), String> {
         };
         return Err(diagnostic(offset, hint.into()));
     }
-    let pairs = parse_commands_strict(input).map_err(|err| {
-        let (offset, hint) = failure_location(input);
-        diagnostic(offset, format!("{err}; {hint}"))
-    })?;
+    let pairs = match parse_commands_strict(input) {
+        Ok(pairs) => pairs,
+        Err(err) => {
+            let (offset, hint, compatibility) = failure_location(input);
+            if mode == Mode::Paste && !compatibility {
+                return Ok(());
+            }
+            return Err(diagnostic(offset, format!("{err}; {hint}")));
+        }
+    };
     let Some(root) = pairs.into_iter().next() else {
         return Ok(());
     };
@@ -90,6 +205,9 @@ fn check_logical_input(source: &str, line_base: usize) -> Result<(), String> {
         if let Some((offset, message)) = check_command(pair) {
             return Err(diagnostic(offset, message));
         }
+    }
+    if mode == Mode::Paste {
+        return Ok(());
     }
     // Build even skipped and nested jobs, as execution planning does.
     let plan = build_commands(&mut ParseContext::new(), root.clone()).map_err(|err| {
@@ -125,7 +243,7 @@ fn check_logical_input(source: &str, line_base: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn failure_location(input: &str) -> (usize, &'static str) {
+fn failure_location(input: &str) -> (usize, &'static str, bool) {
     if input.contains("<<")
         && let Ok(scan) = ShellParser::parse(Rule::comment_scan, input)
         && let Some(op) = scan.flatten().find(|p| p.as_rule() == Rule::scan_heredoc)
@@ -133,24 +251,26 @@ fn failure_location(input: &str) -> (usize, &'static str) {
         return (
             op.as_span().start(),
             "use printf with a pipe or redirect a file",
+            true,
         );
     }
     let parsed = ShellParser::parse(Rule::commands, input);
     if let Some((offset, _)) = control::compatibility_issue(input, parsed.as_ref().ok().cloned()) {
-        return (offset, "see help compatibility");
+        return (offset, "see help compatibility", true);
     }
     if let Ok(pairs) = parsed {
         if let Some((offset, _)) = control::unsupported_header(input, pairs.clone()) {
-            return (offset, "run this script with bash or use dogesh Lisp");
+            return (offset, "run this script with bash or use dogesh Lisp", true);
         }
         if let Some(root) = pairs.into_iter().next() {
             let rest = input[root.as_span().end()..].trim_start_matches(SHELL_WHITESPACE);
-            return (input.len() - rest.len(), "see help syntax");
+            return (input.len() - rest.len(), "see help syntax", false);
         }
     }
     (
         input.len() - input.trim_start_matches(SHELL_WHITESPACE).len(),
         "see help syntax",
+        false,
     )
 }
 
@@ -207,4 +327,42 @@ pub(super) fn literal_word(span: Pair<'_, Rule>, ctx: &ParseContext) -> Option<S
 pub(super) fn command_index(args: &[String]) -> usize {
     let start = usize::from(args.first().is_some_and(|s| s == "nopty"));
     start + dsh_builtin::command_prefix_len(&args[start..])
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+
+    #[test]
+    fn paste_advice_is_specific_to_known_incompatibilities() {
+        for (source, hint) in [
+            ("[[ -d . ]] && echo ok", "use test"),
+            ("echo 你好\ncat <<'E'\ntext\nE", "2:5:"),
+            ("cat <<< value", "use printf"),
+            ("x=(one two)", "array assignment"),
+            ("set -e", "pipefail"),
+            ("echo ok && ! false", "negation"),
+            ("! test", "chat"),
+            ("!& review", "AI task"),
+        ] {
+            let advice = paste_advice(source).unwrap_or_else(|| panic!("{source}"));
+            assert!(advice.contains(hint), "{source}: {advice}");
+        }
+        for source in [
+            "echo ok\npwd",
+            "echo '[[ <<' # <<",
+            "echo \"foo\n[[ -d . ]]\"",
+            "echo '[[ unfinished",
+            "echo foo |",
+            "echo $((1 << 2))",
+            "echo set -e",
+            "set -o pipefail",
+            "echo $(echo ok)",
+            "echo ok |! summarize",
+            "echo ok |! explain [[ -d . ]]",
+            "echo \\",
+        ] {
+            assert_eq!(paste_advice(source), None, "{source}");
+        }
+    }
 }

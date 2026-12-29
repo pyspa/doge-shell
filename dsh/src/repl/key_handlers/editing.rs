@@ -136,7 +136,12 @@ pub(crate) async fn handle_paste_event(repl: &mut Repl<'_>, text: &str) -> Resul
     }
     repl.discard_edited_history_draft();
     let mut renderer = TerminalRenderer::new();
-    repl.print_input(&mut renderer, true, true);
+    let draft = repl.state.logical_input(repl.input.as_str());
+    if let Some(hint) = crate::shell::parse::paste_advice(&draft) {
+        crate::repl::render::print_above_prompt(repl, &mut renderer, &[format!("Paste: {hint}")]);
+    } else {
+        repl.print_input(&mut renderer, true, true);
+    }
     renderer.flush().ok();
     Ok(())
 }

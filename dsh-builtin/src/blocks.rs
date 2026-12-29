@@ -6,7 +6,7 @@ use dsh_types::{Context, ExitStatus};
 use serde_json::json;
 
 mod ai;
-mod diff;
+pub mod diff;
 mod export;
 use ai::{explain_block_async, fix_block, fix_block_ai};
 use export::{export_blocks, export_blocks_ai};
@@ -39,7 +39,11 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             json,
             scope,
         } => list_blocks(ctx, proxy, limit, failed, watched, json, scope),
-        BlocksMode::Diff { selection, output } => diff::compare(ctx, proxy, selection, output),
+        BlocksMode::Diff {
+            selection,
+            output,
+            tail,
+        } => diff::compare(ctx, proxy, selection, output, tail),
         BlocksMode::Show { index, output } => show_block(ctx, proxy, index, output),
         BlocksMode::Export {
             selection,
@@ -97,7 +101,11 @@ pub fn command_async<'a>(
                 json,
                 scope,
             } => list_blocks(ctx, proxy, limit, failed, watched, json, scope),
-            BlocksMode::Diff { selection, output } => diff::compare(ctx, proxy, selection, output),
+            BlocksMode::Diff {
+                selection,
+                output,
+                tail,
+            } => diff::compare(ctx, proxy, selection, output, tail),
             BlocksMode::Show { index, output } => show_block(ctx, proxy, index, output),
             BlocksMode::Export {
                 selection,
@@ -172,6 +180,7 @@ enum BlocksMode {
     },
     Diff {
         selection: diff::Selection,
+        tail: bool,
         output: OutputSelection,
     },
     Show {
@@ -579,7 +588,7 @@ fn list_blocks(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Selector {
+pub enum Selector {
     Position(usize),
     Id(u64),
 }
@@ -749,8 +758,10 @@ fn help_text() -> &'static str {
         "    --watched is only available in session scope.\n",
         "    N is a position (newest = 1). @ID is fixed for a retained block in this session.\n",
         "  show <N|@ID> [--stdout|--stderr|--all]        Show a command block\n",
-        "  diff --previous [A] [--stdout|--stderr|--all]  Compare previous identical command in same cwd to A (default 1)\n",
-        "  diff A B [--stdout|--stderr|--all]       Compare session display lines A to B (newest = 1)\n",
+        "  diff --previous [A] [--tail]            Compare with the previous identical command in the same cwd\n",
+        "  diff --last-success [A] [--tail]        Compare with the last matching exit 0 (default A = 1)\n",
+        "  diff A B [--tail]                       Compare two blocks (positions or @IDs)\n",
+        "    All diff modes accept --stdout, --stderr or --all. --tail compares captured ends.\n",
         "  export [--range N..M|--ids A,B|--last N] [-o FILE] [--title T] [--ai]\n",
         "                                            Export blocks as a Markdown runbook\n",
         "                                            (replayable with notebook-play; --ai adds step notes)\n",

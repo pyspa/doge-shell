@@ -29,7 +29,7 @@ pub fn execute(shell: &mut Shell, ctx: &Context, _argv: Vec<String>) -> Result<(
         }
         // Enter means "give me the command", not "run it". Print it rather than
         // silently promoting it to an execution the user did not ask for.
-        BrowserOutcome::Insert(text) => {
+        BrowserOutcome::Insert(text) | BrowserOutcome::InsertArgument(text) => {
             ctx.write_stdout(&text)?;
         }
         BrowserOutcome::Quit => {}

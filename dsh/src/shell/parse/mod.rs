@@ -31,7 +31,7 @@ use tracing::{debug, warn};
 
 mod arithmetic;
 mod check;
-pub(crate) use check::check_input;
+pub(crate) use check::{accepts_argument, check_input, paste_advice};
 mod control;
 mod parameter;
 mod redirect;

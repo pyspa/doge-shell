@@ -45,13 +45,13 @@ pub(crate) async fn handle_open_command_palette(repl: &mut Repl<'_>) -> Result<R
 /// boundary into the `RunInteractive` closure without dragging `Environment`
 /// (which is `!Send`) along.
 pub(crate) fn handle_open_block_browser(repl: &mut Repl<'_>) -> Result<ReplControlFlow> {
-    let blocks = repl
-        .shell
-        .environment
-        .read()
-        .session_output_state
-        .command_blocks
-        .get_all_blocks();
+    let (blocks, aliases) = {
+        let env = repl.shell.environment.read();
+        (
+            env.session_output_state.command_blocks.get_all_blocks(),
+            env.variable_state.alias.keys().cloned().collect(),
+        )
+    };
     if blocks.is_empty() {
         let mut renderer = TerminalRenderer::new();
         renderer.write_all(b"\r\ndsh: no command blocks recorded yet\r\n")?;
@@ -61,15 +61,30 @@ pub(crate) fn handle_open_block_browser(repl: &mut Repl<'_>) -> Result<ReplContr
         return Ok(ReplControlFlow::Continue);
     }
 
+    let expected_input = repl.input.as_str().to_owned();
+    let expected_cursor = repl.input.cursor();
+    let draft = repl.state.logical_input(&expected_input).into_owned();
+    let cursor = repl.state.multiline_buffer.chars().count() + expected_cursor;
     Ok(ReplControlFlow::RunInteractive(Box::new(move || {
         use crate::blocks_ui::{BlockBrowser, BrowserOutcome, run};
         use crate::repl::state::InteractiveAction;
 
-        Ok(match run(BlockBrowser::new(blocks))? {
-            BrowserOutcome::Insert(text) => Some(InteractiveAction::ReplaceLogicalInput { text }),
-            BrowserOutcome::Run(text) => Some(InteractiveAction::ReplaceAllAndExecute { text }),
-            BrowserOutcome::Quit => None,
-        })
+        Ok(
+            match run(BlockBrowser::new(blocks).with_draft(draft, cursor, aliases))? {
+                BrowserOutcome::InsertArgument(text) => Some(InteractiveAction::ReplaceRange {
+                    expected_input,
+                    expected_cursor,
+                    start: expected_cursor,
+                    end: expected_cursor,
+                    text,
+                }),
+                BrowserOutcome::Insert(text) => {
+                    Some(InteractiveAction::ReplaceLogicalInput { text })
+                }
+                BrowserOutcome::Run(text) => Some(InteractiveAction::ReplaceAllAndExecute { text }),
+                BrowserOutcome::Quit => None,
+            },
+        )
     })))
 }
 

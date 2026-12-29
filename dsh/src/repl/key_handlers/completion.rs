@@ -12,6 +12,8 @@ use anyhow::Result;
 use tracing::debug;
 
 mod columns;
+mod details;
+pub(crate) use details::inspect_suggestion;
 
 #[cfg(test)]
 #[path = "completion_ai_tests.rs"]

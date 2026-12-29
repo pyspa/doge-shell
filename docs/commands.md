@@ -38,7 +38,7 @@ Run `help` to browse built-ins, `help project` to inspect a command, or
 | `dirs` | Show the directory stack |
 | `bookmark` | Bookmark management command |
 | `project` | Project management (see also `pm`, `pj`) |
-| `pm` | Project Manager (init, status, explain, add, list, remove, work, jump, activate, activate --dry-run) |
+| `pm` | Project Manager (init, status, explain, verify, add, list, remove, work, jump, activate, activate --dry-run) |
 | `pj` | Jump to a project (alias for `pm jump`) |
 | `task` | Task runner command |
 

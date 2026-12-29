@@ -15,6 +15,7 @@ use ratatui::{
 pub(super) enum Inspect {
     Failures(super::failures::Failures),
     Compare {
+        handoff: Option<Box<super::handoff::Handoff>>,
         pair: Box<Pair>,
         tail: bool,
         report: String,
@@ -29,7 +30,7 @@ pub(super) enum Inspect {
     },
 }
 
-fn wrapped_lines(text: &str, width: u16) -> Vec<Line<'_>> {
+pub(super) fn wrapped_lines(text: &str, width: u16) -> Vec<Line<'_>> {
     use unicode_width::UnicodeWidthChar;
     let mut result = Vec::new();
     for line in text.lines() {
@@ -52,6 +53,7 @@ impl Inspect {
     pub fn compare(pair: Pair) -> Self {
         let report = browser_report(&pair, false);
         Self::Compare {
+            handoff: None,
             pair: Box::new(pair),
             report,
             tail: false,
@@ -69,16 +71,36 @@ impl Inspect {
         }
     }
 
+    pub fn back(&mut self) -> bool {
+        if let Self::Compare { handoff, .. } = self
+            && let Some(report) = handoff
+        {
+            if !report.back() {
+                *handoff = None;
+            }
+            return true;
+        }
+        false
+    }
+
     pub fn key(&mut self, key: KeyEvent) -> BrowserAction {
         use KeyCode::*;
         match self {
             Self::Failures(view) => return view.key(key.code),
             Self::Compare {
+                handoff: Some(draft),
+                ..
+            } => return draft.key(key),
+            Self::Compare {
+                handoff,
                 pair,
                 tail,
                 report,
                 scroll,
             } => match key.code {
+                Char('h') if pair[1].1.exit_code != 0 => {
+                    *handoff = Some(Box::new(super::handoff::Handoff::new(pair, *tail)));
+                }
                 Char('t') => {
                     *tail = !*tail;
                     *report = browser_report(pair, *tail);
@@ -168,12 +190,17 @@ impl Inspect {
         BrowserAction::Redraw
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, draft: Option<&Draft>) {
+    pub fn draw(&mut self, frame: &mut Frame, draft: Option<&Draft>, status: Option<&str>) {
         let highlight = Style::default().fg(Color::Cyan);
         let area = frame.area();
         match self {
             Self::Failures(view) => view.draw(frame),
             Self::Compare {
+                handoff: Some(draft),
+                ..
+            } => draft.draw(frame, status),
+            Self::Compare {
+                pair,
                 tail,
                 report,
                 scroll,
@@ -183,10 +210,15 @@ impl Inspect {
                     .direction(Direction::Vertical)
                     .constraints([Constraint::Length(1), Constraint::Min(1)])
                     .split(area);
+                let handoff = if pair[1].1.exit_code != 0 {
+                    "h report  "
+                } else {
+                    ""
+                };
                 let label = if *tail { "tail" } else { "head" };
                 frame.render_widget(
                     Paragraph::new(format!(
-                        "Last success ({label})  t toggle  ↑↓ scroll  Esc back"
+                        "Last success ({label})  {handoff}t toggle  ↑↓ scroll  Esc back"
                     ))
                     .style(highlight),
                     rows[0],

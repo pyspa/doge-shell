@@ -17,6 +17,11 @@ const COCKPIT_STEPS: &[CockpitStep] = &[
         args: &["status"],
     },
     CockpitStep {
+        title: "Verification Status",
+        command: "pm",
+        args: &["verify"],
+    },
+    CockpitStep {
         title: "Detected Tasks",
         command: "task",
         args: &["--list"],
@@ -67,11 +72,13 @@ impl Action for ProjectCockpitAction {
     }
 
     fn usage(&self) -> Option<&str> {
-        Some("pm status; task --list; doctor validate; pm activate --dry-run; blocks list --failed")
+        Some(
+            "pm status; pm verify; task --list; doctor validate; pm activate --dry-run; blocks list --failed",
+        )
     }
 
     fn related(&self) -> Option<&str> {
-        Some("pm status, task --list, doctor validate, blocks list --failed")
+        Some("pm status, pm verify, task --list, doctor validate, blocks list --failed")
     }
 
     fn category(&self) -> &str {
@@ -147,6 +154,7 @@ mod tests {
             commands,
             vec![
                 vec!["pm".to_string(), "status".to_string()],
+                vec!["pm".to_string(), "verify".to_string()],
                 vec!["task".to_string(), "--list".to_string()],
                 vec!["doctor".to_string(), "validate".to_string()],
                 vec![

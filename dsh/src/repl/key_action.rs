@@ -47,6 +47,7 @@ pub enum KeyAction {
     AcceptCompletion,
     AcceptSuggestionFull,
     AcceptSuggestionWord,
+    InspectSuggestion,
     RotateSuggestionForward,
     RotateSuggestionBackward,
 
@@ -182,6 +183,7 @@ pub fn determine_key_action(key: &KeyEvent, ctx: &KeyContext) -> KeyAction {
             KeyAction::AcceptSuggestionWord
         }
 
+        (KeyCode::Char('i'), ALT) => KeyAction::InspectSuggestion,
         // Rotate suggestion
         (KeyCode::Char(']'), ALT) => KeyAction::RotateSuggestionForward,
         (KeyCode::Char('['), ALT) => KeyAction::RotateSuggestionBackward,

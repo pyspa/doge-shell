@@ -309,8 +309,22 @@ so those blocks start folded.
   or a changed Git worktree
   leave the saved output visible with an explanation.
 - `b` - compare the selected block with its last success, including successes
-  hidden by filters. Use `t` to switch between the beginning and end, arrows
+  hidden by filters. Recorded Git worktree identities must also match.
+  Use `t` to switch between the beginning and end, arrows
   to scroll and Esc to return. The draft stays intact.
+- `h` inside a failed block's last-success comparison opens a local report.
+  It starts with the two UTC timestamps, exit codes and added/removed display
+  line counts for the selected head or tail. Partial capture is marked.
+  Press `c` to add the command or `x` to pick a changed line with ↑/↓ and
+  Enter. Removed lines go to the expected result and added lines to the
+  actual result. Tab selects one of four sections. Use `e` to edit, ←/→ to
+  move, Ctrl+U to clear the section and Enter to finish editing.
+  Lines covered by detected secrets are masked before selection, including
+  values split across lines. Use `m` to mask common secrets and path tokens. Review the preview with ↑/↓
+  and edit missed values, especially paths containing spaces. Press `y` twice
+  to copy plain text to the system clipboard (OSC 52 fallback). Esc backs
+  out. Nothing is posted, executed or sent to AI. A separate chat can still
+  retrieve other history through the shell history tool.
 - `v` - from Ctrl+O, insert one captured value into the current draft.
   For example, after running `docker ps`, type `docker logs ` with a trailing
   space, press Ctrl+O, select the block, press `v`, and type part of an ID.
@@ -777,6 +791,39 @@ tools, Dev Container detection, runtimes and tasks. Preview changes to
 projects, activation can overlay `mise --no-hooks env --json`. It never runs
 `mise trust`, installs tools or runs mise hooks automatically.
 
+### Verification status
+
+Choose exact task IDs from `task --list`. Registering a task is local to the
+current project and shell session. Run it separately when ready.
+
+```sh
+pm verify test npm:test
+pm verify lint npm:lint
+pm verify build npm:build
+task npm:test
+pm verify
+pm verify --json
+```
+
+Project Cockpit shows the same verification rows. Each row describes one
+task, never the entire project. Only an actual `task` invocation without
+forwarded arguments counts. A filtered run leaves the previous result alone.
+The last 100 distinct project/task results are retained in memory. Runs
+before registration have a last outcome but an unknown relationship to the
+current files. A missing record shows as `not run`. Use `pm verify --clear`
+to remove this project's registrations and results.
+
+For a registered run, dogesh compares the starting file metadata with the
+current state. Results show `passed`, `failed`, `changed since run` or
+`unknown`, alongside the last exit code and time. In Git the scope includes
+HEAD, the index, tracked files and non-ignored untracked files throughout
+the worktree. Outside Git the scope is the project tree. Metadata includes
+inode, size and modification/change times. Generated files can change it.
+Ignored files, environment changes and external dependencies are outside
+the Git comparison. Incomplete scans, Git warnings, tasks run outside the
+project root, links to paths outside the snapshot
+and limits (20,000 paths or a two-second scan budget) yield `unknown`.
+
 ### Explain runtime selection
 
 `pm explain node`, `pm explain python` and `pm explain python3` show the
@@ -847,6 +894,7 @@ All of the above are defaults and can be changed — see [Custom Key Bindings](#
 - `Alt+Enter` - Run the complete command in the background with the same abbreviation expansion as Enter. An unfinished command opens a continuation prompt
 - `Alt+s` - Force AI suggestion
 - `Alt+e` - Explain the current command with AI
+- `Alt+I` - Inspect the current inline suggestion without accepting it
 - `Alt+[` / `Alt+]` - Rotate through suggestions
 - `Alt+w` - Wrap the current input with `ai-watch --`
 - `Alt+m` - Open Macro Recorder
@@ -1023,6 +1071,13 @@ If you see `PATH scanning…`, wait for `PATH ready · Tab again`, then press
 Tab again. The second hint appears even if the scan found no commands.
 Editing or Escape clears the hint. It needs room on the row and works with
 the status line disabled.
+
+Press Alt+I (`inspect-suggestion`) to preview the full logical input after
+Right. It shows the insertion position and the half-open character range of
+the added text, counting from zero. Matching sources already in memory are
+grouped. History, completion and AI are distinguished when known. The
+preview uses the current inline suggestion only and runs no extra providers.
+It prints the line in terminal scrollback, so take care with private inputs.
 
 While a suggestion is visible at the end of the line, Right or Ctrl+F accepts
 the whole suffix and Ctrl+Right accepts the next shell word, including quoted

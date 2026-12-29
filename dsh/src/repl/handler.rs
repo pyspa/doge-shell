@@ -352,6 +352,10 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
         KeyAction::AcceptSuggestionFull => {
             reset_completion = completion::handle_accept_suggestion_full(repl);
         }
+        KeyAction::InspectSuggestion => {
+            completion::inspect_suggestion(repl);
+            return Ok(ReplControlFlow::Continue);
+        }
         KeyAction::RotateSuggestionForward => {
             reset_completion = completion::handle_rotate_suggestion_forward(repl);
         }

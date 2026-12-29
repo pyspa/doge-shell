@@ -3690,3 +3690,20 @@ exit 2
         );
     }
 }
+
+#[tokio::test]
+async fn verification_completes_qualified_task_ids() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"scripts":{"test":"true","test:ui":"true"}}"#,
+    )
+    .unwrap();
+    let bin = tempdir().unwrap();
+    let engine = engine_with_path(bin.path());
+    let result =
+        wait_for_candidate(&engine, "pm verify test npm:t", dir.path(), "npm:test:ui").await;
+    assert!(result.candidates.iter().any(|c| c.text == "npm:test"));
+    assert!(!result.candidates.iter().any(|c| c.text == "test:ui"));
+    wait_for_candidate(&engine, "task te", dir.path(), "test:ui").await;
+}

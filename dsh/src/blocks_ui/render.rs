@@ -150,7 +150,7 @@ fn base64_encode(input: &[u8]) -> String {
 
 fn draw(frame: &mut Frame, browser: &mut BlockBrowser) {
     if let Some(view) = &mut browser.inspect {
-        view.draw(frame, browser.draft.as_ref());
+        view.draw(frame, browser.draft.as_ref(), browser.status.as_deref());
         return;
     }
     let area = frame.area();
@@ -374,7 +374,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         "f               failed blocks only",
         "w               AI-watched blocks only",
         "c / y           copy command / output",
-        "b               compare last success (t for tail)",
+        "b               compare last success (t tail, h report)",
         "t               Rust failures (Ctrl-O), o open source",
         "v               insert output value (Ctrl-O only)",
         "Enter           insert the command",

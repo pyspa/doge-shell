@@ -90,6 +90,7 @@ impl Environment {
             session_output_state: SessionOutputState {
                 output_history: OutputHistory::new(),
                 command_blocks: CommandBlockHistory::new(),
+                verification: Default::default(),
             },
             completion_state,
             dir_stack: parent.dir_stack.clone(),

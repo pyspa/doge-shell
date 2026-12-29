@@ -118,3 +118,116 @@ fn go_tasks_use_nearest_module_and_forward_flags() {
     );
     assert!(!root.join("ran").exists() && !root.join("other/ran").exists());
 }
+
+#[test]
+fn verification_tracks_only_real_unfiltered_task_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"test":"unused"}}"#,
+    )
+    .unwrap();
+    let runner = dir.path().join("npm");
+    fs::write(&runner, "#!/bin/sh\nexit \"$CODE\"\n").unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |script: &str, code: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dogesh"))
+            .env_clear()
+            .current_dir(&root)
+            .env("HOME", dir.path())
+            .env("CODE", code)
+            .env("PATH", format!("{}:/bin:/usr/bin", dir.path().display()))
+            .args(["--no-config", "-c", &format!("{script}; pm verify --json")])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        let rows: serde_json::Value =
+            serde_json::from_str(text.lines().last().unwrap()).unwrap_or_else(|_| panic!("{text}"));
+        rows
+    };
+    let verify = "pm verify test npm:test";
+    let full = format!("{verify}; task npm:test");
+    assert_eq!(run(verify, "0")[0]["state"], "not run");
+    assert_eq!(run(&format!("{full} -- one"), "0")[0]["state"], "not run");
+    assert_eq!(run(&full, "0")[0]["state"], "passed");
+    let failure = run(&full, "42");
+    assert_eq!(failure[0]["state"], "failed");
+    assert_eq!(failure[0]["exit_code"], 42);
+    assert_eq!(
+        run(&format!("task npm:test; {verify}"), "0")[0]["state"],
+        "unknown"
+    );
+    assert_eq!(
+        run(&format!("{full}; touch new_file"), "0")[0]["state"],
+        "changed since run"
+    );
+    assert_eq!(
+        run(&format!("{full}; pm verify --clear"), "0"),
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn verification_uses_git_working_files_and_rejects_external_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app");
+    fs::create_dir_all(root.join("docs")).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .env_clear()
+            .env("HOME", dir.path())
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(&["init", "-q"]);
+    fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"test":"unused"}}"#,
+    )
+    .unwrap();
+    fs::write(root.join("docs/file"), "one").unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink("docs", &link).unwrap();
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "setup",
+    ]);
+    let runner = dir.path().join("npm");
+    fs::write(&runner, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let state = |extra: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dogesh"))
+            .env_clear()
+            .current_dir(&root)
+            .env("HOME", dir.path())
+            .env("PATH", format!("{}:/bin:/usr/bin", dir.path().display()))
+            .args([
+                "--no-config",
+                "-c",
+                &format!("pm verify test npm:test; task npm:test; {extra}pm verify --json"),
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        let rows: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        rows[0]["state"].clone()
+    };
+    assert_eq!(state(""), "passed");
+    assert_eq!(state("echo changed > docs/file; "), "changed since run");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(dir.path(), link).unwrap();
+    assert_eq!(state(""), "unknown");
+}

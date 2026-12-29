@@ -30,6 +30,7 @@ pub(crate) const ACTIONS: &[(&str, KeyAction)] = &[
     ("redo", KeyAction::Redo),
     ("trigger-completion", KeyAction::TriggerCompletion),
     ("accept-completion", KeyAction::AcceptCompletion),
+    ("inspect-suggestion", KeyAction::InspectSuggestion),
     ("accept-suggestion-full", KeyAction::AcceptSuggestionFull),
     ("accept-suggestion-word", KeyAction::AcceptSuggestionWord),
     (
@@ -160,6 +161,7 @@ mod tests {
             KeyAction::AcceptCompletion => {}
             KeyAction::AcceptSuggestionFull => {}
             KeyAction::AcceptSuggestionWord => {}
+            KeyAction::InspectSuggestion => {}
             KeyAction::RotateSuggestionForward => {}
             KeyAction::RotateSuggestionBackward => {}
             KeyAction::InsertLastArgument => {}

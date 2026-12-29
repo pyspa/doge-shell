@@ -756,3 +756,66 @@ fn fix_by_id_uses_both_rust_streams_and_warns_about_cwd() {
     assert!(v["fixes"][0]["title"].as_str().unwrap().contains("/other"));
     assert!(proxy.requested_eval.is_empty());
 }
+
+#[test]
+fn diff_last_success_uses_exact_older_match_and_stable_ids() {
+    let make = |id, cwd: &str, cmd: &str, exit| {
+        let mut b = block(cmd, exit, false);
+        b.id = id;
+        b.cwd = Some(cwd.into());
+        b.stdout = format!("{}run {id}", "共通\n".repeat(400));
+        b
+    };
+    let mut proxy = blocks_proxy(vec![
+        make(40, "/a", "test", 0),
+        make(39, "/a", "test", 1),
+        make(38, "/a", "test", 1),
+        make(37, "/b", "test", 0),
+        make(36, "/a", "test ", 0),
+        make(35, "/a", "test", 0),
+        make(34, "/a", "test", 0),
+    ]);
+    for options in ["--last-success @39", "--last-success 2", "@35 @39", "6 @39"] {
+        let cmd = format!("blocks diff {options} --tail --stdout");
+        let (status, out) = run_with_observer(
+            args(&cmd.split_whitespace().collect::<Vec<_>>()),
+            &mut proxy,
+        );
+        assert_eq!(status, ExitStatus::ExitedWith(0), "{}", out.stderr);
+        for expected in [
+            "A [6]", "B [2]", "@35", "@39", "partial", "- run 35", "+ run 39",
+        ] {
+            assert!(out.stdout.contains(expected), "{expected}: {}", out.stdout);
+        }
+    }
+    let (status, out) = run_with_observer(
+        args(&["blocks", "diff", "--last-success", "--stdout"]),
+        &mut proxy,
+    );
+    assert_eq!(status, ExitStatus::ExitedWith(0));
+    assert!(out.stdout.contains("A [6]") && out.stdout.contains("B [1]"));
+    assert!(!out.stdout.contains("run 40"));
+    for invalid in [
+        "--last-success @34",
+        "@1 1",
+        "--last-success --previous",
+        "--last-success 1 2",
+        "--tail --tail 2 1",
+        "--last-success @0",
+    ] {
+        let cmd = format!("blocks diff {invalid}");
+        let (status, out) = run_with_observer(
+            args(&cmd.split_whitespace().collect::<Vec<_>>()),
+            &mut proxy,
+        );
+        assert_eq!(status, ExitStatus::ExitedWith(1), "{invalid}");
+        assert!(!out.stderr.is_empty());
+    }
+    assert_eq!(
+        proxy
+            .full_block_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert!(proxy.requested_eval.is_empty());
+}

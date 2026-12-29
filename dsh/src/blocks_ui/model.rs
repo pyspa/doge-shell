@@ -4,7 +4,12 @@
 //! Side effects the driver must perform (clipboard writes) come back as
 //! [`BrowserAction`] values rather than being done inline.
 
+use super::{
+    inspect::Inspect,
+    values::{self, Draft},
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use dsh_builtin::block_diff::{Selection, Selector};
 use dsh_types::ansi;
 use dsh_types::command_block::CommandBlock;
 use std::collections::HashSet;
@@ -55,6 +60,8 @@ pub enum Focus {
 pub enum BrowserOutcome {
     /// Put the text in the input buffer and leave it there.
     Insert(String),
+    /// Insert a quoted value at the editor cursor, without submitting it.
+    InsertArgument(String),
     /// Put the text in the input buffer and execute it.
     Run(String),
     /// Leave the input buffer alone.
@@ -96,6 +103,8 @@ pub struct BlockBrowser {
     /// a 1 MiB block is not re-split on every frame.
     output_cache: Option<(usize, OutputStream, Vec<String>)>,
 
+    pub(super) inspect: Option<Inspect>,
+    pub(super) draft: Option<Draft>,
     show_help: bool,
     status: Option<String>,
     /// Rows the output pane can display; drives paging.
@@ -137,12 +146,24 @@ impl BlockBrowser {
             marked: HashSet::new(),
             output_scroll: 0,
             output_cache: None,
+            inspect: None,
+            draft: None,
             show_help: false,
             status: None,
             output_height: 10,
         };
         browser.recompute();
         browser
+    }
+
+    pub(crate) fn with_draft(
+        mut self,
+        text: String,
+        cursor: usize,
+        aliases: HashSet<String>,
+    ) -> Self {
+        self.draft = Some(Draft::new(text, cursor, aliases));
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -383,6 +404,15 @@ impl BlockBrowser {
         // Any key dismisses a stale "copied" message.
         self.status = None;
 
+        if let Some(view) = &mut self.inspect {
+            if key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && key.modifiers == CTRL)
+            {
+                self.inspect = None;
+                return BrowserAction::Redraw;
+            }
+            return view.key(key);
+        }
+
         if self.show_help {
             self.show_help = false;
             return BrowserAction::Redraw;
@@ -518,6 +548,8 @@ impl BlockBrowser {
                 None => BrowserAction::Noop,
             },
 
+            (KeyCode::Char('b'), KeyModifiers::NONE) => self.compare_success(),
+            (KeyCode::Char('v'), KeyModifiers::NONE) => self.pick_value(),
             (KeyCode::Char('m'), _) => self.toggle_mark(),
             (KeyCode::Char('x'), _) => match self.export_command() {
                 // Routed back through the shell like `e`: file writing and the
@@ -528,6 +560,39 @@ impl BlockBrowser {
 
             _ => BrowserAction::Noop,
         }
+    }
+
+    fn compare_success(&mut self) -> BrowserAction {
+        let Some(index) = self.filtered.get(self.selected) else {
+            return BrowserAction::Noop;
+        };
+        let query = Selection::LastSuccess(Selector::Position(index + 1));
+        match query.resolve(self.blocks.len(), |i| self.blocks.get(i.checked_sub(1)?)) {
+            Ok(pair) => self.inspect = Some(Inspect::compare(pair)),
+            Err(message) => self.status = Some(message),
+        }
+        BrowserAction::Redraw
+    }
+
+    fn pick_value(&mut self) -> BrowserAction {
+        let Some(draft) = &self.draft else {
+            self.set_status("Open with Ctrl+O to insert values.");
+            return BrowserAction::Redraw;
+        };
+        if !draft.accepts_argument() {
+            self.set_status("Place cursor in an empty argument after a literal command. Avoid aliases and AI prompts.");
+            return BrowserAction::Redraw;
+        }
+        let Some(block) = self.selected_block() else {
+            return BrowserAction::Noop;
+        };
+        let items = values::collect(block, self.stream);
+        if items.is_empty() {
+            self.set_status("No complete plain text or JSON values in this output.");
+        } else {
+            self.inspect = Some(Inspect::pick(items));
+        }
+        BrowserAction::Redraw
     }
 
     fn toggle_mark(&mut self) -> BrowserAction {

@@ -8,8 +8,10 @@
 //!
 //! [`CommandBlock`]: dsh_types::command_block::CommandBlock
 
+mod inspect;
 pub mod model;
 mod render;
+mod values;
 
 pub use model::{BlockBrowser, BrowserOutcome, OutputStream};
 pub use render::run;

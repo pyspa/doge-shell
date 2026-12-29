@@ -29,6 +29,7 @@ pub use discovery::command_prefix_len;
 mod background;
 mod bg;
 mod blocks;
+pub use blocks::diff as block_diff;
 pub mod cd;
 mod chat_auth;
 mod chat_task;

@@ -1,25 +1,12 @@
 use super::Shell;
+use dsh_builtin::block_diff::{Pair, Selection};
 use dsh_builtin::shell_capabilities::CommandBlockPairCapability;
-use dsh_types::command_block::CommandBlock;
 
 impl CommandBlockPairCapability for Shell {
-    fn previous_command_block_pair(
-        &self,
-        index: usize,
-    ) -> Result<(usize, [CommandBlock; 2]), String> {
+    fn command_block_pair(&self, selection: Selection) -> Result<Pair, String> {
         let env = self.environment.read();
         let history = &env.session_output_state.command_blocks;
-        dsh_builtin::shell_capabilities::previous_block_pair(index, history.len(), |i| {
-            history.get(i)
-        })
-    }
-
-    fn command_block_pair(&self, a: usize, b: usize) -> Result<[CommandBlock; 2], (usize, usize)> {
-        // Resolve both indices before cloning. Release the lock before computing the diff.
-        let env = self.environment.read();
-        let history = &env.session_output_state.command_blocks;
-        let get = |index| history.get(index).ok_or((index, history.len()));
-        Ok([get(a)?, get(b)?].map(Clone::clone))
+        selection.resolve(history.len(), |i| history.get(i))
     }
 }
 
@@ -27,6 +14,8 @@ impl CommandBlockPairCapability for Shell {
 mod tests {
     use super::*;
     use crate::environment::Environment;
+    use dsh_builtin::block_diff::Selector::{Id, Position};
+    use dsh_types::command_block::CommandBlock;
 
     #[test]
     fn pair_uses_display_indices_and_survives_history_changes() {
@@ -39,18 +28,28 @@ mod tests {
                     .push(CommandBlock::new(name.into(), None, 0, 1, &[], None));
             }
         }
-        assert_eq!(shell.command_block_pair(0, 1).unwrap_err(), (0, 3));
-        assert_eq!(shell.command_block_pair(1, 4).unwrap_err(), (4, 3));
-        let same = shell.command_block_pair(2, 2).unwrap();
-        assert_eq!(same.map(|block| block.id), [2, 2]);
-        let pair = shell.command_block_pair(3, 1).unwrap();
+        let get = |i, j| shell.command_block_pair(Selection::Pair(i, j));
+        assert!(
+            get(Position(0), Position(1))
+                .unwrap_err()
+                .contains("0 out of range")
+        );
+        assert!(
+            get(Position(1), Position(4))
+                .unwrap_err()
+                .contains("4 out of range")
+        );
+        assert!(get(Id(4), Position(1)).unwrap_err().contains("@4"));
+        let same = get(Position(2), Id(2)).unwrap();
+        assert_eq!(same.map(|(_, block)| block.id), [2, 2]);
+        let pair = get(Id(1), Position(1)).unwrap();
         shell
             .environment
             .write()
             .session_output_state
             .command_blocks
             .clear();
-        assert_eq!(pair.map(|block| block.command), ["old", "new"]);
+        assert_eq!(pair.map(|(_, block)| block.command), ["old", "new"]);
     }
 
     #[test]
@@ -83,15 +82,17 @@ mod tests {
         push(cmd.replace("'x'", "x"));
         push(format!("{cmd}y"));
         push(cmd);
-        let (older, pair) = shell.previous_command_block_pair(1).unwrap();
-        assert_eq!(older, 6);
+        let pair = shell
+            .command_block_pair(Selection::Previous(Position(1)))
+            .unwrap();
+        assert_eq!(pair[0].0, 6);
         push("other".into());
         assert!(
             shell
-                .previous_command_block_pair(2)
+                .command_block_pair(Selection::Previous(Position(2)))
                 .unwrap_err()
                 .contains("no previous")
         );
-        assert_eq!(pair.map(|b| b.id), [1, 6]);
+        assert_eq!(pair.map(|(_, b)| b.id), [1, 6]);
     }
 }

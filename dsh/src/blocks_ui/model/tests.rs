@@ -498,3 +498,61 @@ fn status_message_clears_on_the_next_key() {
     b.on_key(key(KeyCode::Char('j')));
     assert!(b.status().is_none());
 }
+
+#[test]
+fn browser_comparison_never_executes_and_cancel_preserves_selection() {
+    let mut b = BlockBrowser::new(vec![
+        block(9, "build", 1, "bad"),
+        block(8, "build", 1, "bad"),
+        block(7, "build", 0, "good"),
+    ]);
+    b.on_key(key(KeyCode::Char('f')));
+    assert_eq!(b.on_key(key(KeyCode::Char('b'))), BrowserAction::Redraw);
+    assert_eq!(b.on_key(key(KeyCode::Char('r'))), BrowserAction::Noop);
+    assert_eq!(b.on_key(key(KeyCode::Esc)), BrowserAction::Redraw);
+    assert_eq!(b.selected_block().unwrap().id, 9);
+    assert_eq!(b.matched(), 2);
+}
+
+#[test]
+fn insert_output_is_opt_in_and_returns_only_a_quoted_argument() {
+    let mut b = BlockBrowser::new(vec![block(
+        1,
+        "show",
+        0,
+        r#"{"name":"O'Reilly 日本","id":5}"#,
+    )])
+    .with_draft("echo  end".into(), 5, Default::default());
+    b.on_key(key(KeyCode::Char('v')));
+    for c in "Reilly".chars() {
+        b.on_key(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        b.on_key(key(KeyCode::Enter)),
+        BrowserAction::Finish(BrowserOutcome::InsertArgument(
+            dsh_types::text::quote_shell_word("O'Reilly 日本")
+        ))
+    );
+    let mut b = sample().with_draft("echo ".into(), 5, Default::default());
+    b.on_key(key(KeyCode::Char('v')));
+    assert_eq!(b.on_key(key(KeyCode::Esc)), BrowserAction::Redraw);
+    assert_eq!(
+        b.on_key(key(KeyCode::Esc)),
+        BrowserAction::Finish(BrowserOutcome::Quit)
+    );
+}
+
+#[test]
+fn option_like_value_needs_explicit_confirmation() {
+    let mut b = BlockBrowser::new(vec![block(1, "show", 0, "--version")]).with_draft(
+        "echo ".into(),
+        5,
+        Default::default(),
+    );
+    b.on_key(key(KeyCode::Char('v')));
+    assert_eq!(b.on_key(key(KeyCode::Enter)), BrowserAction::Redraw);
+    assert_eq!(
+        b.on_key(key(KeyCode::Char('y'))),
+        BrowserAction::Finish(BrowserOutcome::InsertArgument("'--version'".into()))
+    );
+}

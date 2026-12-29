@@ -1,34 +1,88 @@
-use super::{
-    BlocksMode, BlocksOptions, CommandBlock, Context, ExitStatus, OutputSelection,
-    parse_positive_usize,
-};
+//! Compare two retained session blocks, without executing either command.
+pub use super::Selector;
+use super::{BlocksMode, BlocksOptions, CommandBlock, Context, ExitStatus, OutputSelection};
 use crate::shell_capabilities::CommandBlockPairCapability;
 use dsh_types::ansi::display_lines;
 use std::fmt::Write;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Selection {
-    Pair(usize, usize),
-    Previous(usize),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selection {
+    Pair(Selector, Selector),
+    Previous(Selector),
+    LastSuccess(Selector),
+}
+
+/// Display indices and owned blocks in diff order, older match first for searches.
+pub type Pair = [(usize, CommandBlock); 2];
+
+impl Selection {
+    /// Borrow during lookup so only the selected blocks are copied under the history lock.
+    pub fn resolve<'a>(
+        self,
+        count: usize,
+        get: impl Fn(usize) -> Option<&'a CommandBlock>,
+    ) -> Result<Pair, String> {
+        let lookup = |selector| match selector {
+            Selector::Position(n) => get(n)
+                .map(|b| (n, b))
+                .ok_or_else(|| format!("index {n} out of range ({count} session blocks)")),
+            Selector::Id(id) => (1..=count)
+                .find_map(|i| get(i).filter(|b| b.id == id).map(|b| (i, b)))
+                .ok_or_else(|| format!("no session block @{id}")),
+        };
+        let blocks = match self {
+            Self::Pair(a, b) => [lookup(a)?, lookup(b)?],
+            Self::LastSuccess(target) | Self::Previous(target) => {
+                let success = matches!(self, Self::LastSuccess(_));
+                let (index, base) = lookup(target)?;
+                let cwd = base
+                    .cwd
+                    .as_deref()
+                    .filter(|cwd| !cwd.is_empty())
+                    .ok_or_else(|| format!("unknown cwd for block {index}"))?;
+                let older = (index + 1..=count)
+                    .find_map(|i| {
+                        let b = get(i)?;
+                        ((!success || b.exit_code == 0)
+                            && b.cwd.as_deref() == Some(cwd)
+                            && b.command == base.command)
+                            .then_some((i, b))
+                    })
+                    .ok_or_else(|| {
+                        let kind = if success { "successful " } else { "" };
+                        format!("no previous {kind}matching session block for {index}")
+                    })?;
+                [older, (index, base)]
+            }
+        };
+        Ok(blocks.map(|(index, b)| (index, b.clone())))
+    }
 }
 
 pub(super) fn parse(args: &[String]) -> Result<BlocksOptions, String> {
-    let mut previous = false;
+    let mut search = None;
     let mut indices = Vec::new();
     let mut output = None;
+    let mut tail = false;
     for arg in args {
         let stream = match arg.as_str() {
-            "--previous" if !previous && indices.is_empty() => {
-                previous = true;
+            "--previous" | "--last-success" if search.is_none() && indices.is_empty() => {
+                search = Some(arg.as_str());
                 continue;
             }
-            "--previous" => return Err("use --previous once before the optional index".into()),
+            "--previous" | "--last-success" => {
+                return Err("use one search option before the optional block".into());
+            }
+            "--tail" if !tail => {
+                tail = true;
+                continue;
+            }
             "--stdout" => OutputSelection::Stdout,
             "--stderr" => OutputSelection::Stderr,
             "--all" => OutputSelection::All,
             value if value.starts_with('-') => return Err(format!("unknown diff option: {value}")),
             value => {
-                indices.push(parse_positive_usize(value, "diff index")?);
+                indices.push(Selector::parse(value)?);
                 continue;
             }
         };
@@ -36,16 +90,23 @@ pub(super) fn parse(args: &[String]) -> Result<BlocksOptions, String> {
             return Err("diff accepts only one of --stdout, --stderr, --all".into());
         }
     }
-    let selection = match (previous, indices.as_slice()) {
-        (true, []) => Selection::Previous(1),
-        (true, [a]) => Selection::Previous(*a),
-        (true, _) => return Err("--previous accepts at most one display index".into()),
-        (false, [a, b]) => Selection::Pair(*a, *b),
-        (false, _) => return Err("diff requires two display indices A B".into()),
+    let selection = match (search, indices.as_slice()) {
+        (None, [a, b]) => Selection::Pair(*a, *b),
+        (None, _) => return Err("diff requires two blocks A B".into()),
+        (Some(flag), [] | [_]) => {
+            let base = indices.first().copied().unwrap_or(Selector::Position(1));
+            if flag == "--previous" {
+                Selection::Previous(base)
+            } else {
+                Selection::LastSuccess(base)
+            }
+        }
+        (Some(flag), _) => return Err(format!("{flag} accepts at most one block")),
     };
     Ok(BlocksOptions {
         mode: BlocksMode::Diff {
             selection,
+            tail,
             output: output.unwrap_or(OutputSelection::All),
         },
     })
@@ -56,35 +117,36 @@ pub(super) fn compare(
     proxy: &dyn CommandBlockPairCapability,
     selection: Selection,
     output: OutputSelection,
+    tail: bool,
 ) -> ExitStatus {
-    let pair = match selection {
-        Selection::Pair(a, b) => proxy
-            .command_block_pair(a, b)
-            .map(|blocks| (a, b, blocks))
-            .map_err(|(index, count)| {
-                format!("index {index} out of range ({count} session blocks)")
-            }),
-        Selection::Previous(base) => proxy
-            .previous_command_block_pair(base)
-            .map(|(older, blocks)| (older, base, blocks)),
-    };
-    let (a, b, [left, right]) = match pair {
-        Ok(pair) => pair,
+    match proxy.command_block_pair(selection) {
+        Ok(pair) => super::write_output(ctx, report(&pair, output, tail).trim_end_matches('\n')),
         Err(message) => {
             let _ = ctx.write_stderr(&format!("blocks: diff {message}"));
-            return ExitStatus::ExitedWith(1);
+            ExitStatus::ExitedWith(1)
         }
-    };
+    }
+}
+
+/// The browser holds its own snapshot, so toggling the window never changes the pair.
+pub fn browser_report(pair: &Pair, tail: bool) -> String {
+    report(pair, OutputSelection::All, tail)
+}
+
+fn report([(a, left), (b, right)]: &Pair, output: OutputSelection, tail: bool) -> String {
     let mut report = String::new();
-    header(&mut report, "A", a, &left);
-    header(&mut report, "B", b, &right);
+    header(&mut report, "A", *a, left);
+    header(&mut report, "B", *b, right);
+    if tail {
+        report.push_str("Comparing captured tails (last 64 KiB / 400 display lines per stream)\n");
+    }
     if output != OutputSelection::Stderr {
-        stream(&mut report, "stdout", &left.stdout, &right.stdout);
+        stream(&mut report, "stdout", &left.stdout, &right.stdout, tail);
     }
     if output != OutputSelection::Stdout {
-        stream(&mut report, "stderr", &left.stderr, &right.stderr);
+        stream(&mut report, "stderr", &left.stderr, &right.stderr, tail);
     }
-    super::write_output(ctx, report.trim_end_matches('\n'))
+    report
 }
 
 fn header(report: &mut String, label: &str, index: usize, block: &CommandBlock) {
@@ -95,20 +157,36 @@ fn header(report: &mut String, label: &str, index: usize, block: &CommandBlock) 
     let suffix = if end < block.command.len() { "…" } else { "" };
     writeln!(
         report,
-        "{label} [{index}] {name}{suffix} (exit {}, {} ms)",
-        block.exit_code, block.duration_ms
+        "{label} [{index}] {name}{suffix} (exit {}, {} ms) @{} {}",
+        block.exit_code,
+        block.duration_ms,
+        block.id,
+        chrono::DateTime::<chrono::Utc>::from(block.timestamp).format("%Y-%m-%d %H:%M:%S UTC")
     )
     .unwrap();
 }
 
-fn sample(report: &mut String, label: &str, name: &str, raw: &str) -> (Vec<String>, bool) {
-    let end = raw.floor_char_boundary(65536);
-    let prefix = &raw[..end];
-    let mut lines = display_lines(prefix);
-    let limited = end < raw.len() || lines.len() > 400;
-    lines.truncate(400);
-    // Joined output entries can also have a marker between two samples.
-    let truncated = prefix.lines().any(|line| line == "... (truncated)");
+fn sample(
+    report: &mut String,
+    label: &str,
+    name: &str,
+    raw: &str,
+    tail: bool,
+) -> (Vec<String>, bool) {
+    let part = if tail {
+        &raw[raw.ceil_char_boundary(raw.len().saturating_sub(65536))..]
+    } else {
+        &raw[..raw.floor_char_boundary(65536)]
+    };
+    let mut lines = display_lines(part);
+    let limited = part.len() < raw.len() || lines.len() > 400;
+    if tail {
+        lines.drain(..lines.len().saturating_sub(400));
+    } else {
+        lines.truncate(400);
+    }
+    // Capture limits can leave a marker outside the comparison window.
+    let truncated = raw.lines().any(|line| line == "... (truncated)");
     if raw.is_empty() {
         writeln!(report, "{label}: empty or not captured (partial)").unwrap();
         if name == "stderr" {
@@ -116,7 +194,16 @@ fn sample(report: &mut String, label: &str, name: &str, raw: &str) -> (Vec<Strin
         }
     }
     if limited {
-        writeln!(report, "{label}: comparison limit reached (partial)").unwrap();
+        writeln!(
+            report,
+            "{label}: comparison limit reached (partial) — {}",
+            if tail {
+                "showing end"
+            } else {
+                "use --tail to compare ends"
+            }
+        )
+        .unwrap();
     }
     if truncated {
         writeln!(report, "{label}: captured output truncated (partial)").unwrap();
@@ -126,10 +213,10 @@ fn sample(report: &mut String, label: &str, name: &str, raw: &str) -> (Vec<Strin
 
 const MAX_CHANGED_LINES: usize = 100;
 
-fn stream(report: &mut String, name: &str, left: &str, right: &str) {
+fn stream(report: &mut String, name: &str, left: &str, right: &str, tail: bool) {
     writeln!(report, "{name}").unwrap();
-    let (a, partial_a) = sample(report, "A", name, left);
-    let (b, partial_b) = sample(report, "B", name, right);
+    let (a, partial_a) = sample(report, "A", name, left, tail);
+    let (b, partial_b) = sample(report, "B", name, right, tail);
     if a == b {
         if !partial_a && !partial_b {
             report.push_str("No display-line changes\n");
@@ -164,17 +251,21 @@ fn stream(report: &mut String, name: &str, left: &str, right: &str) {
                 ('+', &b[j - 1])
             };
         changes.push((sign, line.as_str()));
-        if changes.len() > MAX_CHANGED_LINES {
+        if !tail && changes.len() > MAX_CHANGED_LINES {
             break;
         }
     }
-    write_changes(report, &changes);
+    write_changes(report, &changes, tail);
 }
 
-fn write_changes(report: &mut String, changes: &[(char, &str)]) {
+fn write_changes(report: &mut String, changes: &[(char, &str)], tail: bool) {
     const LIMIT: usize = 16 * 1024;
     const NOTICE: &str = "Diff display limit reached (partial)\n";
-    let shown = &changes[..changes.len().min(MAX_CHANGED_LINES)];
+    let shown = if tail {
+        &changes[changes.len().saturating_sub(MAX_CHANGED_LINES)..]
+    } else {
+        &changes[..changes.len().min(MAX_CHANGED_LINES)]
+    };
     // Each row needs a sign, a space and a newline. Short rows keep their
     // full text, leaving the rest of the budget for the longer rows.
     let mut lengths: Vec<_> = shown.iter().map(|(_, line)| line.len()).collect();
@@ -193,7 +284,10 @@ fn write_changes(report: &mut String, changes: &[(char, &str)]) {
         }
     }
     for (sign, line) in shown {
-        if line.len() > cap {
+        if tail && line.len() > cap {
+            let start = line.ceil_char_boundary(line.len() - cap + "…".len());
+            writeln!(report, "{sign} …{}", &line[start..]).unwrap();
+        } else if line.len() > cap {
             let end = line.floor_char_boundary(cap - "…".len());
             writeln!(report, "{sign} {}…", &line[..end]).unwrap();
         } else {
@@ -217,7 +311,7 @@ mod tests {
             "example: ... (truncated) text",
         ] {
             let mut result = String::new();
-            stream(&mut result, "stdout", raw, raw);
+            stream(&mut result, "stdout", raw, raw, false);
             assert_eq!(
                 result.contains("No display-line changes"),
                 raw.starts_with("example")
@@ -229,14 +323,14 @@ mod tests {
     fn display_limits_include_prefixes_and_only_mark_actual_omissions() {
         let mut report = String::new();
         let exact = "x".repeat(16384 - 3);
-        write_changes(&mut report, &[('+', &exact)]);
+        write_changes(&mut report, &[('+', &exact)], false);
         assert_eq!(report, format!("+ {exact}\n"));
         let rows = [('-', "old"); 101];
         report.clear();
-        write_changes(&mut report, &rows[..100]);
+        write_changes(&mut report, &rows[..100], false);
         assert_eq!(report, "- old\n".repeat(100));
         report.clear();
-        write_changes(&mut report, &rows);
+        write_changes(&mut report, &rows, false);
         assert_eq!(report.matches("- old\n").count(), 100);
         assert!(report.contains("display limit"));
     }
@@ -246,7 +340,7 @@ mod tests {
         let mut result = String::new();
         let left = format!("古{}\n共通\n前", "日".repeat(8000));
         let right = format!("新{}\n共通\n後", "本".repeat(8000));
-        stream(&mut result, "stdout", &left, &right);
+        stream(&mut result, "stdout", &left, &right, false);
         assert!(result.contains("- 古日"));
         assert!(result.contains("+ 新本"));
         assert!(result.contains("- 前\n+ 後"));
@@ -256,10 +350,29 @@ mod tests {
     }
 
     #[test]
+    fn tail_keeps_utf8_and_last_lines_even_when_display_is_limited() {
+        let mut report = String::new();
+        let log = format!("... (truncated)\n{}", "日".repeat(24000));
+        stream(
+            &mut report,
+            "stdout",
+            &format!("{log}LEFT"),
+            &format!("{log}RIGHT"),
+            true,
+        );
+        assert!(report.contains("LEFT") && report.contains("RIGHT"));
+        assert!(report.contains("captured output truncated"));
+        assert!(report.len() < 17000);
+        let mut many = String::new();
+        stream(&mut many, "stderr", "", "row\n".repeat(500).as_str(), true);
+        assert_eq!(many.matches("+ row\n").count(), 100);
+    }
+
+    #[test]
     fn large_logs_bound_input_and_report() {
         for raw in ["日".repeat(30000), "row\n".repeat(50000)] {
             let mut result = String::new();
-            stream(&mut result, "stdout", &raw, "other");
+            stream(&mut result, "stdout", &raw, "other", false);
             assert!(result.contains("comparison limit"));
             assert!(result.contains("display limit"));
             assert!(result.len() < 17000);

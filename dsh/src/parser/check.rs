@@ -79,6 +79,42 @@ enum Continuation {
     Complete,
     NextLine,
     Open,
+    PlainSplice,
+    Quoted(char),
+}
+
+// These prefixes prove only that *more* input is required. A shell metacharacter
+// outside this small subset (including a comment or an escape) sends the whole
+// buffer back to the grammar. Never decide completeness from a suffix alone.
+fn simple_continuation(previous: &Continuation, line: &str) -> Option<Continuation> {
+    let plain = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" \t_./-=:".contains(&b))
+    };
+    let (quote, body) = match previous {
+        Continuation::Quoted(q) => (*q, line),
+        Continuation::Complete | Continuation::PlainSplice => {
+            if let Some(prefix) = line.strip_suffix('\\')
+                && plain(prefix)
+            {
+                return Some(Continuation::PlainSplice);
+            }
+            let index = line.find(['\'', '"'])?;
+            if !plain(&line[..index]) {
+                return None;
+            }
+            (line.as_bytes()[index] as char, &line[index + 1..])
+        }
+        _ => return None,
+    };
+    // Inside double quotes an expansion can introduce nested shell syntax.
+    // A literal newline cannot join a '$' to a following '(' or '{'.
+    if body.contains(quote)
+        || (quote == '"' && (body.contains('\\') || body.contains("$(") || body.contains("${")))
+    {
+        return None;
+    }
+    Some(Continuation::Quoted(quote))
 }
 
 /// Collect physical lines for stdin execution and syntax-only checks. Only the
@@ -113,7 +149,9 @@ impl ScriptInput {
         // A plain body line cannot close a previously open quote or group.
         // Re-scan at a possible closer or when escapes, expansions or the
         // structured pipe grammar could change the interpretation of a prefix.
-        if self.state != Continuation::Open
+        if let Some(state) = simple_continuation(&self.state, content) {
+            self.state = state;
+        } else if self.state != Continuation::Open
             || content.contains(['\'', '"', ')', ']', '}', '\\', '$', '|'])
         {
             self.state = if crate::ai_task_input::classify(&self.text).is_some() {
@@ -232,7 +270,10 @@ mod tests {
             assert!(script.push_line(&expected).is_none());
             for _ in 0..512 {
                 assert!(script.push_line("あいうえお\r\n").is_none());
-                assert!(script.state == Continuation::Open);
+                assert!(matches!(
+                    script.state,
+                    Continuation::Open | Continuation::Quoted(_)
+                ));
                 expected.push_str("あいうえお\n");
             }
             expected.push_str(end);
@@ -243,8 +284,38 @@ mod tests {
     }
 
     #[test]
+    fn simple_continuations_keep_their_proof_until_complex_syntax() {
+        for (start, middle, end) in [
+            ("echo arg\\", "more\\", "done"),
+            ("echo \"$HOME", "more|$USER", "done\""),
+            ("echo 'a|b", "$()\\", "done'"),
+        ] {
+            let mut script = ScriptInput::default();
+            let mut text = String::new();
+            for line in std::iter::once(start).chain(std::iter::repeat_n(middle, 128)) {
+                text.push_str(line);
+                text.push('\n');
+                assert!(script.push_line(&format!("{line}\r\n")).is_none());
+                assert!(matches!(
+                    script.state,
+                    Continuation::PlainSplice | Continuation::Quoted(_)
+                ));
+                assert_eq!(script.remainder(), text);
+            }
+            text.push_str(end);
+            assert_eq!(script.push_line(end), Some(text.as_str()));
+        }
+    }
+
+    #[test]
     fn script_boundaries_match_full_rescans() {
         for start in [
+            "echo \"$HOME",
+            "echo \"a|b",
+            "echo '$|\\",
+            "echo abc\\",
+            "  \\",
+            "echo a\\\\",
             "echo \"",
             "echo '",
             "echo (",

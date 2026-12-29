@@ -62,6 +62,9 @@ dsh/src/agent_lifecycle/herdr.rs	command	Command::new(<expr>)	1
 # can neither spoof nor suppress "running under Herdr".
 dsh/src/agent_lifecycle/herdr.rs	process-env	std::env::var(...)	2
 dsh/src/agent_lifecycle/herdr.rs	process-env	std::env::var_os(...)	1
+# Tokio consumes TOKIO_WORKER_THREADS before the shell environment exists.
+# An explicit process setting takes precedence over the script worker cap.
+dsh/src/bootstrap.rs	process-env	std::env::var_os(...)	1
 # Completion display limit: terminal UI preference flag, not shell state.
 dsh/src/completion/display.rs	process-env	std::env::var(...)	1
 # Skim owns its preview subprocess and uses the process PATH for sh.

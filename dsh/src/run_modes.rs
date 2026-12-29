@@ -49,7 +49,34 @@ pub(crate) fn check_input(file: &Path, command: Option<&[String]>) -> ExitCode {
 }
 
 pub async fn run_shell() -> ExitCode {
-    run_with_cli(Cli::parse()).await
+    run_with_cli(Invocation::from_cli(Cli::parse())).await
+}
+
+/// Resolve the session once so runtime sizing and shell startup agree even
+/// when a one-shot command or a re-exec helper inherits a terminal.
+pub(crate) struct Invocation {
+    cli: Cli,
+    run_mode: RunMode,
+    pub(crate) interactive_input: bool,
+}
+
+impl Invocation {
+    pub(crate) fn from_cli(cli: Cli) -> Self {
+        Self::new(cli, isatty(io::stdin().as_fd()).unwrap_or(false))
+    }
+
+    fn new(cli: Cli, stdin_is_tty: bool) -> Self {
+        let run_mode = RunMode::from_cli(&cli);
+        let interactive_input = stdin_is_tty
+            && cli.internal_exec_fd.is_none()
+            && cli.subcommand.is_none()
+            && run_mode.needs_interactive_services();
+        Self {
+            cli,
+            run_mode,
+            interactive_input,
+        }
+    }
 }
 
 /// A launcher can change cwd without updating PWD. Keep a valid logical
@@ -74,7 +101,12 @@ fn initialize_pwd(env: &mut Environment) {
     }
 }
 
-pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
+pub(crate) async fn run_with_cli(invocation: Invocation) -> ExitCode {
+    let Invocation {
+        cli,
+        run_mode,
+        interactive_input,
+    } = invocation;
     // Internal re-exec helper (background builtins, isolated subshells).
     // Runs before everything: no config.lisp, no history, no MCP, no
     // notebook, no lifecycle activation. The helper is an execution detail
@@ -113,7 +145,6 @@ pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
         }
     }
 
-    let run_mode = RunMode::from_cli(&cli);
     let env = Environment::new();
     initialize_pwd(&mut env.write());
     if let RunMode::Command {
@@ -127,9 +158,6 @@ pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
         env.invocation.argv0.clone_from(argv0);
         env.invocation.positional.clone_from(positional);
     }
-    // RunMode is the invocation authority, even when a script inherits a TTY.
-    let interactive_input =
-        run_mode.needs_interactive_services() && isatty(io::stdin().as_fd()).unwrap_or(false);
     env.write().invocation.interactive = interactive_input;
     env.write().invocation.private = cli.private;
     let mut shell = Shell::new(env);
@@ -718,4 +746,32 @@ pub(crate) fn fail_command_history_initialization(
     shared: &std::sync::Arc<parking_lot::Mutex<crate::history::History>>,
 ) {
     shared.lock().end_startup_initialization();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_terminal_sessions_use_interactive_workers() {
+        for (args, session) in [
+            (vec!["dogesh"], true),
+            (vec!["dogesh", "--notebook", "book"], true),
+            (vec!["dogesh", "-c", "echo ok"], false),
+            (vec!["dogesh", "-l", "(+ 1 2)"], false),
+            (vec!["dogesh", "lisp", "program.lisp"], false),
+            (vec!["dogesh", "completion", "example"], false),
+            (vec!["dogesh", "import", "fish"], false),
+            (vec!["dogesh", "--__dsh-internal-exec-fd", "9"], false),
+        ] {
+            for tty in [false, true] {
+                let cli = Cli::try_parse_from(&args).unwrap();
+                assert_eq!(
+                    Invocation::new(cli, tty).interactive_input,
+                    session && tty,
+                    "{args:?} tty={tty}"
+                );
+            }
+        }
+    }
 }

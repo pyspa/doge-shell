@@ -4,6 +4,8 @@
 //! Side effects the driver must perform (clipboard writes) come back as
 //! [`BrowserAction`] values rather than being done inline.
 
+mod find;
+
 use super::{
     inspect::Inspect,
     values::{self, Draft},
@@ -88,6 +90,7 @@ pub struct BlockBrowser {
     focus: Focus,
 
     filter: String,
+    pattern: Option<regex::Regex>,
     /// True while `/` is capturing the filter text.
     filter_input: bool,
     failed_only: bool,
@@ -138,6 +141,7 @@ impl BlockBrowser {
             selected: 0,
             focus: Focus::List,
             filter: String::new(),
+            pattern: None,
             filter_input: false,
             failed_only: false,
             watched_only: false,
@@ -232,7 +236,7 @@ impl BlockBrowser {
     }
 
     fn recompute(&mut self) {
-        let needle = self.filter.to_lowercase();
+        self.pattern = find::pattern(&self.filter);
         self.filtered = self
             .blocks
             .iter()
@@ -244,14 +248,11 @@ impl BlockBrowser {
                 if self.watched_only && !block.watched {
                     return false;
                 }
-                if needle.is_empty() {
-                    return true;
-                }
-                // Search the command and its output, which is the whole point
-                // of keeping the output around.
-                block.command.to_lowercase().contains(&needle)
-                    || block.stdout.to_lowercase().contains(&needle)
-                    || block.stderr.to_lowercase().contains(&needle)
+                self.pattern.as_ref().is_none_or(|query| {
+                    query.is_match(&block.command)
+                        || find::matches_output(query, &block.stdout)
+                        || find::matches_output(query, &block.stderr)
+                })
             })
             .map(|(index, _)| index)
             .collect();
@@ -268,12 +269,9 @@ impl BlockBrowser {
         self.output_cache = None;
     }
 
-    /// Lines of the selected block's output, folded if requested.
-    ///
-    /// Returns the visible lines plus the number hidden by folding.
-    pub fn output_lines(&mut self) -> (Vec<String>, usize) {
+    fn all_lines(&mut self) -> &[String] {
         let Some(&block_index) = self.filtered.get(self.selected) else {
-            return (Vec::new(), 0);
+            return &[];
         };
 
         let cached = matches!(
@@ -299,16 +297,24 @@ impl BlockBrowser {
             self.output_cache = Some((block_index, self.stream, lines));
         }
 
-        let lines = match &self.output_cache {
-            Some((_, _, lines)) => lines,
-            None => return (Vec::new(), 0),
-        };
+        self.output_cache
+            .as_ref()
+            .map_or(&[], |(_, _, lines)| lines.as_slice())
+    }
 
-        if self.folded.contains(&block_index) && lines.len() > FOLDED_LINES {
-            let hidden = lines.len() - FOLDED_LINES;
-            return (lines[..FOLDED_LINES].to_vec(), hidden);
+    /// Visible lines and count hidden by folding, borrowed from the display cache.
+    pub(super) fn visible_lines(&mut self) -> (&[String], usize) {
+        let folded = self.is_folded();
+        let lines = self.all_lines();
+        if folded && lines.len() > FOLDED_LINES {
+            return (&lines[..FOLDED_LINES], lines.len() - FOLDED_LINES);
         }
-        (lines.clone(), 0)
+        (lines, 0)
+    }
+
+    pub fn output_lines(&mut self) -> (Vec<String>, usize) {
+        let (lines, hidden) = self.visible_lines();
+        (lines.to_vec(), hidden)
     }
 
     pub fn is_folded(&self) -> bool {
@@ -365,7 +371,7 @@ impl BlockBrowser {
     }
 
     fn scroll_output(&mut self, delta: isize) -> BrowserAction {
-        let (lines, _) = self.output_lines();
+        let (lines, _) = self.visible_lines();
         // Keep at least one row on screen when scrolled to the bottom.
         let max_scroll = lines.len().saturating_sub(1);
         let next = if delta < 0 {
@@ -384,7 +390,7 @@ impl BlockBrowser {
 
     /// Clamp the scroll offset into range, e.g. after the terminal shrinks.
     pub fn clamp_scroll(&mut self) {
-        let (lines, _) = self.output_lines();
+        let (lines, _) = self.visible_lines();
         let max_scroll = lines.len().saturating_sub(1);
         self.output_scroll = self.output_scroll.min(max_scroll);
     }
@@ -432,6 +438,9 @@ impl BlockBrowser {
                 }
                 (KeyCode::Enter, _) => {
                     self.filter_input = false;
+                    if !self.filter.is_empty() {
+                        return self.jump(std::cmp::Ordering::Equal);
+                    }
                     BrowserAction::Redraw
                 }
                 (KeyCode::Backspace, _) => {
@@ -442,6 +451,9 @@ impl BlockBrowser {
                     BrowserAction::Redraw
                 }
                 (KeyCode::Char(ch), m) if !m.contains(CTRL) => {
+                    if self.filter.len() >= 1024 || ch.is_control() {
+                        return BrowserAction::Noop;
+                    }
                     self.filter.push(ch);
                     self.recompute();
                     BrowserAction::Redraw
@@ -503,6 +515,8 @@ impl BlockBrowser {
                 BrowserAction::Redraw
             }
 
+            (KeyCode::Char('n'), KeyModifiers::NONE) => self.jump(std::cmp::Ordering::Greater),
+            (KeyCode::Char('N'), _) => self.jump(std::cmp::Ordering::Less),
             (KeyCode::Char('/'), _) => {
                 self.filter_input = true;
                 BrowserAction::Redraw
@@ -523,7 +537,7 @@ impl BlockBrowser {
                 None => BrowserAction::Noop,
             },
             (KeyCode::Char('y'), _) => {
-                let (lines, _) = self.output_lines();
+                let (lines, _) = self.visible_lines();
                 if lines.is_empty() {
                     return BrowserAction::Noop;
                 }
@@ -551,7 +565,17 @@ impl BlockBrowser {
                 None => BrowserAction::Noop,
             },
 
-            (KeyCode::Char('t'), KeyModifiers::NONE) => self.rust_failures(),
+            (KeyCode::Char('p'), KeyModifiers::NONE) => {
+                let Some(block) = self.selected_block() else {
+                    return BrowserAction::Noop;
+                };
+                match super::json_preview::Preview::new(block, self.stream) {
+                    Ok(view) => self.inspect = Some(Inspect::Json(Box::new(view))),
+                    Err(message) => self.set_status(message),
+                }
+                BrowserAction::Redraw
+            }
+            (KeyCode::Char('t'), KeyModifiers::NONE) => self.test_failures(),
             (KeyCode::Char('b'), KeyModifiers::NONE) => self.compare_success(),
             (KeyCode::Char('v'), KeyModifiers::NONE) => self.pick_value(),
             (KeyCode::Char('m'), _) => self.toggle_mark(),
@@ -566,9 +590,9 @@ impl BlockBrowser {
         }
     }
 
-    fn rust_failures(&mut self) -> BrowserAction {
+    fn test_failures(&mut self) -> BrowserAction {
         if self.draft.is_none() {
-            self.set_status("Open with Ctrl+O to select Rust failures.");
+            self.set_status("Open with Ctrl+O to select Rust or pytest failures.");
             return BrowserAction::Redraw;
         }
         let Some(&index) = self.filtered.get(self.selected) else {

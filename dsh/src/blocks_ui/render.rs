@@ -287,6 +287,37 @@ fn list_row(block: &CommandBlock, marked: bool, width: u16) -> Line<'static> {
     Line::from(spans)
 }
 
+/// Keep the first match visible even if a log line exceeds the pane width.
+fn highlight_line<'a>(line: &'a str, query: Option<&regex::Regex>, width: u16) -> Line<'a> {
+    use unicode_width::UnicodeWidthStr;
+    let Some(hit) = query.and_then(|re| re.find(line)) else {
+        return Line::from(line);
+    };
+    let prefix = &line[..hit.start()];
+    let before = if line[..hit.end()].width() > usize::from(width) {
+        let start = prefix
+            .char_indices()
+            .rev()
+            .nth(usize::from(width) / 6)
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        if start == 0 {
+            Span::raw(prefix)
+        } else {
+            Span::raw(format!("…{}", &prefix[start..]))
+        }
+    } else {
+        Span::raw(prefix)
+    };
+    Line::from(vec![
+        before,
+        Span::styled(
+            hit.as_str(),
+            Style::default().fg(Color::Black).bg(Color::Yellow),
+        ),
+        Span::raw(&line[hit.end()..]),
+    ])
+}
+
 fn draw_output(frame: &mut Frame, area: Rect, browser: &mut BlockBrowser) {
     let focused = browser.focus() == Focus::Output;
     let wrap = browser.wrap();
@@ -295,7 +326,8 @@ fn draw_output(frame: &mut Frame, area: Rect, browser: &mut BlockBrowser) {
     let folded = browser.is_folded();
     let truncated = browser.is_truncated();
     let empty_note = browser.empty_output_note();
-    let (lines, hidden) = browser.output_lines();
+    let query = browser.pattern().cloned();
+    let (lines, hidden) = browser.visible_lines();
 
     let mut title = format!(" output ({}) ", stream.label());
     if truncated {
@@ -314,7 +346,9 @@ fn draw_output(frame: &mut Frame, area: Rect, browser: &mut BlockBrowser) {
         // building a Paragraph from all of it every frame is not viable.
         let height = area.height.saturating_sub(2) as usize;
         let visible = lines.iter().skip(scroll).take(height.max(1));
-        text.extend(visible.map(|line| Line::from(line.clone())));
+        text.extend(
+            visible.map(|line| highlight_line(line, query.as_ref(), area.width.saturating_sub(2))),
+        );
 
         if folded && hidden > 0 {
             text.push(Line::from(Span::styled(
@@ -341,7 +375,7 @@ fn draw_status(frame: &mut Frame, area: Rect, browser: &BlockBrowser) {
         Some(status) => status.to_string(),
         None => {
             let mut text =
-                "t failures  b last success  v value  Enter insert  r rerun  d cd  c/y copy  ? help  q quit"
+                "t failures  p JSON  b last success  v value  Enter insert  r rerun  d cd  c/y copy  ? help  q quit"
                     .to_string();
             if browser.marked_count() > 0 {
                 text = format!("[{} marked] {}", browser.marked_count(), text);
@@ -370,12 +404,13 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         "Space           fold / unfold output",
         "s               cycle stdout / stderr / both",
         "W               toggle wrapping",
-        "/               filter by command or output",
+        "/               filter, Enter find, n / N next / previous",
         "f               failed blocks only",
         "w               AI-watched blocks only",
         "c / y           copy command / output",
         "b               compare last success (t tail, h report)",
-        "t               Rust failures (Ctrl-O), o open source",
+        "t               Rust / pytest failures (Ctrl-O), o Rust source",
+        "p               preview JSON columns and filter rows",
         "v               insert output value (Ctrl-O only)",
         "Enter           insert the command",
         "r               re-run the command",

@@ -677,3 +677,76 @@ fn verification_report_masks_changed_middle_of_multiline_secret() {
     assert!(!text.contains("hidden-"), "{text}");
     assert!(text.contains("public-new") && text.contains("public-old"));
 }
+
+#[test]
+fn find_jumps_to_matching_display_lines_and_wraps() {
+    let mut run = block(
+        1,
+        "check",
+        1,
+        "start\n色\x1b[31mErr\x1b[0mor\n3\n4\n5\n6\nERROR\nend",
+    );
+    run.stderr = "other".into();
+    let mut b = BlockBrowser::new(vec![run]);
+    b.on_key(key(KeyCode::Char(' ')));
+    for ch in "/色error".chars() {
+        b.on_key(key(KeyCode::Char(ch)));
+    }
+    b.on_key(key(KeyCode::Enter));
+    assert_eq!(b.output_scroll(), 1);
+    b.on_key(key(KeyCode::Char('/')));
+    b.on_key(key(KeyCode::Esc));
+    for ch in "/errOr".chars() {
+        b.on_key(key(KeyCode::Char(ch)));
+    }
+    b.on_key(key(KeyCode::Enter));
+    assert_eq!(b.output_scroll(), 1);
+    b.on_key(key(KeyCode::Char('n')));
+    assert_eq!(b.output_scroll(), 6);
+    assert!(!b.is_folded());
+    b.on_key(key(KeyCode::Char('n')));
+    assert_eq!(b.output_scroll(), 1);
+    b.on_key(key(KeyCode::Char('N')));
+    assert_eq!(b.output_scroll(), 6);
+    for _ in 0..2 {
+        b.on_key(key(KeyCode::Char('s')));
+    }
+    b.on_key(key(KeyCode::Char('n')));
+    assert_eq!(b.output_scroll(), 0);
+    assert!(b.status().unwrap().contains("No matching"));
+}
+
+#[test]
+fn json_view_keeps_browser_selection_and_never_runs_a_command() {
+    let mut b = BlockBrowser::new(vec![block(1, "fetch", 0, "{\"id\":101}\n{\"id\":202}")]);
+    b.on_key(key(KeyCode::Char('p')));
+    assert!(b.inspect.is_some());
+    for ch in "/202".chars() {
+        b.on_key(key(KeyCode::Char(ch)));
+    }
+    assert_eq!(b.on_key(key(KeyCode::Enter)), BrowserAction::Redraw);
+    b.on_key(key(KeyCode::Esc));
+    assert!(b.inspect.is_none());
+    assert_eq!(b.selected_block().unwrap().id, 1);
+}
+
+#[test]
+fn pytest_failures_insert_an_individual_node_id_as_a_draft() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("test_math.py"), "").unwrap();
+    let mut run = block(
+        1,
+        "python3 -m pytest -q",
+        1,
+        "===== short test summary info =====\nFAILED test_math.py::test_a - assert 0\nFAILED test_math.py::TestC::test_b[1] - assert 1\n2 failed, 1 passed in 0.03s",
+    );
+    run.cwd = Some(root.path().to_str().unwrap().into());
+    let mut view = crate::blocks_ui::failures::Failures::new(&run, root.path()).unwrap();
+    view.key(KeyCode::Down);
+    assert_eq!(
+        view.key(KeyCode::Enter),
+        BrowserAction::Finish(BrowserOutcome::Insert(
+            "python3 -m pytest -q 'test_math.py::TestC::test_b[1]'".into()
+        ))
+    );
+}

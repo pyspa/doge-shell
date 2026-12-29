@@ -289,6 +289,23 @@ so those blocks start folded.
 - `Tab` - switch pane · `g` / `G` - top / bottom · `Ctrl+D` / `Ctrl+U` - page the output
 - `Space` - fold / unfold · `s` - cycle stdout / stderr / both · `W` - toggle wrapping
 - `/` - filter by command **or output text** · `f` - failed only · `w` - `ai-watch` blocks only
+  Press Enter in the filter to unfold the selected block and jump to its
+  first matching output line. `n` / `N` jump to the next / previous matching
+  line, wrapping within the selected stream. The first hit on each line is
+  highlighted. Matching is literal and case-insensitive. Command-only
+  matches stay in the list. Use `s` to change streams or `/` then Esc to clear.
+- `p` - preview captured JSON without running the producer. In the combined
+  view, this uses stdout, falling back to stderr only when stdout is empty.
+  Use ↑/↓ to choose a column and Space to select columns (none means all).
+  Type `/` then a substring to filter on the current column, even if it is
+  hidden from the projection. Enter applies the filter, Esc cancels editing,
+  ←/→ step through results, Home/End jump to the first/last, `c` resets the
+  view and Esc returns to the browser. For example, select `id` and filter
+  `status` by `failed` to see just the IDs of failed jobs.
+  Supports one object, an array of objects or JSON Lines up to 256 KiB,
+  4,096 rows and 128 top-level columns. Top-level keys must be unique per
+  row. Nested objects and arrays are placeholders. Matching uses the full
+  scalar value, ignoring case. The preview shortens cells after 256 characters.
 - `c` / `y` - copy the command / the output
 - `Enter` - replace the whole draft with the selected command · `r` - run that command, including from a continuation prompt · `d` - `cd` to where it ran
 - `e` - explain it with AI · `?` - key help · `q` / `Esc` - close
@@ -298,6 +315,17 @@ so those blocks start folded.
   into the editor. Press Enter again to run it. Esc goes back. The list, test
   outcomes, summary and Cargo rerun hint must agree. `blocks fix @ID --json`
   also lists the individual reruns. Alt+F keeps its single-test behavior.
+- `t` also lists individual pytest failures. Run e.g. `pytest -q tests`,
+  then use Ctrl+O, `t`, ↑/↓ and Enter to **draft** a command for one test.
+  Check the quoted node ID before pressing Enter again to execute it.
+  The picker reads the selected block's short summary, independently of
+  pytest's current last-failed cache. It accepts simple `pytest`,
+  `python -m pytest`, `python3 -m pytest` and `uv run pytest` invocations
+  with common display flags, optional `-x` and at most one local relative path.
+  It requires exit 1, a complete summary in one stream, matching failure
+  counts and local Python files in the original directory. Complex parameter
+  IDs, mixed errors, unsupported flags and more than 512 failures leave the
+  original output visible. This picker does not change Alt+F or `blocks fix`.
 - `o` inside the Rust failure list opens the selected panic location or compiler
   diagnostic in `VISUAL` / `EDITOR`. Compiler locations require a simple
   `cargo test`, `check`, `build` or `clippy` command and an error with a local

@@ -71,7 +71,7 @@ impl Draft {
     }
 }
 
-fn clean(s: &str) -> bool {
+pub(super) fn clean(s: &str) -> bool {
     !s.chars().any(|c| {
         c.is_control()
             || matches!(c, '\u{fffd}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -109,6 +109,13 @@ impl<'de> Visitor<'de> for UniqueObject {
     }
 }
 
+pub(super) fn object(raw: &str) -> serde_json::Result<BTreeMap<String, &RawValue>> {
+    let mut parser = serde_json::Deserializer::from_str(raw);
+    let map = parser.deserialize_map(UniqueObject)?;
+    parser.end()?;
+    Ok(map)
+}
+
 // Keep number tokens verbatim. Converting IDs through f64 can silently change
 // the selected value, even for valid integer JSON.
 fn fields(items: &mut Vec<Item>, path: &str, value: &RawValue) -> serde_json::Result<()> {
@@ -120,8 +127,7 @@ fn fields(items: &mut Vec<Item>, path: &str, value: &RawValue) -> serde_json::Re
     let raw = value.get();
     match raw.as_bytes()[0] {
         b'{' => {
-            let mut parser = serde_json::Deserializer::from_str(raw);
-            for (key, v) in parser.deserialize_map(UniqueObject)? {
+            for (key, v) in object(raw)? {
                 if key.len() > 100 || !clean(&key) {
                     return Err(de::Error::custom("unsupported JSON key"));
                 }

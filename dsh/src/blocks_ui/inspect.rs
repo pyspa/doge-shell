@@ -13,6 +13,7 @@ use ratatui::{
 };
 
 pub(super) enum Inspect {
+    Json(Box<super::json_preview::Preview>),
     Failures(super::failures::Failures),
     Compare {
         handoff: Option<Box<super::handoff::Handoff>>,
@@ -72,6 +73,9 @@ impl Inspect {
     }
 
     pub fn back(&mut self) -> bool {
+        if let Self::Json(view) = self {
+            return view.cancel_filter();
+        }
         if let Self::Compare { handoff, .. } = self
             && let Some(report) = handoff
         {
@@ -86,6 +90,7 @@ impl Inspect {
     pub fn key(&mut self, key: KeyEvent) -> BrowserAction {
         use KeyCode::*;
         match self {
+            Self::Json(view) => return view.key(key),
             Self::Failures(view) => return view.key(key.code),
             Self::Compare {
                 handoff: Some(draft),
@@ -194,6 +199,7 @@ impl Inspect {
         let highlight = Style::default().fg(Color::Cyan);
         let area = frame.area();
         match self {
+            Self::Json(view) => view.draw(frame),
             Self::Failures(view) => view.draw(frame),
             Self::Compare {
                 handoff: Some(draft),

@@ -11,6 +11,7 @@
 mod failures;
 mod handoff;
 mod inspect;
+mod json_preview;
 pub mod model;
 mod render;
 mod values;

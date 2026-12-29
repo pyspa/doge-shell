@@ -1,4 +1,6 @@
-//! Local Rust failures. Selecting a rerun only replaces the editor draft.
+//! Local Cargo and pytest failures. Selecting a rerun only replaces the editor draft.
+mod pytest;
+
 use super::model::{BrowserAction, BrowserOutcome};
 use crossterm::event::KeyCode;
 use dsh_types::command_block::CommandBlock;
@@ -19,6 +21,7 @@ struct Entry {
 }
 
 pub(super) struct Failures {
+    runner: &'static str,
     entries: Vec<Entry>,
     index: usize,
 }
@@ -73,11 +76,21 @@ impl Failures {
             return Err("Different or unavailable Git worktree");
         }
         let mut words = block.command.split_ascii_whitespace();
+        if matches!(
+            words.clone().next(),
+            Some("pytest" | "python" | "python3" | "uv")
+        ) {
+            return Ok(Self {
+                runner: "pytest",
+                entries: pytest::entries(block, root)?,
+                index: 0,
+            });
+        }
         if block.exit_code != 101
             || words.next() != Some("cargo")
             || !matches!(words.next(), Some("test" | "build" | "check" | "clippy"))
         {
-            return Err("Expected a failed Cargo command (exit 101)");
+            return Err("Expected a failed Cargo or pytest command");
         }
         let log = rust_log(block)?;
         let mut entries = Vec::new();
@@ -137,7 +150,11 @@ impl Failures {
                 });
             }
         }
-        Ok(Self { entries, index: 0 })
+        Ok(Self {
+            runner: "Rust",
+            entries,
+            index: 0,
+        })
     }
 
     pub fn key(&mut self, key: KeyCode) -> BrowserAction {
@@ -172,7 +189,8 @@ impl Failures {
         ])
         .split(frame.area());
         let title = format!(
-            "Rust failures  {}/{}   ↑↓ select  Esc back",
+            "{} failures  {}/{}   ↑↓ select  Esc back",
+            self.runner,
             self.index + 1,
             self.entries.len()
         );

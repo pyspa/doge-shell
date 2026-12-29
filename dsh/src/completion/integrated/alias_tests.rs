@@ -30,7 +30,10 @@ fn alias(engine: &IntegratedCompletionEngine, name: &str, replacement: &str) {
         .insert(name.into(), replacement.into());
 }
 
-fn at(engine: &IntegratedCompletionEngine, marked: &str) -> (String, usize, ParsedCommandLine) {
+fn at(
+    engine: &IntegratedCompletionEngine,
+    marked: &str,
+) -> (String, usize, Arc<ParsedCommandLine>) {
     let byte = marked.find('§').unwrap();
     let cursor = marked[..byte].chars().count();
     let input = marked.replace('§', "");
@@ -273,4 +276,49 @@ fn alias_fixed_quoted_git_directory_reaches_filesystem_context() {
         .filesystem_context_for_input(input, input.len(), dir.path())
         .unwrap();
     assert_eq!(context.lookup_directory("", false), dir.path());
+}
+
+#[test]
+fn unchanged_input_reuses_parse_until_alias_clear_or_restore() {
+    let engine = engine();
+    let parse = || engine.convert_to_parsed_command_line("a al", 4);
+    alias(&engine, "a", "pick");
+    let saved = engine.environment.read().variable_state.alias.snapshot();
+    let initial = parse();
+    assert_eq!(initial.command, "pick");
+    assert!(Arc::ptr_eq(&initial, &parse()));
+
+    engine.environment.write().variable_state.alias.clear();
+    let cleared = parse();
+    assert_eq!(cleared.command, "a");
+    assert!(!Arc::ptr_eq(&initial, &cleared));
+    alias(&engine, "a", "other");
+    assert_eq!(parse().command, "other");
+    engine
+        .environment
+        .write()
+        .variable_state
+        .alias
+        .replace(saved);
+    let restored = parse();
+    assert_eq!(restored.command, "pick");
+    assert!(Arc::ptr_eq(&restored, &parse()));
+    assert_eq!(initial.command, "pick");
+}
+
+#[test]
+fn switching_environments_with_equal_alias_counts_invalidates_parses() {
+    let mut first = engine();
+    let second = engine();
+    alias(&first, "a", "pick");
+    alias(&second, "a", "other");
+    assert_eq!(
+        first.convert_to_parsed_command_line("a al", 4).command,
+        "pick"
+    );
+    first.environment = second.environment;
+    assert_eq!(
+        first.convert_to_parsed_command_line("a al", 4).command,
+        "other"
+    );
 }

@@ -137,7 +137,10 @@ async fn cursor_movement_does_not_reuse_other_token_candidates() {
     );
 }
 
-fn at(engine: &IntegratedCompletionEngine, marked: &str) -> (String, usize, ParsedCommandLine) {
+fn at(
+    engine: &IntegratedCompletionEngine,
+    marked: &str,
+) -> (String, usize, Arc<ParsedCommandLine>) {
     let byte = marked.find('§').unwrap();
     let cursor = marked[..byte].chars().count();
     let input = marked.replace('§', "");

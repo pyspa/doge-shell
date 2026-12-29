@@ -18,7 +18,7 @@ fn engine() -> IntegratedCompletionEngine {
     }
     e
 }
-fn parsed(e: &IntegratedCompletionEngine, marked: &str) -> ParsedCommandLine {
+fn parsed(e: &IntegratedCompletionEngine, marked: &str) -> Arc<ParsedCommandLine> {
     let cursor = marked[..marked.find('§').unwrap()].chars().count();
     e.convert_to_parsed_command_line(&marked.replace('§', ""), cursor)
 }

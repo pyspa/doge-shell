@@ -72,7 +72,7 @@ struct EnvironmentSnapshot {
 impl EnvironmentSnapshot {
     fn capture(env: &Environment) -> Self {
         Self {
-            alias: env.variable_state.alias.clone(),
+            alias: env.variable_state.alias.snapshot(),
             abbreviations: env.variable_state.abbreviations.clone(),
             command_abbreviations: env.variable_state.command_abbreviations.clone(),
             command_ledger_mode: env.variable_state.command_ledger_mode,
@@ -186,7 +186,7 @@ impl LispEngine {
 
     fn restore_environment_snapshot(&self, snapshot: EnvironmentSnapshot) {
         let mut env = self.shell_env.write();
-        env.variable_state.alias = snapshot.alias;
+        env.variable_state.alias.replace(snapshot.alias);
         env.variable_state.abbreviations = snapshot.abbreviations;
         env.variable_state.command_abbreviations = snapshot.command_abbreviations;
         env.variable_state.command_ledger_mode = snapshot.command_ledger_mode;

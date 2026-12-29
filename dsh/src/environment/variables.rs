@@ -5,6 +5,48 @@ use dsh_types::output_history;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// An environment's completion caches depend on every alias, including
+/// aliases used by wrappers. Clones share a generation until either changes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Aliases {
+    entries: HashMap<String, String>,
+    generation: u64,
+}
+
+impl Aliases {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn snapshot(&self) -> HashMap<String, String> {
+        self.entries.clone()
+    }
+
+    pub(crate) fn replace(&mut self, aliases: HashMap<String, String>) {
+        **self = aliases;
+    }
+}
+
+impl std::ops::Deref for Aliases {
+    type Target = HashMap<String, String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl std::ops::DerefMut for Aliases {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        // Even a rollback must invalidate parses made during configuration.
+        // A completion engine may switch environments. Two independent
+        // alias tables with the same number of edits must not collide.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        &mut self.entries
+    }
+}
+
 /// Strip the sigil and any braces so `$FOO`, `${FOO}` and `FOO` all reach the
 /// same canonical storage key.
 ///

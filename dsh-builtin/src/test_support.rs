@@ -82,6 +82,7 @@ pub(crate) struct TestShellProxy {
     pub direnv_allowed: bool,
     pub output_history: Vec<OutputEntry>,
     pub command_blocks: Vec<CommandBlock>,
+    pub verification: crate::task::verification::Session,
     pub full_block_reads: AtomicUsize,
     pub snippets: HashMap<String, Snippet>,
     pub bookmarks: HashMap<String, (String, i64)>,
@@ -185,6 +186,7 @@ impl Default for TestShellProxy {
             direnv_allowed: false,
             output_history: Vec::new(),
             command_blocks: Vec::new(),
+            verification: Default::default(),
             full_block_reads: AtomicUsize::new(0),
             snippets: HashMap::new(),
             bookmarks: HashMap::new(),
@@ -245,6 +247,10 @@ impl crate::shell_capabilities::SavedEntryCapability for TestShellProxy {
 }
 
 impl crate::shell_capabilities::CommandBlockPairCapability for TestShellProxy {
+    fn verification_book(&self) -> crate::task::verification::Session {
+        self.verification.clone()
+    }
+
     fn command_block_activity(&self) -> Vec<crate::shell_capabilities::CommandActivity> {
         self.command_blocks
             .iter()

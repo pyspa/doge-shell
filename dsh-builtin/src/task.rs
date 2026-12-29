@@ -19,6 +19,7 @@ mod capture;
 mod detect;
 mod providers;
 pub mod runtime;
+pub mod verification;
 use detect::detect_tasks_in_dir;
 #[cfg(test)]
 use detect::parse_gradle_task_names;
@@ -442,8 +443,14 @@ fn execute_task(
         "Running [{}] {} -> {}",
         task.source, task.name, command
     ));
+    let pending = verification::start(proxy, task, forward_args);
     match crate::dispatch_shell_command(ctx, proxy, command) {
-        Ok(status) => status,
+        Ok(status) => {
+            if let (Some(run), ExitStatus::ExitedWith(code)) = (pending, &status) {
+                run.finish(*code);
+            }
+            status
+        }
         Err(e) => {
             let _ = ctx.write_stderr(&format!("Execution failed: {}", e));
             ExitStatus::ExitedWith(1)

@@ -577,3 +577,103 @@ fn rust_failures_offer_only_the_selected_exact_test() {
         ))
     );
 }
+
+#[test]
+fn report_starts_with_metadata_and_requires_review_before_copy() {
+    let mut b = BlockBrowser::new(vec![
+        block(3, "check /private/file", 2, "error /private/file"),
+        block(2, "unrelated", 0, "never-share"),
+        block(1, "check /private/file", 0, "good"),
+    ]);
+    for c in ['b', 'h', 'y'] {
+        assert_eq!(b.on_key(key(KeyCode::Char(c))), BrowserAction::Redraw);
+    }
+    let copy = |b: &mut BlockBrowser| {
+        let BrowserAction::Copy(text) = b.on_key(key(KeyCode::Char('y'))) else {
+            panic!("expected local copy");
+        };
+        text
+    };
+    let text = copy(&mut b);
+    assert!(text.contains("exit 0") && text.contains("exit 2") && text.contains("+1 -1"));
+    assert!(!text.contains("check") && !text.contains("good") && !text.contains("/private"));
+    for code in [
+        KeyCode::Char('c'),
+        KeyCode::Char('x'),
+        KeyCode::Down,
+        KeyCode::Enter,
+        KeyCode::Char('m'),
+        KeyCode::Tab,
+        KeyCode::Char('e'),
+        KeyCode::Char('日'),
+        KeyCode::Char('本'),
+        KeyCode::Left,
+        KeyCode::Backspace,
+        KeyCode::Char('y'),
+        KeyCode::Enter,
+        KeyCode::Char('y'),
+    ] {
+        assert_eq!(b.on_key(key(code)), BrowserAction::Redraw);
+    }
+    let text = copy(&mut b);
+    assert!(
+        text.contains("check [path]") && text.contains("error [path]") && text.contains("y本"),
+        "{text}"
+    );
+    assert!(!text.contains("never-share") && !text.contains("good") && !text.contains("/private"));
+    b.on_key(key(KeyCode::Esc));
+    assert!(b.inspect.is_some());
+    b.on_key(key(KeyCode::Esc));
+    assert!(b.inspect.is_none());
+    assert_eq!(b.selected_block().unwrap().id, 3);
+}
+
+#[test]
+fn report_cannot_use_a_success_from_a_different_worktree_at_the_same_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut blocks = vec![block(2, "test", 1, "failed"), block(1, "test", 0, "passed")];
+    for entry in &mut blocks {
+        let path = temp.path().join(entry.id.to_string());
+        std::fs::create_dir_all(path.join(".git")).unwrap();
+        entry.worktree = Some(dsh_types::command_block::WorktreeIdentity::at_root(&path).unwrap());
+    }
+    let mut b = BlockBrowser::new(blocks);
+    b.on_key(key(KeyCode::Char('b')));
+    assert!(b.inspect.is_none());
+    assert!(b.status().unwrap().contains("no previous successful"));
+}
+
+#[test]
+fn verification_report_masks_changed_middle_of_multiline_secret() {
+    let mut b = BlockBrowser::new(vec![
+        block(
+            3,
+            "check",
+            1,
+            "TOKEN=\"first\nhidden-new\nend\"\npublic-new",
+        ),
+        block(
+            2,
+            "check",
+            0,
+            "TOKEN=\"first\nhidden-old\nend\"\npublic-old",
+        ),
+    ]);
+    for c in ['b', 'h'] {
+        b.on_key(key(KeyCode::Char(c)));
+    }
+    for i in 0..4 {
+        b.on_key(key(KeyCode::Char('x')));
+        for _ in 0..i {
+            b.on_key(key(KeyCode::Down));
+        }
+        b.on_key(key(KeyCode::Enter));
+    }
+    b.on_key(key(KeyCode::Char('m')));
+    b.on_key(key(KeyCode::Char('y')));
+    let BrowserAction::Copy(text) = b.on_key(key(KeyCode::Char('y'))) else {
+        panic!()
+    };
+    assert!(!text.contains("hidden-"), "{text}");
+    assert!(text.contains("public-new") && text.contains("public-old"));
+}

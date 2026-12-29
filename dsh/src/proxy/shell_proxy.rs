@@ -484,6 +484,11 @@ impl ShellProxy for Shell {
         let mut environment = self.environment.write();
         let removed = environment.session_output_state.command_blocks.len();
         environment.session_output_state.command_blocks.clear();
+        environment
+            .session_output_state
+            .verification
+            .lock()
+            .clear_runs();
         removed
     }
 

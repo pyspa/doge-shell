@@ -30,7 +30,7 @@ use status::*;
 const PROJECTS_FILE: &str = "projects.json";
 
 pub fn description() -> &'static str {
-    "Manage projects (init, status, explain, add, list, remove, work, activate)"
+    "Manage projects (init, status, explain, verify, add, list, remove, work, activate)"
 }
 
 pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
@@ -61,6 +61,13 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             Ok(_) => ExitStatus::ExitedWith(0),
             Err(e) => {
                 let _ = ctx.write_stderr(&format!("pm init error: {}", e));
+                ExitStatus::ExitedWith(1)
+            }
+        },
+        "verify" => match task::verification::show(ctx, &argv[2..], proxy) {
+            Ok(()) => ExitStatus::ExitedWith(0),
+            Err(e) => {
+                let _ = ctx.write_stderr(&format!("pm verify: {e}"));
                 ExitStatus::ExitedWith(1)
             }
         },
@@ -129,10 +136,11 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
 
 fn help_text() -> &'static str {
     concat!(
-        "Usage: pm <init|status|explain|add|list|remove|work|jump|activate> [args]\n",
+        "Usage: pm <init|status|explain|verify|add|list|remove|work|jump|activate> [args]\n",
         "\n",
         "Subcommands:\n",
         "  init [name]          Register the current project root and show onboarding status\n",
+        "  verify [test|lint|build SOURCE:TASK | --clear | --json]  Track verification in this session\n",
         "  explain <node|python|python3> [--json]  Explain resolution without running the tool\n",
         "  status [--json]      Show project, provider, trust, lockfile, tools, and tasks\n",
         "  add [path] [name]    Register a project path\n",

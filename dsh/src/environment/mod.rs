@@ -141,6 +141,7 @@ pub(crate) struct IntegrationState {
 pub(crate) struct SessionOutputState {
     pub(crate) output_history: OutputHistory,
     pub(crate) command_blocks: CommandBlockHistory,
+    pub(crate) verification: dsh_builtin::task::verification::Session,
 }
 
 pub(crate) struct CompletionState {
@@ -340,6 +341,7 @@ impl Environment {
             session_output_state: SessionOutputState {
                 output_history: OutputHistory::new(),
                 command_blocks: CommandBlockHistory::new(),
+                verification: Default::default(),
             },
             completion_state: CompletionState {
                 input_preferences: InputPreferences::default(),
@@ -451,6 +453,7 @@ impl Environment {
             session_output_state: SessionOutputState {
                 output_history: OutputHistory::new(),
                 command_blocks: CommandBlockHistory::new(),
+                verification: Default::default(),
             },
             completion_state,
             // A subshell gets a fresh stack: popping in a subshell must not

@@ -172,6 +172,7 @@ impl<'a> Repl<'a> {
         if self.has_forced_inline_suggestion() {
             return false;
         }
+        self.completion_ui.history_prediction = false;
         let current_input = self.input.as_str();
         let logical_input = self.state.logical_input(current_input);
         let automatic = self.automatic_suggestion_allowed();
@@ -224,6 +225,7 @@ impl<'a> Repl<'a> {
                 .then(|| history_suffix(&completion_input))
                 .flatten()
         }) {
+            self.completion_ui.history_prediction = true;
             Some(format!("{current_input}{suffix}"))
         } else {
             let current_dir = self.terminal_ui.prompt.read().current_path().to_path_buf();

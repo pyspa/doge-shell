@@ -217,6 +217,7 @@ impl<'a> Repl<'a> {
                 completion: Completion::new(),
                 integrated_completion,
                 dismissed_suggestion_revision: None,
+                history_prediction: false,
             },
             ai_ui: AiUiState {
                 suggestion_manager,

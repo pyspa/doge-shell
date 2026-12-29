@@ -3,6 +3,14 @@ use dsh_builtin::block_diff::{Pair, Selection};
 use dsh_builtin::shell_capabilities::CommandBlockPairCapability;
 
 impl CommandBlockPairCapability for Shell {
+    fn verification_book(&self) -> dsh_builtin::task::verification::Session {
+        self.environment
+            .read()
+            .session_output_state
+            .verification
+            .clone()
+    }
+
     fn command_block_activity(&self) -> Vec<dsh_builtin::shell_capabilities::CommandActivity> {
         self.environment
             .read()

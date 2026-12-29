@@ -44,6 +44,7 @@ impl Selection {
                     .find_map(|i| {
                         let b = get(i)?;
                         ((!success || b.exit_code == 0)
+                            && (!success || b.worktree == base.worktree)
                             && b.cwd.as_deref() == Some(cwd)
                             && b.command == base.command)
                             .then_some((i, b))
@@ -223,6 +224,84 @@ fn stream(report: &mut String, name: &str, left: &str, right: &str, tail: bool) 
         }
         return;
     }
+    let changes = changed_lines(&a, &b)
+        .into_iter()
+        .map(|(sign, index)| {
+            let lines = if sign == '-' { &a } else { &b };
+            (sign, lines[index].as_str())
+        })
+        .collect::<Vec<_>>();
+    write_changes(report, &changes, tail);
+}
+
+/// Counts describe the same bounded display lines as the comparison, even
+/// when the rendered diff itself hit the 100-row display limit.
+pub struct ReviewChanges {
+    pub removed: usize,
+    pub added: usize,
+    pub partial: bool,
+    pub lines: Vec<(char, String)>,
+}
+
+fn masked_window(raw: &str, sample: &[String], tail: bool) -> Vec<String> {
+    let mut full = display_lines(raw);
+    dsh_types::safety_policy::mask_sensitive_lines(&mut full);
+    let start = if tail {
+        full.len().saturating_sub(sample.len())
+    } else {
+        0
+    };
+    // A byte limit can bisect a line or an ANSI sequence. If a row cannot be
+    // mapped back to its complete, safe display line, withhold the excerpt.
+    sample
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            if full.get(start + i) == Some(line) {
+                line.clone()
+            } else {
+                "***".into()
+            }
+        })
+        .collect()
+}
+
+pub fn review_changes([(_, left), (_, right)]: &Pair, tail: bool) -> ReviewChanges {
+    let mut result = ReviewChanges {
+        removed: 0,
+        added: 0,
+        partial: false,
+        lines: Vec::new(),
+    };
+    for (name, old, new) in [
+        ("stdout", &left.stdout, &right.stdout),
+        ("stderr", &left.stderr, &right.stderr),
+    ] {
+        let mut notes = String::new();
+        let (a, partial_a) = sample(&mut notes, "A", name, old, tail);
+        let (b, partial_b) = sample(&mut notes, "B", name, new, tail);
+        result.partial |= partial_a || partial_b;
+        let changes = changed_lines(&a, &b);
+        if changes.is_empty() {
+            continue;
+        }
+        let before = masked_window(old, &a, tail);
+        let after = masked_window(new, &b, tail);
+        for (sign, index) in changes {
+            let line = if sign == '-' {
+                result.removed += 1;
+                &before[index]
+            } else {
+                result.added += 1;
+                &after[index]
+            };
+            result.lines.push((sign, format!("{name} {sign} {line}")));
+        }
+    }
+    result
+}
+
+fn changed_lines(a: &[String], b: &[String]) -> Vec<(char, usize)> {
     // Suffix LCS lengths. At most 401 x 401 cells per stream.
     let mut lengths = vec![vec![0u16; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
@@ -245,17 +324,14 @@ fn stream(report: &mut String, name: &str, left: &str, right: &str, tail: bool) 
         let (sign, line) =
             if j == b.len() || (i < a.len() && lengths[i + 1][j] >= lengths[i][j + 1]) {
                 i += 1;
-                ('-', &a[i - 1])
+                ('-', i - 1)
             } else {
                 j += 1;
-                ('+', &b[j - 1])
+                ('+', j - 1)
             };
-        changes.push((sign, line.as_str()));
-        if !tail && changes.len() > MAX_CHANGED_LINES {
-            break;
-        }
+        changes.push((sign, line));
     }
-    write_changes(report, &changes, tail);
+    changes
 }
 
 fn write_changes(report: &mut String, changes: &[(char, &str)], tail: bool) {

@@ -273,6 +273,7 @@ impl CommandActivity {
 
 /// Select blocks from the same newest-first session snapshot.
 pub trait CommandBlockPairCapability {
+    fn verification_book(&self) -> crate::task::verification::Session;
     fn command_block_activity(&self) -> Vec<CommandActivity>;
     fn command_block_pair(
         &self,

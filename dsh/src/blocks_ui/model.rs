@@ -107,7 +107,7 @@ pub struct BlockBrowser {
     pub(super) inspect: Option<Inspect>,
     pub(super) draft: Option<Draft>,
     show_help: bool,
-    status: Option<String>,
+    pub(super) status: Option<String>,
     /// Rows the output pane can display; drives paging.
     output_height: usize,
 }
@@ -408,7 +408,9 @@ impl BlockBrowser {
         if let Some(view) = &mut self.inspect {
             if key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && key.modifiers == CTRL)
             {
-                self.inspect = None;
+                if !view.back() {
+                    self.inspect = None;
+                }
                 return BrowserAction::Redraw;
             }
             return view.key(key);

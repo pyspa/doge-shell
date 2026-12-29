@@ -7,6 +7,7 @@
   "subcommands": [
     { "name": "init", "description": "Register current project", "arguments": [{ "name": "name", "description": "Project name" }] },
     { "name": "status", "aliases": ["st"], "description": "Show project status" },
+    { "name": "verify", "description": "Show or register verification tasks in this session", "arguments": [{ "name": "kind", "type": { "type": "Choice", "data": ["test", "lint", "build"] } }, { "name": "task", "type": { "type": "Dynamic", "data": { "provider": "project.task" } } }], "options": [{ "long": "--json", "description": "Output JSON" }, { "long": "--clear", "description": "Forget this project's verification tasks" }] },
     { "name": "explain", "description": "Explain runtime resolution without executing tools", "arguments": [{ "name": "runtime", "type": { "type": "Choice", "data": ["node", "python", "python3"] } }], "options": [{ "long": "--json", "description": "Output JSON" }] },
     { "name": "add", "description": "Register project path", "arguments": [{ "name": "path", "description": "Project path", "type": { "type": "Directory" } }, { "name": "name", "description": "Project name" }] },
     { "name": "list", "aliases": ["ls"], "description": "List projects" },

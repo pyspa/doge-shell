@@ -195,7 +195,16 @@ impl DynamicCompletionProvider {
         tasks
             .into_iter()
             .filter_map(|task| {
-                let text = task_text(&task, ProjectTaskCandidateText::Name, source)?;
+                let text = if parsed_command_line.command == "pm"
+                    && parsed_command_line
+                        .subcommand_path
+                        .first()
+                        .is_some_and(|s| s == "verify")
+                {
+                    task.id.clone()
+                } else {
+                    task_text(&task, ProjectTaskCandidateText::Name, source)?
+                };
                 matches_prefix(current_token, &text).then_some((task, text))
             })
             .map(|(task, text)| EnhancedCandidate {

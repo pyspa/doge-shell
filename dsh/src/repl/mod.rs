@@ -144,6 +144,7 @@ pub(crate) struct CompletionUiState {
     pub(crate) completion: Completion,
     pub(crate) integrated_completion: IntegratedCompletionEngine,
     pub(crate) dismissed_suggestion_revision: Option<u64>,
+    pub(crate) history_prediction: bool,
 }
 
 pub(crate) struct AiUiState {
@@ -478,12 +479,7 @@ impl<'a> Repl<'a> {
         })
     }
 
-    pub(crate) fn accept_active_suggestion(&mut self) -> bool {
-        self.accept_suggestion(SuggestionAcceptMode::Full)
-    }
-
-    pub(crate) fn accept_suggestion(&mut self, mode: SuggestionAcceptMode) -> bool {
-        self.sync_input_preferences();
+    fn acceptable_suffix(&self) -> Option<&str> {
         let logical_input = self.state.logical_input(self.input.as_str());
         if !self.has_forced_inline_suggestion()
             && !completion::automatic_shell_region(&logical_input)
@@ -491,12 +487,21 @@ impl<'a> Repl<'a> {
                 && logical_input == self.input.as_str()
                 && self.input.completion == completion::mcp_form_suggestion(&logical_input))
         {
-            return false;
+            return None;
         }
-        let Some(suffix) = self.inline_suggestion_suffix() else {
+        self.inline_suggestion_suffix()
+    }
+
+    pub(crate) fn accept_active_suggestion(&mut self) -> bool {
+        self.accept_suggestion(SuggestionAcceptMode::Full)
+    }
+
+    pub(crate) fn accept_suggestion(&mut self, mode: SuggestionAcceptMode) -> bool {
+        self.sync_input_preferences();
+        let Some(suffix) = self.acceptable_suffix() else {
             return false;
         };
-
+        let logical_input = self.state.logical_input(self.input.as_str());
         let insert_chunk = match mode {
             SuggestionAcceptMode::Full => suffix.to_string(),
             SuggestionAcceptMode::Word => match completion::next_word_chunk(&logical_input, suffix)

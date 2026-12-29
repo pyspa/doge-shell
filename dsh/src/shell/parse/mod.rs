@@ -82,22 +82,24 @@ pub(super) fn parse_logical_input(
     if input.trim_matches(SHELL_WHITESPACE).is_empty() {
         return Ok(ExecutionPlan::default());
     }
-    // 1. Validate exactly what the user supplied BEFORE rewriting can discard
-    // an unparsed suffix.
-    validate_complete_commands(input)?;
-
-    // 2. Syntax-time alias rewrite only; runtime expansion happens later.
-    let rewritten = parser::rewrite_aliases(input, environment)?;
-    let aliased = match &rewritten {
-        std::borrow::Cow::Owned(alias) => parser::check::join_continued_lines(alias),
-        std::borrow::Cow::Borrowed(input) => std::borrow::Cow::Borrowed(*input),
+    // Validate before rewriting so an alias cannot hide an unparsed suffix.
+    // Cloning the iterator shares pest's tokens and leaves the planner's
+    // cursor untouched when no static command name needs rewriting.
+    let original = parse_commands_strict(input)?;
+    let rewritten =
+        parser::expansion::rewrite_aliases_from_pairs(input, original.clone(), &environment);
+    let joined;
+    let mut pairs = if let Some(alias) = rewritten.as_deref() {
+        // Release the original token buffer before allocating a new one.
+        drop(original);
+        joined = parser::check::join_continued_lines(alias);
+        if joined.trim_matches(SHELL_WHITESPACE).is_empty() {
+            return Ok(ExecutionPlan::default());
+        }
+        parse_commands_strict(&joined)?
+    } else {
+        original
     };
-
-    // 3. Parse the (possibly rewritten) line strictly.
-    if aliased.trim_matches(SHELL_WHITESPACE).is_empty() {
-        return Ok(ExecutionPlan::default());
-    }
-    let mut pairs = parse_commands_strict(aliased.as_ref())?;
 
     let mut ctx = ParseContext::new();
     let Some(pair) = pairs.next() else {
@@ -139,10 +141,6 @@ fn parse_commands_strict(input: &str) -> Result<pest::iterators::Pairs<'_, Rule>
     }
 
     Ok(pairs)
-}
-
-fn validate_complete_commands(input: &str) -> Result<()> {
-    parse_commands_strict(input).map(|_| ())
 }
 
 /// Parse one `NAME=value` into a planned assignment (pure, no resolution).

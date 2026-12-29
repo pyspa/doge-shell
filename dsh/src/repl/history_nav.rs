@@ -47,15 +47,6 @@ impl HistoryDraft {
 }
 
 impl<'a> Repl<'a> {
-    pub(super) fn save_history(&mut self) {
-        // Wait for an in-flight directory write before the process exits.
-        if let Some(history) = &self.shell.path_history
-            && let Err(err) = history.lock().save()
-        {
-            warn!("Failed to save directory history: {err}");
-        }
-    }
-
     pub(super) fn save_history_periodic(&mut self) {
         if let Some(history) = &self.shell.path_history
             && let Some(mut history) = history.try_lock()

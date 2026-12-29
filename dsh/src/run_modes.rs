@@ -18,7 +18,6 @@ use nix::unistd::isatty;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tracing::debug;
@@ -163,14 +162,15 @@ pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
             }
         }));
 
-        // Initialize directory history (Async)
+        // A short script can finish before a background load publishes its
+        // database. Bind the writer before the first cd in that case.
         let path_history = std::sync::Arc::new(parking_lot::Mutex::new(
             crate::history::FrecencyHistory::new_for_startup(),
         ));
         shell.path_history = Some(path_history.clone());
 
-        startup_tasks.push_loader(std::thread::spawn(move || {
-            match crate::history::FrecencyHistory::from_file("dsh_directory_history") {
+        let load_directory_history =
+            move || match crate::history::FrecencyHistory::from_file("dsh_directory_history") {
                 Ok(mut history) => {
                     history.start_background_writer();
                     path_history.lock().install_startup_history(history);
@@ -179,8 +179,12 @@ pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
                     path_history.lock().end_startup_initialization();
                     tracing::warn!("Failed to load directory history: {}", e);
                 }
-            }
-        }));
+            };
+        if interactive_input {
+            startup_tasks.push_loader(std::thread::spawn(load_directory_history));
+        } else {
+            load_directory_history();
+        }
     }
 
     // Notebook setup remains independent from the execution mode for CLI
@@ -212,12 +216,11 @@ pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
     // Disable startup mode
     shell.environment.write().startup_mode = false;
 
-    if run_mode.needs_interactive_services() {
-        // MCP connections and executable discovery are interactive services.
-        if !cli.no_config {
-            shell.reload_mcp_config();
-        }
+    if run_mode.needs_interactive_services() && !cli.no_config {
+        shell.reload_mcp_config();
+    }
 
+    if interactive_input {
         // Prewarm executable names in the background for command prefix search.
         // The ticket binds both disk and live scan results to the PATH snapshot
         // captured before the worker starts.
@@ -241,7 +244,9 @@ pub(crate) async fn run_with_cli(cli: Cli) -> ExitCode {
         RunMode::LispInline(script) => execute_lisp(&mut shell, &mut ctx, &script).await,
         RunMode::LispFile { path, .. } => execute_lisp_file(&mut shell, &mut ctx, &path).await,
         RunMode::Command { command, .. } => execute_command(&mut shell, &mut ctx, &command).await,
-        RunMode::Interactive | RunMode::Notebook(_) => run_interactive(&mut shell, &mut ctx).await,
+        RunMode::Interactive | RunMode::Notebook(_) => {
+            run_session(&mut shell, &mut ctx, interactive_input).await
+        }
     }
 }
 
@@ -363,49 +368,54 @@ pub fn create_context_for_command(shell: &Shell) -> Context {
     }
 }
 
-pub async fn execute_command(shell: &mut Shell, _ctx: &mut Context, command: &str) -> ExitCode {
-    debug!("start shell");
-    shell.set_signals();
-
+fn initialize_script_ai(
+    shell: &Shell,
+    confirmation: Option<std::sync::Arc<dyn crate::ai_features::ConfirmationHandler>>,
+) {
     // Initialize AI service for non-interactive commands.
     //
     // The service always exists and follows the shared `ai_client` slot (see
     // `Repl::new`): a key exported mid-script still takes effect, and callers
     // keep asking `ai_configured()` / the slot rather than `is_some()`.
-    {
-        use std::sync::Arc;
+    use std::sync::Arc;
 
-        let env_handle = Arc::clone(&shell.environment);
-        let slot = env_handle.read().integration_state.ai_client.clone();
-        let shared = crate::ai_features::SharedChatClient::new(slot);
-        let mcp_manager = env_handle.read().integration_state.mcp_manager.clone();
-        let safety_level = env_handle.read().policy_state.safety_level.clone();
-        let policy = crate::ai_features::AgentPolicyHandles {
-            safety_level,
-            safety_guard: shell.safety_guard.clone(),
-            execute_allowlist: env_handle.read().policy_state.execute_allowlist.clone(),
-            agent_session_allowlist: env_handle
-                .read()
-                .policy_state
-                .agent_session_allowlist
-                .clone(),
-        };
-        let response_language = env_handle
+    let env_handle = Arc::clone(&shell.environment);
+    let slot = env_handle.read().integration_state.ai_client.clone();
+    let shared = crate::ai_features::SharedChatClient::new(slot);
+    let mcp_manager = env_handle.read().integration_state.mcp_manager.clone();
+    let safety_level = env_handle.read().policy_state.safety_level.clone();
+    let policy = crate::ai_features::AgentPolicyHandles {
+        safety_level,
+        safety_guard: shell.safety_guard.clone(),
+        execute_allowlist: env_handle.read().policy_state.execute_allowlist.clone(),
+        agent_session_allowlist: env_handle
             .read()
-            .integration_state
-            .response_language
-            .clone();
-        let chat_model = env_handle.read().integration_state.chat_model.clone();
-        let service = Arc::new(crate::ai_features::LiveAiService::new(
-            shared,
-            mcp_manager,
-            policy,
-            None,
-            response_language,
-            chat_model,
-        ));
-        shell.environment.write().integration_state.ai_service = Some(service);
-    }
+            .policy_state
+            .agent_session_allowlist
+            .clone(),
+    };
+    let response_language = env_handle
+        .read()
+        .integration_state
+        .response_language
+        .clone();
+    let chat_model = env_handle.read().integration_state.chat_model.clone();
+    let service = Arc::new(crate::ai_features::LiveAiService::new(
+        shared,
+        mcp_manager,
+        policy,
+        confirmation,
+        response_language,
+        chat_model,
+    ));
+    shell.environment.write().integration_state.ai_service = Some(service);
+}
+
+pub async fn execute_command(shell: &mut Shell, _ctx: &mut Context, command: &str) -> ExitCode {
+    debug!("start shell");
+    shell.set_signals();
+
+    initialize_script_ai(shell, None);
 
     // For command execution, we create a special context that doesn't require full TTY access
     // This avoids the /dev/tty access issue in test environments
@@ -509,6 +519,10 @@ pub async fn execute_lisp_file(shell: &mut Shell, _ctx: &mut Context, path: &Pat
 }
 
 pub async fn run_interactive(shell: &mut Shell, ctx: &mut Context) -> ExitCode {
+    run_session(shell, ctx, isatty(io::stdin().as_fd()).unwrap_or(false)).await
+}
+
+async fn run_session(shell: &mut Shell, ctx: &mut Context, interactive_input: bool) -> ExitCode {
     debug!("start shell");
     shell.set_signals();
     ctx.save_history = false;
@@ -541,103 +555,115 @@ pub async fn run_interactive(shell: &mut Shell, ctx: &mut Context) -> ExitCode {
     }
     let _lifecycle_shutdown = agent_lifecycle::ShutdownGuard::new(lifecycle);
 
+    // Scripts share session setup and exit semantics, but have no editor
+    // or prompt. Keep their existing confirmation policy and chpwd hooks.
+    if !interactive_input {
+        initialize_script_ai(
+            shell,
+            Some(crate::repl::confirmation::ReplConfirmationHandler::new()),
+        );
+        let status = run_piped(shell, ctx).await;
+        shell.save_directory_history();
+        return status;
+    }
+
     let mut repl = Repl::new(shell);
     if let Err(err) = repl.shell.eval_str(ctx, "cd .".to_string(), false).await {
         display_user_error(&err, true);
         return ExitCode::FAILURE;
     }
 
-    // Check if stdin is a terminal
-    if isatty(unsafe { BorrowedFd::borrow_raw(std::io::stdin().as_raw_fd()) }).unwrap_or(false) {
-        // Interactive mode
-        debug!("Running in interactive mode");
-        let status = match repl.run_interactive().await {
-            // `exit [N]` ends the session with its status; other normal
-            // endings (Ctrl+D, Ctrl+C twice) keep reporting success.
-            Ok(()) if repl.shell.exited.is_some() => last_status_exit_code(repl.shell),
-            Ok(()) => ExitCode::from(0),
-            Err(err) if err.is::<crate::ShellExit>() => ExitCode::SUCCESS,
-            Err(err) => {
-                display_user_error(&err, true);
-                return ExitCode::FAILURE;
-            }
-        };
-        repl.shell
-            .detach_process_substitution_consumers_for_normal_exit();
-        status
-    } else {
-        // Pipe mode - read from stdin
-        debug!("Running in pipe mode");
-        // Children and builtins share fd 0. Bypass Stdin's process-wide buffer.
-        let fd = match io::stdin().as_fd().try_clone_to_owned() {
-            Ok(fd) => fd,
-            Err(error) => {
-                eprintln!("Error reading input: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let reader = script_reader(File::from(fd));
-        // Lines of a command that is not complete yet (trailing `&&`/`|`,
-        // open quote, ...). Running each physical line alone would let
-        // `false &&` fail as a syntax error and then run the next line
-        // unconditionally.
-        let mut pending = String::new();
-        let mut reader = reader;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let content = line
-                        .strip_suffix("\r\n")
-                        .or_else(|| line.strip_suffix('\n'))
-                        .unwrap_or(&line);
-                    if pending.is_empty() {
-                        // Only leading space: trailing space may sit inside
-                        // a quote that continues on the next line.
-                        pending.push_str(content.trim_start_matches(SHELL_WHITESPACE));
-                    } else {
-                        pending.push_str(content);
-                    }
-                    if pending.is_empty() {
-                        continue;
-                    }
-                    // `!&` takes the rest of its line as literal task text
-                    // (the REPL makes the same exception), so a quote in it
-                    // never continues onto the next line.
-                    if crate::ai_task_input::classify(&pending).is_none()
-                        && crate::parser::is_incomplete_input(&pending)
-                    {
-                        // Keep a real delimiter even at EOF: a final backslash
-                        // joins it, whereas a bare final backslash is incomplete.
-                        if line.ends_with('\n') {
-                            pending.push('\n');
-                        }
-                        continue;
-                    }
-                    let input = std::mem::take(&mut pending);
-                    if run_piped_command(&mut repl, ctx, &input).await {
-                        return finish_noninteractive(
-                            repl.shell,
-                            last_status_exit_code(repl.shell),
-                        );
-                    }
-                }
-                Err(err) => {
-                    eprintln!("Error reading input: {err}");
-                    return ExitCode::FAILURE;
-                }
-            }
+    // Interactive mode
+    debug!("Running in interactive mode");
+    let status = match repl.run_interactive().await {
+        // `exit [N]` ends the session with its status; other normal
+        // endings (Ctrl+D, Ctrl+C twice) keep reporting success.
+        Ok(()) if repl.shell.exited.is_some() => last_status_exit_code(repl.shell),
+        Ok(()) => ExitCode::from(0),
+        Err(err) if err.is::<crate::ShellExit>() => ExitCode::SUCCESS,
+        Err(err) => {
+            display_user_error(&err, true);
+            return ExitCode::FAILURE;
         }
-        // Input ended mid-command: run it anyway so the syntax error is
-        // reported, as `sh` reports an unexpected end of file.
-        if !pending.is_empty() {
-            run_piped_command(&mut repl, ctx, &pending).await;
-        }
-        // End of input: like `sh < script`, the status of the last command.
-        finish_noninteractive(repl.shell, last_status_exit_code(repl.shell))
+    };
+    repl.shell
+        .detach_process_substitution_consumers_for_normal_exit();
+    status
+}
+
+async fn run_piped(shell: &mut Shell, ctx: &mut Context) -> ExitCode {
+    if let Err(err) = shell.eval_str(ctx, "cd .".to_string(), false).await {
+        display_user_error(&err, true);
+        return ExitCode::FAILURE;
     }
+    // Pipe mode - read from stdin
+    debug!("Running in pipe mode");
+    // Children and builtins share fd 0. Bypass Stdin's process-wide buffer.
+    let fd = match io::stdin().as_fd().try_clone_to_owned() {
+        Ok(fd) => fd,
+        Err(error) => {
+            eprintln!("Error reading input: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let reader = script_reader(File::from(fd));
+    // Lines of a command that is not complete yet (trailing `&&`/`|`,
+    // open quote, ...). Running each physical line alone would let
+    // `false &&` fail as a syntax error and then run the next line
+    // unconditionally.
+    let mut pending = String::new();
+    let mut reader = reader;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                let content = line
+                    .strip_suffix("\r\n")
+                    .or_else(|| line.strip_suffix('\n'))
+                    .unwrap_or(&line);
+                if pending.is_empty() {
+                    // Only leading space: trailing space may sit inside
+                    // a quote that continues on the next line.
+                    pending.push_str(content.trim_start_matches(SHELL_WHITESPACE));
+                } else {
+                    pending.push_str(content);
+                }
+                if pending.is_empty() {
+                    continue;
+                }
+                // `!&` takes the rest of its line as literal task text
+                // (the REPL makes the same exception), so a quote in it
+                // never continues onto the next line.
+                if crate::ai_task_input::classify(&pending).is_none()
+                    && crate::parser::is_incomplete_input(&pending)
+                {
+                    // Keep a real delimiter even at EOF: a final backslash
+                    // joins it, whereas a bare final backslash is incomplete.
+                    if line.ends_with('\n') {
+                        pending.push('\n');
+                    }
+                    continue;
+                }
+                let input = std::mem::take(&mut pending);
+                if run_piped_command(shell, ctx, &input).await {
+                    return finish_noninteractive(shell, last_status_exit_code(shell));
+                }
+            }
+            Err(err) => {
+                eprintln!("Error reading input: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    // Input ended mid-command: run it anyway so the syntax error is
+    // reported, as `sh` reports an unexpected end of file.
+    if !pending.is_empty() {
+        run_piped_command(shell, ctx, &pending).await;
+    }
+    // End of input: like `sh < script`, the status of the last command.
+    finish_noninteractive(shell, last_status_exit_code(shell))
 }
 
 fn script_reader(mut file: File) -> Box<dyn BufRead> {
@@ -669,16 +695,16 @@ impl Read for ScriptFile {
 
 /// Stop reading on explicit exit, an open control header or a fatal batch error. The
 /// evaluator has already published the status in either case.
-async fn run_piped_command(repl: &mut Repl<'_>, ctx: &mut Context, input: &str) -> bool {
+async fn run_piped_command(shell: &mut Shell, ctx: &mut Context, input: &str) -> bool {
     debug!("Processing pipe input: {}", input);
-    if let Err(err) = repl.shell.eval_str(ctx, input.to_string(), false).await {
+    if let Err(err) = shell.eval_str(ctx, input.to_string(), false).await {
         eprint!("Error executing '{input}': ");
         display_user_error(&err, true);
         if err.is::<crate::shell::BatchInputError>() {
             return true;
         }
     }
-    repl.shell.exited.is_some()
+    shell.exited.is_some()
 }
 
 fn last_status_exit_code(shell: &Shell) -> ExitCode {

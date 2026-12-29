@@ -1,10 +1,19 @@
-//! Record command input and outcomes in aggregate history and the optional event ledger.
+//! Persist directory history, command input and outcomes for shell sessions.
 
 use super::{HistoryMetadata, current_cwd};
 use crate::shell::Shell;
 use tracing::debug;
 
 impl Shell {
+    pub(crate) fn save_directory_history(&self) {
+        // Wait for an in-flight directory write before the process exits.
+        if let Some(history) = &self.path_history
+            && let Err(err) = history.lock().save()
+        {
+            tracing::warn!("Failed to save directory history: {err}");
+        }
+    }
+
     pub(crate) fn record_command_input(&self, input: &str) {
         if crate::history::is_command_history_input(input) {
             self.record_confirmed_input(input);

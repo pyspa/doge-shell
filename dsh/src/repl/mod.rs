@@ -228,7 +228,7 @@ impl<'a> Drop for Repl<'a> {
         // writer may be slow, but raw mode and DECSTBM must never outlive the
         // interactive event loop.
         self.background_tasks.io.shutdown();
-        self.save_history();
+        self.shell.save_directory_history();
         // Save command timing statistics
         let mut timing = self.services.command_timing.write();
         if let Some(path) = timing.storage_path()

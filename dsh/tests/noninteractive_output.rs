@@ -347,3 +347,42 @@ fn piped_script_does_not_start_the_interactive_cron_runner() {
     );
     assert!(output.status.success(), "{output:?}");
 }
+
+#[test]
+fn piped_session_skips_completion_runtime_and_keeps_shell_state() {
+    let output = common::run_dsh_with_input(
+        ["--no-config"],
+        Some(b"alias probe='echo ready'\nprobe\ndoctor perf --json\nexit 17\necho unexpected\n"),
+        DEFAULT_CASE_TIMEOUT,
+    );
+    assert_eq!(output.status.code(), Some(17), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut lines = stdout.lines();
+    assert_eq!(lines.next(), Some("ready"));
+    let report: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(
+        report["details"]["completion"][0],
+        "completion-cache runtime inactive"
+    );
+    assert_eq!(lines.next(), None);
+}
+
+#[test]
+fn short_piped_cd_persists_the_visit_once() {
+    let _guard = common::serial_guard();
+    let result = spawn_dsh_unlocked(["--no-config"], Some("cd ../home\n"))
+        .wait_keep_dirs(DEFAULT_CASE_TIMEOUT)
+        .expect("short script should exit");
+    assert!(result.output.status.success(), "{:?}", result.output);
+    let root = result.workdir.parent().unwrap();
+    let home = root.join("home").canonicalize().unwrap();
+    let db = rusqlite::Connection::open(root.join("data/dogesh/dsh_directory_history.db")).unwrap();
+    let visits: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM directory_visits WHERE path = ?1",
+            [home.to_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(visits, 1);
+}

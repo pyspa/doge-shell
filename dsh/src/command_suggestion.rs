@@ -3,7 +3,6 @@
 //! Provides functionality to suggest similar commands when a typo is detected.
 //! Uses Levenshtein distance algorithm to find commands with similar spelling.
 
-use std::collections::HashSet;
 use std::fs::read_dir;
 
 /// Calculate Levenshtein distance between two strings
@@ -67,12 +66,11 @@ pub fn find_similar_commands(
     paths: &[String],
     builtins: &[String],
 ) -> Vec<CommandSuggestion> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut suggestions: Vec<CommandSuggestion> = Vec::new();
-
-    // Check builtin commands first
+    let Some(mut matches) = Suggestions::new(typo) else {
+        return Vec::new();
+    };
     for builtin in builtins {
-        push_candidate(typo, builtin, &mut seen, &mut suggestions);
+        matches.consider(builtin);
     }
 
     // Check commands in PATH
@@ -83,10 +81,6 @@ pub fn find_similar_commands(
                 let Some(name) = file_name.to_str() else {
                     continue;
                 };
-
-                if seen.contains(name) {
-                    continue;
-                }
 
                 // Skip hidden files
                 if name.starts_with('.') {
@@ -101,60 +95,101 @@ pub fn find_similar_commands(
                     continue;
                 }
 
-                push_candidate(typo, name, &mut seen, &mut suggestions);
+                matches.consider(name);
             }
         }
     }
 
-    // Sort by distance, then alphabetically
-    suggestions.sort_by(|a, b| {
-        a.distance
-            .cmp(&b.distance)
-            .then_with(|| a.command.cmp(&b.command))
-    });
-
-    // Return top 3 suggestions
-    suggestions.truncate(3);
-    suggestions
+    matches.best
 }
 
 pub fn find_similar_candidates(typo: &str, candidates: &[String]) -> Vec<CommandSuggestion> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut suggestions: Vec<CommandSuggestion> = Vec::new();
-
+    let Some(mut matches) = Suggestions::new(typo) else {
+        return Vec::new();
+    };
     for candidate in candidates {
-        push_candidate(typo, candidate, &mut seen, &mut suggestions);
+        matches.consider(candidate);
     }
-
-    suggestions.sort_by(|a, b| {
-        a.distance
-            .cmp(&b.distance)
-            .then_with(|| a.command.cmp(&b.command))
-    });
-    suggestions.truncate(3);
-    suggestions
+    matches.best
 }
 
-fn push_candidate(
-    typo: &str,
-    candidate: &str,
-    seen: &mut HashSet<String>,
-    suggestions: &mut Vec<CommandSuggestion>,
-) {
-    let typo_len = typo.len();
+const MAX_TYPO_BYTES: usize = 30;
+const MAX_SUGGESTIONS: usize = 3;
 
-    if !(2..=30).contains(&typo_len) || seen.contains(candidate) {
-        return;
+struct Suggestions {
+    needle: Vec<char>,
+    limit: usize,
+    best: Vec<CommandSuggestion>,
+}
+
+impl Suggestions {
+    fn new(typo: &str) -> Option<Self> {
+        // Keep the existing byte-based policy, including for Unicode input.
+        (2..=MAX_TYPO_BYTES).contains(&typo.len()).then(|| Self {
+            needle: typo.chars().collect(),
+            limit: (typo.len() * 30 / 100).max(2),
+            best: Vec::with_capacity(MAX_SUGGESTIONS),
+        })
     }
 
-    let max_distance = std::cmp::max(2, typo_len * 30 / 100);
-    let distance = levenshtein_distance(typo, candidate);
-    if distance <= max_distance && distance > 0 {
-        seen.insert(candidate.to_string());
-        suggestions.push(CommandSuggestion {
-            command: candidate.to_string(),
-            distance,
-        });
+    fn consider(&mut self, candidate: &str) {
+        let Some(distance) = self.distance(candidate) else {
+            return;
+        };
+        if distance == 0 {
+            return;
+        }
+        // A discarded name cannot re-enter the top three: its score is
+        // fixed and the worst retained score can only improve.
+        let Err(index) = self.best.binary_search_by(|item| {
+            (item.distance, item.command.as_str()).cmp(&(distance, candidate))
+        }) else {
+            return;
+        };
+        if index >= MAX_SUGGESTIONS {
+            return;
+        }
+        if self.best.len() == MAX_SUGGESTIONS {
+            self.best.pop();
+        }
+        self.best.insert(
+            index,
+            CommandSuggestion {
+                command: candidate.to_owned(),
+                distance,
+            },
+        );
+        if self.best.len() == MAX_SUGGESTIONS {
+            self.limit = self.best[MAX_SUGGESTIONS - 1].distance;
+        }
+    }
+
+    fn distance(&self, candidate: &str) -> Option<usize> {
+        let width = self.needle.len();
+        if candidate.chars().count().abs_diff(width) > self.limit {
+            return None;
+        }
+        // One column per Unicode scalar in the fixed, byte-limited typo.
+        let mut row = [0; MAX_TYPO_BYTES + 1];
+        for (index, cell) in row[..=width].iter_mut().enumerate() {
+            *cell = index;
+        }
+        for ch in candidate.chars() {
+            let mut diagonal = row[0];
+            row[0] += 1;
+            let mut minimum = row[0];
+            for (j, &wanted) in self.needle.iter().enumerate() {
+                let above = row[j + 1];
+                row[j + 1] = (above.min(row[j]) + 1).min(diagonal + usize::from(ch != wanted));
+                minimum = minimum.min(row[j + 1]);
+                diagonal = above;
+            }
+            // Every remaining edit path must pass through this row.
+            if minimum > self.limit {
+                return None;
+            }
+        }
+        (row[width] <= self.limit).then_some(row[width])
     }
 }
 
@@ -291,5 +326,81 @@ mod tests {
             suggestions.first().map(|item| item.command.as_str()),
             Some("build")
         );
+    }
+    #[test]
+    fn suggestions_match_full_distance_ordering_and_byte_limits() {
+        let mut names: Vec<String> = [
+            "",
+            "go",
+            "git",
+            "git",
+            "gitx",
+            "gi",
+            "a",
+            "🦀",
+            "🦀a",
+            "日本語",
+            "日本",
+            "語",
+            "日本語!",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        for len in 0..=40 {
+            names.push("x".repeat(len));
+            names.push("語".repeat(len));
+        }
+        let reversed: Vec<_> = names.iter().rev().cloned().collect();
+        for typo in [
+            "",
+            "x",
+            "gt",
+            "git",
+            "🦀",
+            "日本語",
+            &"x".repeat(30),
+            &"x".repeat(31),
+            &"語".repeat(10),
+            &"語".repeat(11),
+        ] {
+            let mut expected = Vec::new();
+            if (2..=30).contains(&typo.len()) {
+                for name in &names {
+                    let distance = levenshtein_distance(typo, name);
+                    if (1..=(typo.len() * 30 / 100).max(2)).contains(&distance) {
+                        expected.push((distance, name.as_str()));
+                    }
+                }
+            }
+            expected.sort_unstable();
+            expected.dedup();
+            expected.truncate(3);
+            for candidates in [&names, &reversed] {
+                let actual = find_similar_candidates(typo, candidates);
+                let keys: Vec<_> = actual
+                    .iter()
+                    .map(|s| (s.distance, s.command.as_str()))
+                    .collect();
+                assert_eq!(keys, expected, "{typo:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn path_and_builtins_share_three_distinct_winners() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["gix", "gia", ".gi", "gi", "giy"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("gib")).unwrap();
+        let path = dir.path().to_str().unwrap().to_owned();
+        let suggestions = find_similar_commands(
+            "git",
+            &[path.clone(), path],
+            &["giz".into(), "gix".into(), "git".into()],
+        );
+        let names: Vec<_> = suggestions.iter().map(|s| s.command.as_str()).collect();
+        assert_eq!(names, ["gi", "gia", "gix"]);
     }
 }

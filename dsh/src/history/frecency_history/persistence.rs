@@ -8,6 +8,9 @@ pub(super) struct DirectoryVisit {
     pub at: f64,
     pub context: Option<String>,
     pub half_life: f32,
+    // A script can commit this visit before its first query. Use the same
+    // epoch for undated rows whether the visit is still queued or saved.
+    pub legacy_since: Option<f64>,
 }
 
 pub(super) enum DirectoryChange {
@@ -55,13 +58,14 @@ fn write_changes(conn: &mut rusqlite::Connection, changes: &[DirectoryChange]) -
                 at,
                 context,
                 half_life,
+                legacy_since,
             }) => {
                 let previous = select
                     .query_row([path], |row| {
                         let last: f64 = row.get(2)?;
                         let absolute_last =
                             (last.is_finite() && last >= MIN_ABSOLUTE_ACCESS_TIME).then_some(last);
-                        decode_item(row, &store).map(|item| (item, absolute_last))
+                        decode_item(row, &store, *legacy_since).map(|item| (item, absolute_last))
                     })
                     .optional();
                 let previous = match previous {
@@ -127,12 +131,16 @@ fn write_changes(conn: &mut rusqlite::Connection, changes: &[DirectoryChange]) -
 
 /// Read every snapshot row as an item relative to `store`'s reference time.
 /// A row that cannot be decoded is skipped rather than failing the load.
-pub(super) fn read_snapshot_items(
+pub(super) fn read_snapshot(
     conn: &rusqlite::Connection,
-    store: &FrecencyStore,
-) -> rusqlite::Result<Vec<ItemStats>> {
+    mut store: FrecencyStore,
+    legacy_since: Option<f64>,
+) -> rusqlite::Result<FrecencyStore> {
+    if let Some(start) = legacy_since {
+        store.reference_time = start;
+    }
     let mut stmt = conn.prepare(SNAPSHOT_SELECT)?;
-    let rows = stmt.query_map([], |row| decode_item(row, store))?;
+    let rows = stmt.query_map([], |row| decode_item(row, &store, legacy_since))?;
 
     let mut items = Vec::new();
     for row in rows {
@@ -144,7 +152,12 @@ pub(super) fn read_snapshot_items(
             Err(err) => return Err(err),
         }
     }
-    Ok(items)
+    // INSERT OR REPLACE changes rowids. Restore the order required by
+    // get() and search_prefix_range() before applying any local visits.
+    items.sort_by(|a, b| a.item.cmp(&b.item));
+    store.size = items.len();
+    store.items = items;
+    Ok(store)
 }
 
 // A malformed cache row can be rebuilt on its next visit. Operational
@@ -160,7 +173,11 @@ fn invalid_snapshot_value(err: &rusqlite::Error) -> bool {
     )
 }
 
-fn decode_item(row: &rusqlite::Row<'_>, store: &FrecencyStore) -> rusqlite::Result<ItemStats> {
+fn decode_item(
+    row: &rusqlite::Row<'_>,
+    store: &FrecencyStore,
+    legacy_since: Option<f64>,
+) -> rusqlite::Result<ItemStats> {
     // `last_accessed` is REAL in practice despite the INTEGER column
     // affinity; reading it as f64 accepts both storage classes.
     let path: String = row.get(0)?;
@@ -193,7 +210,9 @@ fn decode_item(row: &rusqlite::Row<'_>, store: &FrecencyStore) -> rusqlite::Resu
         score.min(access_count.max(1) as f32)
     };
     let score_time: Option<f64> = row.get(6)?;
-    let elapsed = score_time.map_or(0.0, |at| (dsh_frecency::current_time_secs() - at).max(0.0));
+    let elapsed = score_time
+        .or(legacy_since)
+        .map_or(0.0, |at| (dsh_frecency::current_time_secs() - at).max(0.0));
     item.set_frecency(score * (-elapsed as f32 / half_life).exp2());
     Ok(item)
 }

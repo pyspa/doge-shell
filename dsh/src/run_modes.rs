@@ -197,17 +197,23 @@ pub(crate) async fn run_with_cli(invocation: Invocation) -> ExitCode {
         ));
         shell.path_history = Some(path_history.clone());
 
-        let load_directory_history =
-            move || match crate::history::FrecencyHistory::from_file("dsh_directory_history") {
-                Ok(mut history) => {
-                    history.start_background_writer();
-                    path_history.lock().install_startup_history(history);
-                }
-                Err(e) => {
-                    path_history.lock().end_startup_initialization();
-                    tracing::warn!("Failed to load directory history: {}", e);
-                }
-            };
+        let open_history = if interactive_input {
+            crate::history::FrecencyHistory::from_file
+        } else {
+            // Bind the database synchronously, but defer reading and sorting
+            // the saved paths until a script actually queries them.
+            crate::history::FrecencyHistory::for_script
+        };
+        let load_directory_history = move || match open_history("dsh_directory_history") {
+            Ok(mut history) => {
+                history.start_background_writer();
+                path_history.lock().install_startup_history(history);
+            }
+            Err(e) => {
+                path_history.lock().end_startup_initialization();
+                tracing::warn!("Failed to load directory history: {}", e);
+            }
+        };
         if interactive_input {
             startup_tasks.push_loader(std::thread::spawn(load_directory_history));
         } else {

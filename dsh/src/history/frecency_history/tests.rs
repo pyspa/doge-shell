@@ -46,6 +46,7 @@ fn startup_visits_merge_with_the_snapshot_and_persist_once() {
         at,
         context: Some("early-context".into()),
         half_life: live.store.as_ref().unwrap().half_life,
+        legacy_since: None,
     });
     live.save_background();
     assert!(live.prune().is_err());
@@ -388,4 +389,174 @@ fn visiting_a_saturated_legacy_row_preserves_count_and_updates_context() {
     let saved = item(&history, "/full").unwrap();
     assert_eq!(saved.num_accesses(), i32::MAX);
     assert_eq!(saved.context, expected_context);
+}
+
+#[test]
+fn scripts_load_saved_paths_only_on_query_and_count_each_visit_once() {
+    let (_dir, db) = temp_db();
+    let mut other = FrecencyHistory::from_db(db.clone()).unwrap();
+    other.write_history("/shared").unwrap();
+    other.write_history("/saved").unwrap();
+    let mut live = FrecencyHistory::deferred_from_db(db.clone());
+    live.write_history("/shared").unwrap();
+    assert!(live.deferred.as_ref().unwrap().get().is_none());
+    assert!(item(&live, "/saved").is_none());
+    other.write_history("/other-session").unwrap();
+    live.add("/shared");
+    assert_eq!(live.search_recent_prefix("/sav").as_deref(), Some("/saved"));
+    let entries = live.sorted(&SortMethod::Recent);
+    assert_eq!(entries.len(), 3);
+    let shared = entries.iter().find(|e| e.item == "/shared").unwrap();
+    assert_eq!(shared.num_accesses(), 3);
+    live.add("/shared");
+    assert!(live.deferred.is_none());
+    assert_eq!(item(&live, "/shared").unwrap().num_accesses(), 4);
+    live.save().unwrap();
+    live.reload().unwrap();
+    assert_eq!(item(&live, "/shared").unwrap().num_accesses(), 4);
+    assert!(item(&live, "/other-session").is_some());
+}
+
+#[test]
+fn script_query_observes_an_in_flight_visit_once() {
+    let (_dir, db) = temp_db();
+    let mut history = FrecencyHistory::deferred_from_db(db);
+    history.start_background_writer();
+    history.add("/pending");
+    history.save_background();
+    assert_eq!(history.sorted(&SortMethod::Recent)[0].num_accesses(), 1);
+    history.reload().unwrap();
+    assert!(history.deferred.is_none());
+    assert_eq!(item(&history, "/pending").unwrap().num_accesses(), 1);
+}
+
+#[test]
+fn script_query_includes_failed_writes_without_consuming_the_retry_queue() {
+    let (_dir, db) = temp_db();
+    let mut history = FrecencyHistory::deferred_from_db(db.clone());
+    db.get_connection()
+        .execute_batch(
+            "CREATE TRIGGER reject BEFORE INSERT ON directory_visits
+         BEGIN SELECT RAISE(ABORT, 'visit rejected'); END;",
+        )
+        .unwrap();
+    assert!(history.write_history("/retry").is_err());
+    assert_eq!(history.search_prefix("/ret").as_deref(), Some("/retry"));
+    assert_eq!(history.pending.lock().len(), 1);
+    db.get_connection()
+        .execute_batch("DROP TRIGGER reject")
+        .unwrap();
+    history.save().unwrap();
+    let saved = FrecencyHistory::from_db(db).unwrap();
+    assert_eq!(item(&saved, "/retry").unwrap().num_accesses(), 1);
+}
+
+#[test]
+fn script_prune_loads_saved_paths_before_removing_stale_entries() {
+    let (dir, db) = temp_db();
+    let existing = dir.path().to_str().unwrap();
+    let missing = dir.path().join("removed");
+    let mut first = FrecencyHistory::from_db(db.clone()).unwrap();
+    first.add(existing);
+    first.write_history(missing.to_str().unwrap()).unwrap();
+    let mut live = FrecencyHistory::deferred_from_db(db.clone());
+    live.prune().unwrap();
+    assert_eq!(snapshot_paths(&db), vec![existing]);
+    assert!(item(&live, existing).is_some());
+}
+
+#[test]
+fn deferred_legacy_rows_keep_the_session_epoch_and_do_not_hide_new_visits() {
+    let (_dir, db) = temp_db();
+    db.get_connection()
+        .execute_batch(
+            "INSERT INTO directory_snapshot
+        (path, score, last_accessed, access_count, half_life, context)
+        VALUES ('/old', 1, 1, 1, 43200, 'old'), ('/visited', 1, 1, 1, 43200, 'old')",
+        )
+        .unwrap();
+    let start = dsh_frecency::current_time_secs() - 60.0;
+    let mut live = FrecencyHistory::script_at(db, start);
+    let half_life = live.store.as_ref().unwrap().half_life;
+    live.record_visit(DirectoryVisit {
+        path: "/visited".into(),
+        at: start + 30.0,
+        context: Some("new".into()),
+        half_life,
+        legacy_since: Some(start),
+    });
+    let recent = live.sorted(&SortMethod::Recent);
+    assert_eq!(recent[0].item, "/visited");
+    assert_eq!(recent[0].context.as_deref(), Some("new"));
+    assert_eq!(recent[1].last_accessed_time(), start);
+}
+
+#[test]
+fn script_decays_undated_scores_from_session_start_before_ranking() {
+    let (_dir, db) = temp_db();
+    let start = dsh_frecency::current_time_secs() - 43200.0;
+    let live = FrecencyHistory::script_at(db.clone(), start);
+    db.get_connection()
+        .execute(
+            "INSERT INTO directory_snapshot
+         (path, score, last_accessed, access_count, half_life, score_time)
+         VALUES ('/path/legacy', 1, 1, 1, 43200, NULL),
+                ('/path/dated', 1.5, ?1, 2, 43200, ?1)",
+            [start],
+        )
+        .unwrap();
+    assert_eq!(
+        live.search_prefix_with_context("/path/", None).as_deref(),
+        Some("/path/dated")
+    );
+    let ranked = live.sorted(&SortMethod::Frecent);
+    assert!((ranked[0].get_frecency() - 0.75).abs() < 0.01);
+    assert!((ranked[1].get_frecency() - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn script_legacy_score_is_independent_of_the_writer_schedule() {
+    for saved in [false, true] {
+        let (_dir, db) = temp_db();
+        db.get_connection()
+            .execute(
+                "INSERT INTO directory_snapshot
+             (path, score, last_accessed, access_count, half_life, score_time)
+             VALUES ('/visited', 1, 1, 1, 43200, NULL)",
+                [],
+            )
+            .unwrap();
+        let mut live = FrecencyHistory::script_at(db, dsh_frecency::current_time_secs() - 43200.0);
+        live.add("/visited");
+        if saved {
+            live.save().unwrap();
+        }
+        let ranked = live.sorted(&SortMethod::Frecent);
+        assert_eq!(ranked[0].num_accesses(), 2);
+        assert!((ranked[0].get_frecency() - 1.5).abs() < 0.01);
+        live.reload().unwrap();
+        assert!((score(&live, "/visited") - 1.5).abs() < 0.01);
+    }
+}
+
+#[test]
+fn script_legacy_epoch_survives_snapshot_promotion_and_reload() {
+    let (_dir, db) = temp_db();
+    db.get_connection()
+        .execute_batch(
+            "INSERT INTO directory_snapshot
+         (path, score, last_accessed, access_count, half_life, score_time)
+         VALUES ('/a', 1, 1, 1, 43200, NULL), ('/b', 1, 1, 1, 43200, NULL),
+                ('/c', 1, 1, 1, 43200, NULL)",
+        )
+        .unwrap();
+    let mut live = FrecencyHistory::script_at(db, dsh_frecency::current_time_secs() - 43200.0);
+    assert_eq!(live.sorted(&SortMethod::Frecent).len(), 3);
+    live.add("/a");
+    live.add("/b");
+    live.save().unwrap();
+    live.reload().unwrap();
+    assert!((score(&live, "/a") - 1.5).abs() < 0.01);
+    assert!((score(&live, "/b") - 1.5).abs() < 0.01);
+    assert!((score(&live, "/c") - 0.5).abs() < 0.01);
 }

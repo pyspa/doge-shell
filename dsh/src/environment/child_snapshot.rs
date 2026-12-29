@@ -78,7 +78,7 @@ impl ChildShellSnapshot {
             last_async_pid: env.last_async_pid,
             variables: env.variable_state.variables.clone(),
             exported_vars: env.variable_state.exported_vars.clone(),
-            aliases: env.variable_state.alias.clone(),
+            aliases: env.variable_state.alias.snapshot(),
             abbreviations: env.variable_state.abbreviations.clone(),
             command_abbreviations: env.variable_state.command_abbreviations.clone(),
             paths: env.variable_state.paths.clone(),
@@ -101,7 +101,7 @@ impl ChildShellSnapshot {
         env.last_async_pid = self.last_async_pid;
         env.variable_state.variables = self.variables.clone();
         env.variable_state.exported_vars = self.exported_vars.clone();
-        env.variable_state.alias = self.aliases.clone();
+        env.variable_state.alias.replace(self.aliases.clone());
         env.variable_state.abbreviations = self.abbreviations.clone();
         env.variable_state.command_abbreviations = self.command_abbreviations.clone();
         env.variable_state.paths = self.paths.clone();

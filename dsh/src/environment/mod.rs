@@ -59,7 +59,7 @@ pub trait ChangePwdHook: Send + Sync {
 
 /// Shell environment configuration and state.
 pub(crate) struct VariableState {
-    pub(crate) alias: HashMap<String, String>,
+    pub(crate) alias: variables::Aliases,
     pub(crate) abbreviations: HashMap<String, String>,
     pub(crate) command_abbreviations: HashMap<String, HashMap<String, String>>,
     pub(crate) command_ledger_mode: CommandLedgerMode,
@@ -310,7 +310,7 @@ impl Environment {
             last_exit_status: 0,
             last_async_pid: None,
             variable_state: VariableState {
-                alias: HashMap::new(),
+                alias: variables::Aliases::default(),
                 abbreviations: HashMap::new(),
                 command_abbreviations: HashMap::new(),
                 command_ledger_mode: CommandLedgerMode::Off,

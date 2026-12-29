@@ -140,8 +140,8 @@ impl CandidateBatch {
 struct ParsedCommandLineCache {
     input: String,
     cursor_pos: usize,
-    alias_signature: u64,
-    parsed: ParsedCommandLine,
+    alias_generation: u64,
+    parsed: Arc<ParsedCommandLine>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,14 +331,17 @@ impl IntegratedCompletionEngine {
         Ok(())
     }
 
-    /// Convert ParsedCommand to ParsedCommandLine for dynamic completion
-    fn convert_to_parsed_command_line(&self, input: &str, cursor_pos: usize) -> ParsedCommandLine {
-        let alias_signature =
-            aliases::alias_signature(&self.environment.read().variable_state.alias);
+    /// Share the normalized parse across history, ghost and filesystem lookups.
+    fn convert_to_parsed_command_line(
+        &self,
+        input: &str,
+        cursor_pos: usize,
+    ) -> Arc<ParsedCommandLine> {
+        let alias_generation = self.environment.read().variable_state.alias.generation();
         if let Some(cached) = self.parsed_cache.read().as_ref()
             && cached.input == input
             && cached.cursor_pos == cursor_pos
-            && cached.alias_signature == alias_signature
+            && cached.alias_generation == alias_generation
         {
             return cached.parsed.clone();
         }
@@ -347,10 +350,11 @@ impl IntegratedCompletionEngine {
         let mut parsed = self.parser.parse(input, cursor_byte);
         self.normalize_parsed_command_line(&mut parsed);
 
+        let parsed = Arc::new(parsed);
         *self.parsed_cache.write() = Some(ParsedCommandLineCache {
             input: input.to_string(),
             cursor_pos,
-            alias_signature,
+            alias_generation,
             parsed: parsed.clone(),
         });
 

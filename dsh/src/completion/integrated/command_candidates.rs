@@ -50,7 +50,11 @@ impl IntegratedCompletionEngine {
             crate::completion::generators::system::system_command_cache_revision().hash(&mut scope);
         }
         environment.lookup_variable("HOME").hash(&mut scope);
-        aliases::alias_signature(&environment.variable_state.alias).hash(&mut scope);
+        environment
+            .variable_state
+            .alias
+            .generation()
+            .hash(&mut scope);
         if !current_dir.is_absolute() {
             std::env::current_dir().ok().hash(&mut scope);
         }

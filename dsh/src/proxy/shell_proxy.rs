@@ -248,7 +248,7 @@ impl ShellProxy for Shell {
 
     fn list_aliases(&mut self) -> std::collections::HashMap<String, String> {
         debug!("Listing all aliases");
-        self.environment.read().variable_state.alias.clone()
+        self.environment.read().variable_state.alias.snapshot()
     }
 
     fn add_abbr(&mut self, name: String, expansion: String) {

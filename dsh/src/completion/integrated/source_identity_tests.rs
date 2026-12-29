@@ -19,7 +19,10 @@ fn engine() -> IntegratedCompletionEngine {
     engine
 }
 
-fn at(engine: &IntegratedCompletionEngine, marked: &str) -> (String, usize, ParsedCommandLine) {
+fn at(
+    engine: &IntegratedCompletionEngine,
+    marked: &str,
+) -> (String, usize, Arc<ParsedCommandLine>) {
     let cursor = marked[..marked.find('§').unwrap()].chars().count();
     let input = marked.replace('§', "");
     let parsed = engine.convert_to_parsed_command_line(&input, cursor);
@@ -375,7 +378,7 @@ fn ordinary_fd_prefixes_follow_doge_execution_argv0() {
         assert_eq!(parsed.command, command.as_str(), "{marked}: {parsed:?}");
     }
     let (_, _, parsed) = at(&engine, "2>& 1 git che§");
-    assert!(parsed.source.unwrap().suppressed);
+    assert!(parsed.source.as_ref().unwrap().suppressed);
 }
 
 #[test]

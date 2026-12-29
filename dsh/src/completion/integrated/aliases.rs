@@ -2,15 +2,6 @@
 //! then parse its effective source so fixed arguments keep their positions.
 //! Editor replacement and external-provider input remain the original request.
 use super::*;
-use std::hash::{Hash, Hasher};
-
-pub(super) fn alias_signature(aliases: &HashMap<String, String>) -> u64 {
-    let mut entries: Vec<_> = aliases.iter().collect();
-    entries.sort_unstable_by_key(|(name, _)| *name);
-    let mut state = std::collections::hash_map::DefaultHasher::new();
-    entries.hash(&mut state);
-    state.finish()
-}
 
 impl IntegratedCompletionEngine {
     pub(super) fn expand_completion_alias(&self, parsed: &mut ParsedCommandLine) {

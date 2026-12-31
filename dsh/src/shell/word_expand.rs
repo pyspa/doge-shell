@@ -13,6 +13,7 @@
 //! the same outer stream; the operand is expanded lazily only when the state
 //! matrix selects it.
 
+mod braces;
 mod dry;
 mod redirect;
 mod segments;
@@ -27,7 +28,7 @@ pub(crate) use segments::{
 use segments::{finish_split_fields, resolve_ifs};
 
 use super::authorize::ConfirmFn;
-use super::field_split::{ExpandedSegment, PatternKind, split_segments};
+use super::field_split::{ExpandedSegment, PatternKind};
 use super::plan::{PlannedSubstitutionKind, PlannedWord, QuoteMode, WordPart};
 use super::process_substitution::{ExecutionResources, start_process_substitution};
 use super::substitution::capture_subshell_plan_stdout;
@@ -171,7 +172,7 @@ pub async fn expand_argument_word(
     let segments =
         expand_word_segments(shell, ctx, word, confirm, resources, trace, context).await?;
     debug_assert!(context.do_field_split());
-    let split = split_segments(&segments, &ifs);
+    let split = braces::split_argument_fields(&segments, &ifs);
     let cwd = cwd_for_expansion();
     finish_split_fields(&split, &cwd)
 }

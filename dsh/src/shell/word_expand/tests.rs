@@ -45,6 +45,24 @@ async fn quoted_empty_variable_keeps_one_empty_field() {
 }
 
 #[tokio::test]
+async fn brace_choices_preserve_positional_boundaries_in_preview_and_execution() {
+    let env = crate::environment::Environment::new();
+    env.write().invocation.positional = vec!["one two".into(), "".into(), "three".into()];
+    env.write().set_shell_var("items".into(), "a,b c}".into());
+    env.write().unset_shell_var("IFS");
+    let mut shell = Shell::new(env.clone());
+    let input = r#"echo pre{$items,"$@"}post"#;
+    let plan = super::super::parse::parse_execution_plan(input, env).unwrap();
+    let word = &plan.lists[0].jobs[0].stages[0].argv[1];
+    let expected = ["prea,b", "c}post", "preone two", "", "threepost"];
+    assert_eq!(
+        dry_expand_argument_word(word, &shell, &cwd_for_expansion()),
+        expected
+    );
+    assert_eq!(expand_single_arg(&mut shell, input).await, expected);
+}
+
+#[tokio::test]
 async fn unset_variable_expands_to_empty_not_literal() {
     let env = crate::environment::Environment::new();
     let mut shell = Shell::new(env);

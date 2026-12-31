@@ -244,7 +244,9 @@ fn every_hand_dispatched_git_argument_case_matches_the_declared_json_provider() 
 #[tokio::test]
 async fn skill_subcommands_complete_project_skill_names() {
     let dir = tempdir().unwrap();
-    let root = dir.path();
+    // Leave an unmarked parent between the project and any TMPDIR markers
+    // so workspace discovery stops at this project's skills.
+    let root = dir.path().join("project");
     fs::create_dir_all(root.join(".git")).unwrap();
     let skill = root.join(".dogesh/skills/deploy-staging");
     fs::create_dir_all(&skill).unwrap();
@@ -267,11 +269,11 @@ async fn skill_subcommands_complete_project_skill_names() {
         "skill pin ",
         "skill unpin ",
     ] {
-        wait_for_candidate(&engine, line, root, "deploy-staging").await;
+        wait_for_candidate(&engine, line, &root, "deploy-staging").await;
     }
 
     // Not every argument position: `skill list` takes none.
-    let listed = engine.complete("skill list ", 11, root, 50, None).await;
+    let listed = engine.complete("skill list ", 11, &root, 50, None).await;
     assert!(
         !listed
             .candidates

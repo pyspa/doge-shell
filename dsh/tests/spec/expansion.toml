@@ -1226,3 +1226,63 @@ script = '''printf '<%s>\n' "${DSH_MISSING:-$<(true)}" "${DSH_MISSING:-prefix$>(
 status = 0
 stdout_exact = "<$<(true)>\n<prefix$>(true)>\n"
 stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-choices-split-independently"
+class = "bash"
+mode = "command"
+script = '''
+items='red blue'
+printf '<%s>\n' pre{one,${items}}end {x,y}$items ${items}{1,2} {a,{b,$items}} {a,"$items"}
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<preoneend>\n<prered>\n<blueend>\n<xred>\n<blue>\n<yred>\n<blue>\n<red>\n<blue1>\n<red>\n<blue2>\n<a>\n<b>\n<red>\n<blue>\n<a>\n<red blue>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-empty-choices-respect-quoting"
+class = "bash"
+mode = "command"
+script = '''
+empty=
+printf '<%s>\n' L {,} {a,$empty} {"",b} {c,"$empty"} {,}z R
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<L>\n<a>\n<>\n<b>\n<c>\n<>\n<z>\n<z>\n<R>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-choices-custom-ifs-and-globs"
+class = "dogesh"
+mode = "command"
+script = '''
+touch 1.txt 2.txt
+IFS=:
+items='a::b,c:*.txt'
+printf '<%s>\n' 文{a\,b,$items} {x,$(echo mark >> calls; printf '1:2')}{a,b}
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<文a,b>\n<文a>\n<>\n<b,c>\n<1.txt>\n<2.txt>\n<xa>\n<xb>\n<1>\n<2a>\n<1>\n<2b>\n"
+stderr_exact = ""
+files = [{ path = "calls", content_exact = "mark\n" }]
+
+[[case]]
+id = "expansion.glob-sorts-complete-pathnames-per-choice"
+class = "bash"
+mode = "command"
+script = '''
+mkdir src src-test src.old
+touch src/a src-test/a src.old/a
+printf '<%s>\n' src*/a src*/ {src,src-test}/*
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<src-test/a>\n<src.old/a>\n<src/a>\n<src-test/>\n<src.old/>\n<src/>\n<src/a>\n<src-test/a>\n"
+stderr_exact = ""

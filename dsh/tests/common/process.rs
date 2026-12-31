@@ -566,7 +566,7 @@ where
 /// Finish spawning `command` exactly the way [`spawn_dsh_unlocked`] does:
 /// isolated dirs, deterministic env, captured stdio, own process group,
 /// bounded-wait RAII handle.
-fn spawn_child(mut command: Command, input: Option<&str>) -> DshTestProcess {
+pub(crate) fn spawn_child(mut command: Command, input: Option<&str>) -> DshTestProcess {
     let temp = TempDir::new().expect("failed to create isolated dsh test directory");
     let workdir = temp.path().join("work");
     std::fs::create_dir_all(&workdir).expect("create isolated contract cwd");

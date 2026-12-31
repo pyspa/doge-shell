@@ -173,7 +173,7 @@ fn cargo_test_bin_dir(current: &std::path::Path) -> Option<&std::path::Path> {
         return dir.parent();
     }
     // New Cargo layout: <profile>/build/<package>/<hash>/out/<test>.
-    if dir.file_name()? == "out" {
+    if cfg!(test) && dir.file_name()? == "out" {
         let build = dir.parent()?.parent()?.parent()?;
         if build.file_name()? == "build" {
             return build.parent();

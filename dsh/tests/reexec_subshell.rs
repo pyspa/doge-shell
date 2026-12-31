@@ -26,6 +26,28 @@ fn run_full(command: &str) -> (String, String, std::process::ExitStatus) {
 }
 
 #[test]
+fn installed_shell_under_build_out_reexecutes_itself() {
+    let _guard = common::serial_guard();
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_dogesh"));
+    // Keep the hard link on the same filesystem as the built executable.
+    let profile = tempfile::tempdir_in(binary.parent().unwrap()).unwrap();
+    let out = profile.path().join("build/package/hash/out");
+    fs::create_dir_all(&out).unwrap();
+    let installed = out.join("dogesh");
+    fs::hard_link(binary, &installed).unwrap();
+
+    let mut command = std::process::Command::new(installed);
+    command
+        .env_remove("DOGESH_HELPER_BIN")
+        .args(["-c", "(echo ready)"]);
+    let output = common::process::spawn_child(command, None)
+        .wait(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"ready\n");
+}
+
+#[test]
 fn command_substitution_does_not_move_parent_cwd() {
     let dir = tempfile::tempdir().expect("tempdir");
     let target = dir.path().to_string_lossy().to_string();

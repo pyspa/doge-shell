@@ -4,12 +4,14 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
-/// Expand the leftmost complete brace list. An unmatched opener is literal
+/// Find the leftmost complete brace list. An unmatched opener is literal
 /// text and must not hide a later list, e.g. "log-{date-{a,b}.txt".
-pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
+/// Positions may be byte offsets or (segment, byte) pairs for argument words.
+pub(crate) fn first_brace_list<I: Ord>(
+    mut chars: impl Iterator<Item = (I, char)>,
+) -> Option<(I, Vec<I>, I)> {
     let mut stack = Vec::new();
     let mut selected = None;
-    let mut chars = pattern.char_indices();
     while let Some((i, ch)) = chars.next() {
         match ch {
             '\\' => {
@@ -40,7 +42,11 @@ pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
         }
     }
 
-    let Some((start, commas, end)) = selected else {
+    selected
+}
+
+pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
+    let Some((start, commas, end)) = first_brace_list(pattern.char_indices()) else {
         return vec![pattern.to_owned()];
     };
     let prefix = &pattern[..start];
@@ -148,6 +154,7 @@ pub(crate) fn expand_glob_pattern(
                     debug!("dsh: no matches for wildcard '{}'", body);
                     out.push(pat);
                 } else {
+                    let mut names = Vec::with_capacity(paths.len());
                     for path in paths {
                         debug!("glob match {}", path.display());
                         // Relative patterns stay relative so the argv the user
@@ -169,11 +176,16 @@ pub(crate) fn expand_glob_pattern(
                             display_string.insert_str(0, "./");
                         }
                         display_string.push_str(suffix);
-                        // Callers unescape every result to turn a no-match
-                        // pattern back into text; escape real names first so
-                        // a file called `a\*b` survives that round trip.
-                        out.push(escape_glob_metacharacters(&display_string));
+                        names.push(display_string);
                     }
+                    // Compare complete spellings, including a trailing slash.
+                    // Path ordering compares components, putting src/a before
+                    // src-test/a. Keep separate brace choices in source order.
+                    names.sort_unstable();
+                    names.dedup();
+                    // Callers unescape even actual matches, so protect
+                    // literal backslashes in names such as `a\*b`.
+                    out.extend(names.iter().map(|name| escape_glob_metacharacters(name)));
                 }
             }
             Err(err) => {
@@ -239,8 +251,6 @@ fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
             break;
         }
     }
-    paths.sort();
-    paths.dedup();
     Ok(paths)
 }
 

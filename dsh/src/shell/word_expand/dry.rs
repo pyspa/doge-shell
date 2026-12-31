@@ -6,7 +6,7 @@ use super::{
 };
 use crate::parser::expansion::escape_glob_metacharacters;
 use crate::shell::expansion_host::ExpansionHost;
-use crate::shell::field_split::{ExpandedSegment, PatternKind, split_segments};
+use crate::shell::field_split::{ExpandedSegment, PatternKind};
 use crate::shell::plan::{
     PlannedSubstitutionKind, PlannedWord, ProcessSubstitutionDirection, QuoteMode, WordPart,
 };
@@ -88,7 +88,7 @@ pub(crate) fn try_dry_expand_argument_word(
         first_part = false;
     }
     debug_assert!(context.do_field_split());
-    finish_split_fields(&split_segments(&segments, &ifs), cwd)
+    finish_split_fields(&super::braces::split_argument_fields(&segments, &ifs), cwd)
 }
 
 /// Read-only scalar expansion for safety preflight.

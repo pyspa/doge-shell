@@ -46,8 +46,12 @@ The shell also supports redirection, command substitution, process
 substitution (`<(...)` and `>(...)`) and integer arithmetic in `$((...))`.
 
 Brace lists expand from left to right. For example, `log-{a,"b,c"}.txt`
-produces `log-a.txt` and `log-b,c.txt`. Quote variables inside a list, as
-in `log-{today,"$label"}.txt`, to keep spaces together during field splitting.
+produces `log-a.txt` and `log-b,c.txt`. Each choice splits into arguments
+independently. With `items='red blue'`, `{green,$items}` gives three arguments
+and `{green,"$items"}` gives two. An empty choice in `{a,}` adds no argument,
+while `{a,""}` passes an empty second argument. The shell evaluates each
+command substitution once and reuses its output across choices.
+Wildcard matches sort by the full pathname within each choice.
 An unmatched `{` stays literal and leaves later lists active. A redirect
 such as `> log-{a,b}.txt` fails before opening either file. To use the
 literal filename, write `> 'log-{a,b}.txt'`.

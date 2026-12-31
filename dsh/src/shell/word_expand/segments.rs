@@ -1,7 +1,7 @@
 //! Segment provenance, quote protection, IFS lookup, and pathname expansion.
 
 use crate::parser::expansion::{
-    escape_brace_metacharacters, escape_glob_metacharacters, expand_braces, expand_glob_pattern,
+    escape_brace_metacharacters, escape_glob_metacharacters, expand_glob_pattern,
     unescape_glob_metacharacters,
 };
 use crate::shell::expansion_host::ExpansionHost;
@@ -236,12 +236,8 @@ pub(super) fn finish_split_fields(
             out.push(field.text.clone());
             continue;
         }
-        for expanded in expand_braces(&field.pattern) {
-            // `expand_glob_pattern` braces again harmlessly; unescape turns
-            // a no-match pattern back into its literal view.
-            for matched in expand_glob_pattern(&expanded, cwd)? {
-                out.push(unescape_glob_metacharacters(&matched));
-            }
+        for matched in expand_glob_pattern(&field.pattern, cwd)? {
+            out.push(unescape_glob_metacharacters(&matched));
         }
     }
     Ok(out)

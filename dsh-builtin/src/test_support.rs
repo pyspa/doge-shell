@@ -716,23 +716,6 @@ impl crate::shell_capabilities::CronToolHost for TestShellProxy {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mutations_fail_closed_until_enabled() {
-        let mut proxy = TestShellProxy::default();
-        let pid = nix::unistd::getpid();
-        let ctx = Context::new_safe(pid, pid, false);
-
-        assert!(proxy.changepwd("/tmp").is_err());
-        assert!(proxy.dispatch(&ctx, "sh", Vec::new()).is_err());
-        assert!(proxy.changed_to.is_none());
-        assert!(proxy.dispatched.is_empty());
-    }
-}
-
 /// Restores one process-global variable on drop, for tests that plant a
 /// stale process-only value to prove a runtime consumer ignores it.
 ///
@@ -910,5 +893,22 @@ pub(crate) fn test_runtime(
 impl crate::shell_capabilities::EffectiveConfigCapability for TestShellProxy {
     fn effective_config(&self) -> Option<crate::effective_config::EffectiveConfig> {
         self.effective_config
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutations_fail_closed_until_enabled() {
+        let mut proxy = TestShellProxy::default();
+        let pid = nix::unistd::getpid();
+        let ctx = Context::new_safe(pid, pid, false);
+
+        assert!(proxy.changepwd("/tmp").is_err());
+        assert!(proxy.dispatch(&ctx, "sh", Vec::new()).is_err());
+        assert!(proxy.changed_to.is_none());
+        assert!(proxy.dispatched.is_empty());
     }
 }

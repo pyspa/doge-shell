@@ -70,6 +70,7 @@ pub enum KeyAction {
 
     // Command Palette
     OpenCommandPalette,
+    ChangeToFileDirectory,
     StashInput,
     RestoreInput,
     /// Browse this session's command blocks with their captured output.
@@ -297,6 +298,7 @@ pub fn determine_key_action(key: &KeyEvent, ctx: &KeyContext) -> KeyAction {
 
         // Alt+x: Command Palette
         (KeyCode::Char('x'), ALT) => KeyAction::OpenCommandPalette,
+        (KeyCode::Char('o'), ALT) => KeyAction::ChangeToFileDirectory,
 
         // Move to line start/end
         (KeyCode::Char('a'), CTRL) => KeyAction::CursorToBegin,

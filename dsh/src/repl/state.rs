@@ -60,6 +60,7 @@ pub enum ShellEvent {
 
 #[derive(Debug)]
 pub enum InteractiveAction {
+    ChangeDirectory(String),
     Patch {
         backspace_count: usize,
         text: String,
@@ -72,13 +73,17 @@ pub enum InteractiveAction {
         text: String,
     },
     /// Replace the draft, including the prefix already entered at continuation prompts.
-    ReplaceLogicalInput { text: String },
+    ReplaceLogicalInput {
+        text: String,
+    },
     /// Replace the buffer and run it immediately.
     ///
     /// A `RunInteractive` closure is synchronous and cannot execute anything
     /// itself, so a full-screen UI that wants to act — re-run a block, `cd` to
     /// where it ran, ask the AI to explain it — hands the command back this way.
-    ReplaceAllAndExecute { text: String },
+    ReplaceAllAndExecute {
+        text: String,
+    },
 }
 
 pub enum ReplControlFlow {

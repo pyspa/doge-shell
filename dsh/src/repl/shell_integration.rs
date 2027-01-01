@@ -21,23 +21,41 @@ pub(crate) fn fresh_prompt(cwd: Option<&str>, hostname: Option<&str>) -> Vec<u8>
 }
 
 fn fresh_prompt_for(protocol: Protocol, cwd: Option<&str>, hostname: Option<&str>) -> Vec<u8> {
+    let mut value = match protocol {
+        Protocol::VsCode => b"\x1b]633;A\x1b\\".to_vec(),
+        Protocol::Standard => b"\x1b]133;A\x1b\\".to_vec(),
+    };
+    if let Some(cwd) = cwd {
+        extend_cwd(&mut value, protocol, cwd, hostname);
+    }
+    if protocol == Protocol::VsCode {
+        extend_osc633_property(&mut value, "HasRichCommandDetection", "True");
+    }
+    value
+}
+
+/// Notify the terminal during an existing draft without opening a prompt block.
+pub(crate) fn cwd_changed(cwd: &str) -> Vec<u8> {
+    let hostname = nix::unistd::gethostname().ok();
+    let mut value = Vec::new();
+    extend_cwd(
+        &mut value,
+        current_protocol(),
+        cwd,
+        hostname.as_deref().and_then(|s| s.to_str()),
+    );
+    value
+}
+
+fn extend_cwd(value: &mut Vec<u8>, protocol: Protocol, cwd: &str, hostname: Option<&str>) {
     match protocol {
-        Protocol::VsCode => {
-            let mut value = b"\x1b]633;A\x1b\\".to_vec();
-            if let Some(cwd) = cwd {
-                extend_osc633_property(&mut value, "Cwd", cwd);
-            }
-            extend_osc633_property(&mut value, "HasRichCommandDetection", "True");
-            value
-        }
+        Protocol::VsCode => extend_osc633_property(value, "Cwd", cwd),
         Protocol::Standard => {
-            let mut value = b"\x1b]133;A\x1b\\".to_vec();
-            if let (Some(cwd), Some(hostname)) = (cwd, hostname) {
+            if let Some(hostname) = hostname {
                 let hostname = encode_file_uri_component(hostname, false);
                 let cwd = encode_file_uri_component(cwd, true);
                 value.extend_from_slice(format!("\x1b]7;file://{hostname}{cwd}\x1b\\").as_bytes());
             }
-            value
         }
     }
 }
@@ -130,6 +148,13 @@ fn escape_osc633(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vscode_draft_directory_change_is_only_a_cwd_property() {
+        let mut bytes = Vec::new();
+        extend_cwd(&mut bytes, Protocol::VsCode, "/a b;c", None);
+        assert_eq!(bytes, b"\x1b]633;P;Cwd=/a\\x20b\\x3Bc\x1b\\");
+    }
 
     #[test]
     fn vscode_markers_form_a_complete_command_lifecycle() {

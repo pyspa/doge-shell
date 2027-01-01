@@ -49,6 +49,7 @@ pub(crate) const ACTIONS: &[(&str, KeyAction)] = &[
     ("execute-background", KeyAction::ExecuteBackground),
     ("eof", KeyAction::Eof),
     ("resume-last-job", KeyAction::ResumeLastJob),
+    ("change-to-file-directory", KeyAction::ChangeToFileDirectory),
     ("open-command-palette", KeyAction::OpenCommandPalette),
     ("stash-input", KeyAction::StashInput),
     ("restore-input", KeyAction::RestoreInput),
@@ -173,6 +174,7 @@ mod tests {
             KeyAction::Eof => {}
             KeyAction::ResumeLastJob => {}
             KeyAction::OpenCommandPalette => {}
+            KeyAction::ChangeToFileDirectory => {}
             KeyAction::StashInput => {}
             KeyAction::RestoreInput => {}
             KeyAction::OpenBlockBrowser => {}

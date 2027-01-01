@@ -777,6 +777,18 @@ help keys
 help --search ai
 ```
 
+### Jump to a file's directory
+
+Run `cdf` to search for a file below the current directory. For example,
+`cdf main.rs` starts the picker with `main.rs` in the search field.
+Only the first argument is used, so quote a query with spaces. Press Enter
+to change to the selected file's parent directory, even for a single match.
+Esc, Ctrl+C or accepting no match leaves the directory unchanged.
+
+`Alt+o` opens the same picker while keeping the current command line intact.
+The key binding action is `change-to-file-directory`. File listing uses
+`fd --type file` (or `fdfind`) with its usual hidden-file and ignore rules.
+
 ### Jump to a local repository
 
 `gcd` opens a searchable list of local repositories, including ones you have
@@ -795,6 +807,22 @@ Only the first query argument is used. Put `--` before a query starting with
 and Enter with no match leave the current directory unchanged. A successful
 move updates directory history and runs the usual `cd` hooks. Use `cd -`
 to return. For scripts use `gcd --list`, which writes one path per line.
+
+### Check the status of local repositories
+
+`gstatus` reports the current branch and working tree changes for every path
+from `rrc list`. The changes column counts staged, unstaged, untracked and
+conflicting entries. As in `git status`, a file can have both staged and
+unstaged changes, and an untracked directory counts as one entry.
+
+AHEAD and BEHIND compare the current branch with its locally known upstream.
+The command does not fetch. A dash means no comparison is available, such
+as when the branch has no upstream or HEAD is detached.
+
+`gstatus --json` prints an array with the path, branch, upstream and counts.
+Unavailable comparisons use `null`. If a repository cannot be inspected,
+its row contains the path and error. The command reports the other rows
+and exits with status 1.
 
 ### Open a repository in Emacs
 
@@ -950,6 +978,7 @@ Git definition. A global `co` and definitions for other commands stay available.
 - `Alt+.` (or `Alt+_`) - Insert the last argument of the previous command; press again to walk further back
 - `Alt+;` - Pick a snippet and insert it at the cursor
 - `Alt+n` / `Alt+p` - Jump to the next / previous `{{placeholder}}` of an inserted snippet
+- `Alt+o` - Change to a file’s directory without replacing the draft (`cdf`)
 - `Alt+x` - Open Command Palette
 - `Esc` (double press) - Toggle `sudo` prefix for the current command
 - `Ctrl+x Ctrl+e` - Edit the complete command, including continuation lines, in `$VISUAL` or `$EDITOR`. Quote paths or arguments containing spaces in the editor setting. Closing without changes preserves the cursor and undo history

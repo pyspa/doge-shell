@@ -213,6 +213,22 @@ impl<'a> Repl<'a> {
                     Ok(Some(action)) => {
                         use crate::repl::state::InteractiveAction;
                         match action {
+                            InteractiveAction::ChangeDirectory(path) => {
+                                use dsh_builtin::ShellProxy;
+                                let previous = self.shell.get_current_dir().ok();
+                                if let Err(err) = self.shell.changepwd(&path) {
+                                    self.shell.print_error(format!("cdf: {err}\r\n"));
+                                }
+                                // A hook may fail after chdir. Report the actual destination.
+                                if let Ok(cwd) = self.shell.get_current_dir()
+                                    && previous.as_ref() != Some(&cwd)
+                                    && let Some(path) = cwd.to_str()
+                                {
+                                    renderer
+                                        .write_all(&super::shell_integration::cwd_changed(path))
+                                        .ok();
+                                }
+                            }
                             InteractiveAction::Patch {
                                 backspace_count,
                                 text,

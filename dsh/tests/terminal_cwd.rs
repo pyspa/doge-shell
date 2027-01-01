@@ -693,3 +693,65 @@ fn ed_opens_one_literal_path_without_changing_directory() {
         cwd.to_str().unwrap()
     );
 }
+
+#[test]
+fn cdf_and_alt_o_pick_the_parent_and_preserve_the_draft() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let target = cwd.join("日本 $HOME; 'src'");
+    fs::create_dir(&target).unwrap();
+    let fd = cwd.join("fd");
+    fs::write(
+        &fd,
+        r#"#!/bin/sh
+[ "$*" = "--type file --color=never --print0" ] || exit 2
+printf '%s\000' "日本 \$HOME; 'src'/needle.txt" topfile
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(fd, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut shell = start_capture(&root, &cwd);
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell.master.write_all(b"export PATH=.:$PATH\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+    let steps = [
+        ("cdf", "topfile", b'\x1b'),
+        ("cdf top", "topfile", b'\r'),
+        ("cdf nofilehere", "cdf>", b'\r'),
+        ("cdf needle ignored", "needle.txt", b'\r'),
+    ];
+    for (i, (command, marker, key)) in steps.iter().enumerate() {
+        let before = shell.bytes.len();
+        write!(shell.master, "{command}\r").unwrap();
+        shell.pump(|b| {
+            count(&b[before..], b"cdf>") > 0 && count(&b[before..], marker.as_bytes()) > 0
+        });
+        shell.master.write_all(&[*key]).unwrap();
+        shell.pump(|b| count(b, prompt) == 3 + i);
+        assert_eq!(count(&shell.bytes[before..], b"\x1b]133;D;0\x1b\\"), 1);
+    }
+    shell.master.write_all(b"pwd > here; cd -\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 7);
+    assert_eq!(
+        fs::read_to_string(target.join("here")).unwrap().trim(),
+        target.to_str().unwrap()
+    );
+
+    let before = shell.bytes.len();
+    shell.master.write_all(b"pwd > draft\x1bo").unwrap();
+    shell.pump(|b| count(&b[before..], b"cdf>") > 0 && count(&b[before..], b"needle.txt") > 0);
+    shell.master.write_all(b"\r").unwrap();
+    shell.pump(|b| count(&b[before..], b"\x1b[?1049l") > 0);
+    shell.pump(|b| count(&b[before..], b"%24HOME%3B%20%27src%27\x1b\\") > 0);
+    assert_eq!(count(&shell.bytes[before..], b"\x1b]7;file://"), 1);
+    assert_eq!(count(&shell.bytes[before..], b"\x1b]133;A"), 0);
+    assert!(!target.join("draft").exists());
+    shell.master.write_all(b"\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 8);
+    assert_eq!(
+        fs::read_to_string(target.join("draft")).unwrap().trim(),
+        target.to_str().unwrap()
+    );
+}

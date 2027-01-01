@@ -52,7 +52,7 @@
 
 ## CI layering
 
-- PR/push CI (`.github/workflows/ci.yml`) runs `test`, `contract`, `lint` and `msrv` on Ubuntu. The macOS `test` and `contract` jobs are temporarily paused. Keep stress jobs in `stress.yml`.
+- PR/push CI (`.github/workflows/ci.yml`) runs `test` and `contract` on both Ubuntu and macOS. Ubuntu also runs `lint` and `msrv`. Keep stress jobs in `stress.yml`.
 - develop push (`.github/workflows/stress.yml` `stress-develop`): lightweight Ubuntu execution stress (`--stress-count 2`). Not a PR merge gate.
 - nightly/manual (same file: `stress-full`, `stress-resource-fd`, `stress-resource-repeated`): full Linux/macOS stress (fast x10, FD-budget x3, repeated substitution x5) against `develop`. Full stress is never a PR merge gate.
 

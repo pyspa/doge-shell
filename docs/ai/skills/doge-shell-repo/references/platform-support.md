@@ -29,7 +29,7 @@
 - `cargo check` / `cargo clippy` は**そのホストの腕しか見ない**。macOS 側の腕は Linux では型検査すらされない。「clippy が通った」は macOS で通ることを何も意味しない。
 - **クロスコンパイルは使えない**。`cargo check --target aarch64-apple-darwin` は `rusqlite` (bundled SQLite の C ビルド) と `mac-notification-sys` (`cc` で Objective-C をビルド) が Apple SDK を要求して失敗する。`cargo-zigbuild` も Foundation / AppKit のヘッダを持たないので同じ。試さないこと。
 - Linux でできる近似: 対象ファイルの `#[cfg(target_os = "macos")]` を `#[cfg(all())]`、`#[cfg(not(target_os = "macos"))]` を `#[cfg(any())]` に一時置換し、`dsh/Cargo.toml` の macOS 限定 dep を一時的に無条件へ移して `cargo check -p doge-shell`。終わったら必ず戻す。`59855e1` / `f45fcc2` はこの手順 (を macOS 側から見たもの) で検証された。
-- PR・push の macOS CI は一時停止中。macOS 固有の変更は macOS 実機で検証し、実行できなければ未検証範囲を明記する。夜間・手動の `stress.yml` は `develop` の一部のテストだけを実行する。
+- PR と main・develop への push では、`.github/workflows/ci.yml` の `test` と `contract` が Ubuntu と macOS で動く。macOS 固有の変更は `macos-latest` の両ジョブか実機で確認する。
 
 ## テストの両 OS 実行
 

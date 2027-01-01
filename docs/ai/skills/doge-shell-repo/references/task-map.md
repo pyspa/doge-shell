@@ -118,7 +118,7 @@ routerが使えない・`repo-general` のときに該当節を検索する索�
   - Validate: `cargo test -p dsh-builtin --lib doctor`（`doctor validate` は提案のみで実行はしない）
 - プラットフォーム分岐 / macOS 移植 / OS 固有のソース
   - Read: `docs/ai/skills/doge-shell-repo/references/platform-support.md`, `dsh/src/completion/generators/`, `dsh/src/process/`
-  - Validate: `scripts/check-portability.py`; 触った package の `cargo test`; macOS CI の一時停止中は macOS 実機で確認し、実行できなければ未検証範囲を明記する
+  - Validate: `scripts/check-portability.py` と対象 package の `cargo test` を実行し、macOS 側は CI の `macos-latest` ジョブか実機で確認する。
 - cross-crate integration
   - Read: affected crate entry points from `module-map.md`
   - Validate: `cargo test` or `cargo check --workspace` only when the behavior spans crates

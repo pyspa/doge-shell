@@ -1,7 +1,4 @@
-# macOS is temporarily paused on PRs and pushes due to long runner queues.
-# To resume, add macos-latest to both the test and contract OS matrices.
-# Nightly and manual macOS stress tests still run in stress.yml.
-#
+# Exercise both supported hosts. Linux builds do not compile macOS-only code.
 # See docs/ai/skills/doge-shell-repo/references/platform-support.md.
 name: CI
 permissions:
@@ -30,9 +27,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # stable toolchain
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
@@ -55,9 +52,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
 
       - name: Install pinned agent sandbox
         run: |
@@ -108,7 +106,7 @@ jobs:
           python3 scripts/check-agent-eval-support.py
           python3 scripts/check-agent-context-budget.py
 
-      # Keep the BSD tool checks ready for when macOS CI resumes.
+      # Run the guidance checks with macOS BSD tools as well as Linux tools.
       - name: AI guidance (macOS)
         if: runner.os == 'macOS'
         run: scripts/check-ai-guidance.sh
@@ -120,9 +118,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # stable toolchain
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
@@ -151,7 +149,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # stable toolchain
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
@@ -187,7 +185,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # stable toolchain
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87

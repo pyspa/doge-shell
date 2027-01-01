@@ -34,6 +34,12 @@ printf '%s\n' "$RRC_ROOT/日本 one" "$RRC_ROOT/two "
 #[test]
 fn help_and_noninteractive_guard_work_without_rrc() {
     for (args, success, message) in [
+        ("cdf --help", true, "Usage: cdf"),
+        ("help cdf", true, "fd"),
+        ("cdf test", false, "interactive"),
+        ("gstatus --help", true, "Usage: gstatus"),
+        ("help gstatus", true, "rrc"),
+        ("gstatus", false, "command not found: rrc"),
         ("gcd --help", true, "Usage: gcd"),
         ("ed --help", true, "Usage: ed"),
         ("help ed", true, "emacsclient"),
@@ -75,4 +81,71 @@ fn list_never_prints_partial_results_after_failure_or_invalid_paths() {
             "{output:?}"
         );
     }
+}
+
+#[test]
+fn gstatus_empty_list_is_valid_json() {
+    let bin = fake_rrc("#!/bin/sh\nexit 0\n");
+    let output = common::run_command(&format!(
+        "export PATH='{}'; gstatus --json",
+        bin.path().display()
+    ));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"[]\n");
+}
+
+#[test]
+fn gstatus_reports_local_changes_and_divergence_even_with_a_stale_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("日本 repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .env_clear()
+            .env("HOME", dir.path())
+            .current_dir(&repo)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.org"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("file"), "initial").unwrap();
+    git(&["add", "file"]);
+    git(&["commit", "-qm", "base"]);
+    git(&["branch", "remote"]);
+    git(&["branch", "--set-upstream-to=remote"]);
+    git(&["commit", "--allow-empty", "-qm", "local"]);
+    git(&["checkout", "-q", "remote"]);
+    git(&["commit", "--allow-empty", "-qm", "other"]);
+    git(&["checkout", "-q", "main"]);
+    fs::write(repo.join("file"), "staged").unwrap();
+    git(&["add", "file"]);
+    fs::write(repo.join("file"), "unstaged").unwrap();
+    fs::write(repo.join("new\nfile"), "untracked").unwrap();
+    let bin = fake_rrc("#!/bin/sh\nprintf '%s\\n' \"$REPO/stale\" \"$REPO\"\n");
+    let run = |args: &str| {
+        common::run_command(&format!(
+            "export PATH='{}':$PATH; export REPO='{}'; export GIT_DIR=bad; gstatus {args}",
+            bin.path().display(),
+            repo.display()
+        ))
+    };
+    let output = run("--json");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let rows: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        rows[0],
+        serde_json::json!({
+            "branch": "main", "upstream": "remote", "ahead": 1, "behind": 1,
+            "staged": 1, "unstaged": 1, "untracked": 1, "conflicts": 0, "path": repo
+        })
+    );
+    assert!(rows[1]["error"].is_string());
+    let table = String::from_utf8(run("").stdout).unwrap();
+    assert!(
+        table.contains("staged=1 unstaged=1 untracked=1") && table.contains("error:"),
+        "{table}"
+    );
 }

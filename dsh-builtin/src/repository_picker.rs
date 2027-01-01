@@ -2,9 +2,8 @@
 
 use crate::ShellProxy;
 use anyhow::{Context as _, Result, ensure};
-use skim::prelude::*;
 
-fn list(proxy: &mut dyn ShellProxy) -> Result<Vec<String>> {
+pub(crate) fn list(proxy: &mut dyn ShellProxy) -> Result<Vec<String>> {
     let output = crate::runtime_spawn::runtime_command(proxy, "rrc")?
         .arg("list")
         .output()
@@ -66,27 +65,5 @@ pub(crate) fn pick(
     let paths = list(proxy)?;
     ensure!(!paths.is_empty(), "rrc list returned no repositories");
 
-    let options = SkimOptionsBuilder::default()
-        .prompt(prompt.to_owned())
-        .query(query.to_owned())
-        .inline_info(true)
-        .select_1(false)
-        .build()
-        .map_err(|err| anyhow::anyhow!("cannot configure repository picker: {err}"))?;
-    let (tx, rx): (SkimItemSender, SkimItemReceiver) = unbounded();
-    for path in paths {
-        tx.send(vec![Arc::new(path)])
-            .context("cannot load repository picker")?;
-    }
-    drop(tx);
-
-    let result = crate::skim_runner::run_skim_with(options, Some(rx))
-        .context("repository picker unavailable")?;
-    if result.is_abort {
-        return Ok(None);
-    }
-    Ok(result
-        .selected_items
-        .first()
-        .map(|item| item.output().into_owned()))
+    crate::skim_runner::pick_path(paths, prompt, query)
 }

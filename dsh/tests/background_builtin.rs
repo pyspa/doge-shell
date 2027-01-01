@@ -102,7 +102,16 @@ fn terminal_bound_builtins_are_refused_before_handler_in_background() {
     // The policy gate runs for the selected builtin inside the helper, so
     // these never reach their Skim/TUI/editor handlers: no hang, no UI.
     // The parent launch itself succeeds; the refusal surfaces on stderr.
-    for name in ["dashboard", "ed", "gcd", "gco", "procs", "gwt", "timing"] {
+    for name in [
+        "dashboard",
+        "cdf",
+        "ed",
+        "gcd",
+        "gco",
+        "procs",
+        "gwt",
+        "timing",
+    ] {
         let output = common::run_command(&format!("{name} & echo AFTER"));
         assert!(
             output.status.success(),

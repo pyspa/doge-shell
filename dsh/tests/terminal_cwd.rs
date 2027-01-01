@@ -1,6 +1,7 @@
 //! Byte capture on an owned controlling PTY; never print terminal payloads.
 mod common;
 
+use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::pty::{Winsize, openpty};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -14,6 +15,8 @@ struct Capture {
     master: File,
     bytes: Vec<u8>,
     file: File,
+    // Release only after the child and its PTY have been dropped.
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Drop for Capture {
@@ -24,20 +27,25 @@ impl Drop for Capture {
 }
 
 impl Capture {
+    fn read_once(&mut self) -> bool {
+        let mut buffer = [0; 8192];
+        match self.master.read(&mut buffer) {
+            Ok(0) => false,
+            Ok(n) => {
+                self.file.write_all(&buffer[..n]).unwrap();
+                self.bytes.extend_from_slice(&buffer[..n]);
+                true
+            }
+            Err(e) => matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ),
+        }
+    }
+
     fn pump(&mut self, predicate: impl Fn(&[u8]) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let mut buffer = [0; 8192];
-            match self.master.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => {
-                    self.file.write_all(&buffer[..n]).unwrap();
-                    self.bytes.extend_from_slice(&buffer[..n]);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
+        while self.read_once() {
             if predicate(&self.bytes) {
                 return;
             }
@@ -62,6 +70,8 @@ fn start_capture(root: &tempfile::TempDir, cwd: &std::path::Path) -> Capture {
 }
 
 fn start_with_args(root: &tempfile::TempDir, cwd: &std::path::Path, args: &[&str]) -> Capture {
+    // Keep other captures from spawning between openpty and close-on-exec.
+    let serial = common::serial_guard();
     let pty = openpty(
         Some(&Winsize {
             ws_row: 40,
@@ -74,6 +84,9 @@ fn start_with_args(root: &tempfile::TempDir, cwd: &std::path::Path, args: &[&str
     .unwrap();
     let master = File::from(pty.master);
     let slave = File::from(pty.slave);
+    for fd in [&master, &slave] {
+        fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+    }
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_dogesh"));
     cmd.args(args)
         .current_dir(cwd)
@@ -97,6 +110,7 @@ fn start_with_args(root: &tempfile::TempDir, cwd: &std::path::Path, args: &[&str
         assert!(libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0);
     }
     Capture {
+        _serial: serial,
         child: cmd.spawn().unwrap(),
         master,
         bytes: vec![],
@@ -548,6 +562,8 @@ fn private_session_keeps_local_recall_without_persisting_history() {
     let deadline = Instant::now() + Duration::from_secs(8);
     while shell.child.try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline, "private shell failed to exit");
+        // Keep draining the slave's final output until the shell is reaped.
+        shell.read_once();
         std::thread::sleep(Duration::from_millis(10));
     }
     for name in [

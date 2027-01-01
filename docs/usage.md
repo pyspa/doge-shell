@@ -777,6 +777,39 @@ help keys
 help --search ai
 ```
 
+### Jump to a local repository
+
+`gcd` opens a searchable list of local repositories, including ones you have
+never visited. Install `rrc` on your PATH. The picker uses the built-in skim
+library and needs no separate `sk` executable.
+
+```bash
+gcd                 # Browse all paths from rrc list
+gcd doge            # Start with an editable query
+gcd "pyspa doge"    # Use several search terms in one argument
+gcd --list          # Print paths without changing directory
+```
+
+Only the first query argument is used. Put `--` before a query starting with
+`-`. Press Enter to change directory, even for a single match. Esc, Ctrl-C
+and Enter with no match leave the current directory unchanged. A successful
+move updates directory history and runs the usual `cd` hooks. Use `cd -`
+to return. For scripts use `gcd --list`, which writes one path per line.
+
+### Open a repository in Emacs
+
+Use `ed`, `ed doge` or `ed --list` with the same picker as `gcd`. Enter opens
+the selected directory in a new graphical Emacs frame and leaves the shell
+in its original directory. Start an Emacs server first and put `emacsclient`
+on your PATH. The client uses `--create-frame --no-wait`.
+
+On Linux, local Herdr sessions refresh the X11 display and authorization
+from the systemd user environment for this invocation only. Forwarded
+displays are preserved. Native macOS frames require no X11 setup.
+
+Both builtins require the parent session. For pipelines use `rrc list`.
+To run the traditional `ed` text editor, use its absolute executable path.
+
 ### Switch between Git worktrees
 
 Run `gwt --switch` and filter by branch, path or last command. The picker

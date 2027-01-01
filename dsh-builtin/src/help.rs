@@ -85,6 +85,22 @@ const HELP_TOPICS: &[HelpTopic] = &[
         related: &["dirs", "pushd", "popd"],
     },
     HelpTopic {
+        name: "ed",
+        category: "editing",
+        summary: "Open a local repository in a new Emacs frame with emacsclient.",
+        usage: crate::ed::USAGE,
+        examples: &["ed", "ed doge", "ed --list"],
+        related: &["gcd", "eproject"],
+    },
+    HelpTopic {
+        name: "gcd",
+        category: "navigation",
+        summary: "Choose a local repository from rrc list and change directory.",
+        usage: crate::gcd::USAGE,
+        examples: &["gcd", "gcd doge", "gcd --list"],
+        related: &["cd", "z", "gwt"],
+    },
+    HelpTopic {
         name: "pushd",
         category: "navigation",
         summary: "Push a directory or rotate the stack to a numbered entry.",

@@ -578,3 +578,118 @@ fn private_session_keeps_local_recall_without_persisting_history() {
     }
     assert!(!root.path().join("state/dogesh/debug.log").exists());
 }
+
+#[test]
+fn gcd_waits_for_acceptance_and_changes_the_parent_directory_only_on_selection() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let target = cwd.join("needle 日本 $HOME; 'repo'");
+    fs::create_dir(&target).unwrap();
+    let rrc = cwd.join("rrc");
+    fs::write(
+        &rrc,
+        r#"#!/bin/sh
+printf '%s\n' "$PWD/other" "$PWD/needle 日本 \$HOME; 'repo'"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(rrc, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut shell = start_capture(&root, &cwd);
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell.master.write_all(b"export PATH=.:$PATH\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+
+    let steps = [
+        ("gcd", "other", b'\x1b'),
+        ("gcd needle", "repo'", b'\x03'),
+        ("gcd zzznomatch", "gcd>", b'\r'),
+        ("gcd needle ignored", "repo'", b'\r'),
+    ];
+    for (i, (command, marker, key)) in steps.iter().enumerate() {
+        let before = shell.bytes.len();
+        write!(shell.master, "{command}\r").unwrap();
+        // Skim can redraw individual digits of the match count. Wait for
+        // the candidate itself inside the picker's alternate screen.
+        shell.pump(|b| {
+            let frame = &b[before..];
+            count(frame, b"gcd>") > 0 && count(frame, marker.as_bytes()) > 0
+        });
+        shell.master.write_all(&[*key]).unwrap();
+        shell.pump(|b| count(b, prompt) == 3 + i);
+        assert_eq!(count(&shell.bytes[before..], b"\x1b]133;D;0\x1b\\"), 1);
+    }
+
+    shell
+        .master
+        .write_all(b"dirs > stack; cd -; pwd > returned\r")
+        .unwrap();
+    shell.pump(|b| count(b, prompt) == 3 + steps.len());
+    assert_eq!(
+        fs::read_to_string(target.join("stack")).unwrap().trim(),
+        target.to_str().unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(cwd.join("returned")).unwrap().trim(),
+        cwd.to_str().unwrap()
+    );
+}
+
+#[test]
+fn ed_opens_one_literal_path_without_changing_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let target = cwd.join("needle 日本 $HOME; 'repo'");
+    fs::create_dir(&target).unwrap();
+    for (name, body) in [
+        (
+            "rrc",
+            r#"printf '%s\n' "$PWD/other" "$PWD/needle 日本 \$HOME; 'repo'""#,
+        ),
+        ("emacsclient", r#"printf '%s\n' "$@" >> opened"#),
+    ] {
+        let path = cwd.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut shell = start_capture(&root, &cwd);
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell
+        .master
+        .write_all(b"export PATH=.:$PATH; export HERDR_ENV=1; export DISPLAY=localhost:10.0\r")
+        .unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+    for (i, key) in b"\x1b\r".iter().enumerate() {
+        let before = shell.bytes.len();
+        shell.master.write_all(b"ed needle\r").unwrap();
+        shell.pump(|b| count(&b[before..], b"ed>") > 0 && count(&b[before..], b"repo'") > 0);
+        shell.master.write_all(&[*key]).unwrap();
+        shell.pump(|b| count(b, prompt) == 3 + i);
+        assert_eq!(count(&shell.bytes[before..], b"\x1b]133;D;0\x1b\\"), 1);
+        if i == 0 {
+            assert!(!cwd.join("opened").exists());
+        }
+    }
+    let display = if cfg!(target_os = "macos") {
+        ""
+    } else {
+        "--display=localhost:10.0\n"
+    };
+    assert_eq!(
+        fs::read_to_string(cwd.join("opened")).unwrap(),
+        format!(
+            "--create-frame\n--no-wait\n{display}--\n{}\n",
+            target.display()
+        )
+    );
+    shell.master.write_all(b"pwd > after\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 5);
+    assert_eq!(
+        fs::read_to_string(cwd.join("after")).unwrap().trim(),
+        cwd.to_str().unwrap()
+    );
+}

@@ -12,6 +12,55 @@ fn fixture_shell() -> Shell {
 }
 
 #[tokio::test]
+async fn tab_after_a_quoted_open_paren_in_a_shell_group_still_completes_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("doge-file"), "").unwrap();
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.terminal_ui.prompt.write().set_current(dir.path());
+    repl.input.reset("echo ./doge".into());
+    handle_trigger_completion(&mut repl).await.unwrap();
+    let completed = repl.input.to_string();
+    assert!(completed.ends_with("doge-file"));
+    repl.input.reset("(echo '('); echo ./doge".into());
+    handle_trigger_completion(&mut repl).await.unwrap();
+    assert_eq!(repl.input.as_str(), format!("(echo '('); {completed}"));
+}
+
+#[tokio::test]
+async fn tab_replaces_only_the_lisp_symbol_and_keeps_undo_and_continuations() {
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.shell
+        .lisp_engine
+        .borrow()
+        .run("(define 単価 42)")
+        .unwrap();
+    for (prefix, line, expected) in [
+        (
+            "",
+            "  (list (leng§wrong '(1 2)))",
+            "  (list (length '(1 2)))",
+        ),
+        ("", "(bound§ '単価)", "(bound? '単価)"),
+        ("(+ 単価\n", "  単§旧 2)", "  単価 2)"),
+        ("(begin ;; (\n", " (defu§)", " (defun)"),
+    ] {
+        let cursor = line[..line.find('§').unwrap()].chars().count();
+        let before = line.replace('§', "");
+        repl.state.multiline_buffer = prefix.into();
+        repl.input.reset(before.clone());
+        repl.input.move_to(cursor);
+        handle_trigger_completion(&mut repl).await.unwrap();
+        assert_eq!(repl.input.as_str(), expected);
+        assert_eq!(repl.state.multiline_buffer, prefix);
+        assert!(repl.input.undo());
+        assert_eq!(repl.input.as_str(), before);
+        assert_eq!(repl.input.cursor(), cursor);
+    }
+}
+
+#[tokio::test]
 async fn tab_completes_options_after_a_multiline_argument_or_line_splice() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("日\n本")).unwrap();

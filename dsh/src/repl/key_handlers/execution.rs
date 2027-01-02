@@ -2,6 +2,7 @@
 use super::super::handler::get_tmode_safe;
 use crate::command_timing;
 use crate::errors::display_user_error;
+use crate::lisp::{Value, prompt_form};
 use crate::repl::Repl;
 use crate::repl::render_transient_prompt_to;
 use crate::terminal::renderer::{TerminalRenderer, flush_stdout_bytes};
@@ -59,12 +60,16 @@ fn continue_incomplete_input(repl: &mut Repl<'_>, foreground: bool) -> bool {
         renderer.flush().ok();
         return true;
     }
+    promote_continuation(repl);
+    false
+}
+
+fn promote_continuation(repl: &mut Repl<'_>) {
     if !repl.state.multiline_buffer.is_empty() {
         repl.input
             .prepend_continuation(&repl.state.multiline_buffer);
         repl.state.multiline_buffer.clear();
     }
-    false
 }
 
 /// Execute the current content of the input buffer.
@@ -74,20 +79,26 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
         repl.input.as_str()
     );
 
-    if continue_incomplete_input(repl, true) {
+    // A Lisp quote or a literal |! must reach the reader before any shell
+    // continuation, abbreviation or AI shortcut can interpret it.
+    let form = prompt_form(&repl.state.logical_input(repl.input.as_str()));
+    if form.is_some() {
+        promote_continuation(repl);
+    } else if continue_incomplete_input(repl, true) {
         return Ok(());
     }
 
-    let task_shortcut = crate::ai_task_input::classify(repl.input.as_str()).is_some();
+    let literal_input =
+        form.is_some() || crate::ai_task_input::classify(repl.input.as_str()).is_some();
 
     // AI Output Pipe (|!)
-    if !task_shortcut && let Some((command, query)) = repl.detect_ai_pipe() {
+    if !literal_input && let Some((command, query)) = repl.detect_ai_pipe() {
         repl.input.clear();
         repl.run_ai_pipe(command, query).await?;
         return Ok(());
     }
 
-    let ai_watch_request = if task_shortcut {
+    let ai_watch_request = if literal_input {
         None
     } else {
         match crate::repl::ai_watch::parse_ai_watch(repl.input.as_str()) {
@@ -119,7 +130,7 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
         return Ok(());
     }
 
-    if !task_shortcut && ai_watch_request.is_none() {
+    if !literal_input && ai_watch_request.is_none() {
         super::super::abbreviation::expand(repl, "");
     }
 
@@ -150,13 +161,14 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
             .map(|request| request.command.clone())
             .unwrap_or_else(|| original_input.clone());
 
-        execute_shell_command(repl, input_str, ai_watch_request).await?;
+        execute_shell_command(repl, input_str, ai_watch_request, form).await?;
 
         while let Some(command) = repl.shell.pop_requested_eval_command() {
             // Queued by `blocks rerun` and by the block browser's `r`.
             write_command_boundary(format!("\r\nblocks run: {command}\r\n").as_bytes());
             let _drain_guard = repl.shell.begin_pending_eval_drain()?;
-            execute_shell_command(repl, command, None).await?;
+            let form = prompt_form(&command);
+            execute_shell_command(repl, command, None, form).await?;
         }
     }
 
@@ -164,10 +176,12 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
         repl.terminal_ui.prompt.read().trigger_git_check();
     }
 
-    if task_shortcut && let Ok((columns, rows)) = crossterm::terminal::size() {
-        // The menu's sole reader may have consumed Resize events while the
-        // EventStream and status line were paused. Resync before rendering the
-        // next prompt and before StatusLinePause re-arms its scroll region.
+    if crate::terminal::terminal_control_enabled()
+        && let Ok((columns, rows)) = crossterm::terminal::size()
+    {
+        // Foreground editors (including Lisp) and menus can consume Resize
+        // while the EventStream is paused. Resync before drawing the prompt
+        // and re-arming the status line, even when invoked through an alias.
         repl.terminal_ui.columns = columns as usize;
         repl.terminal_ui.lines = rows as usize;
         repl.terminal_ui
@@ -196,6 +210,7 @@ async fn execute_shell_command(
     repl: &mut Repl<'_>,
     input_str: String,
     ai_watch_request: Option<crate::repl::ai_watch::AiWatchRequest>,
+    form: Option<Value>,
 ) -> Result<()> {
     let start_time = Instant::now();
     let command_timestamp = SystemTime::now();
@@ -242,11 +257,15 @@ async fn execute_shell_command(
         &input_str,
     ));
 
-    let exit_code = match repl
-        .shell
-        .eval_str(&mut ctx, input_str.clone(), false)
-        .await
-    {
+    let result = match &form {
+        Some(form) => crate::repl::lisp::execute_form(repl.shell, &ctx, &input_str, form),
+        None => {
+            repl.shell
+                .eval_str(&mut ctx, input_str.clone(), false)
+                .await
+        }
+    };
+    let exit_code = match result {
         Ok(code) => {
             debug!("exit: {} : {:?}", input_str, code);
             repl.state.last_status = code;
@@ -322,6 +341,7 @@ async fn execute_shell_command(
         {
             apply_observed_output_to_block(&mut block, output);
         }
+        block.is_lisp = form.is_some();
         block.timestamp = command_timestamp;
         block.worktree = worktree;
         repl.shell

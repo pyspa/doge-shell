@@ -1,6 +1,18 @@
 use dsh_types::Context;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, IsTerminal};
+
+/// Crossterm reads and renders on the process terminal, so it cannot follow
+/// a builtin's redirected descriptors or consume input from a script.
+pub(crate) fn can_read_terminal_events(ctx: &Context) -> bool {
+    ctx.interactive
+        && ctx.foreground
+        && ctx.infile == nix::libc::STDIN_FILENO
+        && ctx.outfile == nix::libc::STDOUT_FILENO
+        && ctx.captured_out.is_none()
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+}
 
 pub(crate) fn read_line(ctx: &Context, input: &mut String) -> io::Result<usize> {
     if let Some(tty) = terminal_input(ctx) {

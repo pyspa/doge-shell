@@ -201,6 +201,7 @@ mod tests {
             output_entry_ids: Vec::new(),
             watched: false,
             watch_summary: None,
+            is_lisp: false,
         }
     }
 

@@ -33,6 +33,7 @@ pub fn parse(code: &str) -> impl Iterator<Item = Result<Value, ParseError>> + '_
             index = code.len(); // Stop iteration
             Some(Err(ParseError {
                 msg: format!("Unexpected token at index {}", err_index),
+                incomplete: false,
             }))
         } else {
             None
@@ -65,13 +66,16 @@ impl ParseTree {
     }
 }
 
-/**
- * An error that occurred while parsing a string as lisp code
- */
+pub(super) fn parse_program(code: &str) -> Result<Vec<Value>, ParseError> {
+    parse(code).collect()
+}
+
+/// An error that occurred while parsing Lisp code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     pub msg: String,
-    // pub line: i32,
+    /// More input can complete a list or string that reached end of source.
+    pub(super) incomplete: bool,
 }
 
 impl Display for ParseError {
@@ -125,6 +129,7 @@ fn parse_list(code: &str, index: usize) -> ParseResult {
     } else {
         Some(Err(ParseError {
             msg: format!("Unclosed list at index {index}"),
+            incomplete: index == code.len(),
         }))
     }
 }
@@ -240,6 +245,7 @@ fn parse_number(code: &str, index: usize) -> ParseResult {
             } else if code.as_bytes().get(back_end - 1) == Some(&b'.') {
                 return Some(Err(ParseError {
                     msg: format!("Expected decimal value after '.' at index {}", back_end - 1),
+                    incomplete: false,
                 }));
             }
         }
@@ -274,6 +280,7 @@ fn parse_string(code: &str, index: usize) -> ParseResult {
         } else {
             Some(Err(ParseError {
                 msg: format!("Unclosed string at index {end}"),
+                incomplete: true,
             }))
         }
     } else {
@@ -350,7 +357,7 @@ fn is_symbol_start(c: char) -> bool {
     !c.is_numeric() && is_symbolic(c)
 }
 
-fn is_symbolic(c: char) -> bool {
+pub(super) fn is_symbolic(c: char) -> bool {
     !c.is_whitespace() && !SPECIAL_TOKENS.contains(&c)
 }
 

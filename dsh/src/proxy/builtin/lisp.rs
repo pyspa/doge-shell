@@ -7,11 +7,15 @@ use tracing::debug;
 
 /// Execute the `lisp` builtin command.
 ///
-/// Evaluates a Lisp expression directly. Evaluation failures propagate as
+/// With no expression, run the editor with the shell's existing engine.
+/// Single-expression evaluation failures propagate as
 /// `Err` so the builtin reports a non-zero status; diagnostics belong to
 /// the outer wrapper (`dsh-builtin`), not this proxy layer.
-pub fn execute_lisp(shell: &mut Shell, _ctx: &Context, argv: Vec<String>) -> Result<()> {
-    let value = shell.lisp_engine.borrow().run(argv[1].as_str())?;
+pub fn execute_lisp(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()> {
+    let Some(expression) = argv.get(1) else {
+        return crate::repl::lisp::run(ctx, &shell.lisp_engine.borrow());
+    };
+    let value = shell.lisp_engine.borrow().run(expression)?;
     debug!("{}", value);
     Ok(())
 }

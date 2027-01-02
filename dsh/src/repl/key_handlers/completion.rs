@@ -5,6 +5,7 @@ use crate::completion::integrated::{
     CompletionDisposition, CompletionReplacementRange, CompletionResult,
 };
 use crate::input::Input;
+use crate::lisp::completion as lisp_completion;
 use crate::repl::Repl;
 use crate::repl::state::{ReplControlFlow, SuggestionAcceptMode};
 use crate::terminal::renderer::TerminalRenderer;
@@ -124,6 +125,24 @@ pub(crate) async fn handle_trigger_completion(
     let prefix_chars = prefix.chars().count();
     let source = repl.state.logical_input(repl.input.as_str());
     let cursor = prefix_chars + repl.input.cursor();
+    let symbols = lisp_completion::request(
+        &repl.shell.lisp_engine.borrow(),
+        &source,
+        cursor,
+        prefix_chars,
+        lisp_completion::Mode::Prompt,
+    );
+    if let Some(lisp_completion::Request {
+        items,
+        query,
+        range,
+    }) = symbols
+    {
+        if items.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(complete_candidates(repl, items, &query, range)));
+    }
     let (expanded, marker, label) = match tab_action(&source, cursor) {
         TabAction::Shell => {
             if let Some(request) = columns::request(&source, cursor, prefix_bytes, repl) {
@@ -162,6 +181,28 @@ pub(crate) async fn handle_trigger_completion(
         Err(error) => notify_ai_failure(repl, label, &error),
     }
     Ok(Some(ReplControlFlow::Continue))
+}
+
+/// Insert a literal name at the editable range without shell word escaping.
+fn complete_candidates(
+    repl: &mut Repl<'_>,
+    items: Vec<completion::Candidate>,
+    query: &str,
+    range: CompletionReplacementRange,
+) -> ReplControlFlow {
+    let _pause =
+        crate::repl::status_line::StatusLinePause::new(repl.terminal_ui.status_line.clone());
+    let input = repl.input.as_str().to_owned();
+    let cursor = repl.input.cursor();
+    let selection = completion::select_completion_items(
+        items,
+        Some(query),
+        &repl.terminal_ui.prompt_mark_cache,
+        &input,
+        completion::default_completion_framework(),
+    );
+    apply_selection(repl, &input, cursor, selection, move |text| (range, text))
+        .unwrap_or(ReplControlFlow::Continue)
 }
 
 async fn complete_shell_input(

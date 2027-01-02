@@ -29,6 +29,50 @@ loads before the program as usual, and the final value prints unless it is
 NIL. A successful evaluation exits 0; read, parse, or runtime failures exit
 non-zero with the script path in the diagnostic.
 
+At the normal dogesh prompt, enter a single parenthesized Lisp expression
+directly. For example, `(+ 20 22)` prints `42`. The expression runs in the
+current shell, so `(define price 120)` followed by `(* price 3)` prints `360`.
+
+Press Tab while typing a Lisp name at either the normal prompt or `lisp>`.
+For example, after defining `price`, type `(* pric` and press Tab to complete
+`price`. At the start of a list, Tab suggests functions, macros and special
+forms such as `defun`. In arguments it also finds variables from the current
+Lisp environment. A unique match is inserted immediately. For multiple
+matches, choose one from the completion list. Strings and `;;` comments are
+left alone. On a blank line at `lisp>` or `....>`, Tab indents by two spaces.
+
+When the whole input parses as one Lisp form, Lisp takes precedence over
+shell grouping. For example, `(echo hello)` calls the Lisp function `echo`.
+Append a semicolon to run a shell group instead, as in `(echo hello);`.
+Scripts, piped input and `dogesh -c` keep their usual shell syntax.
+Notebooks and `blocks export` replay direct expressions with `dogesh -l`.
+Each step starts a fresh process, so definitions from earlier steps are
+unavailable during playback.
+
+Type `lisp` on its own to try several expressions in the
+current shell. You can use definitions from `config.lisp` and keep using
+new definitions after you return to the shell.
+
+```text
+dogesh> lisp
+lisp> (define price 120)
+120
+lisp> (* price
+....>    3)
+360
+lisp> :quit
+dogesh> lisp '(print price)'
+120
+```
+
+Each submission prints its last value unless it is NIL. An unfinished list
+or string opens the `....> ` prompt. Press Ctrl-C to discard the whole input.
+After a syntax or evaluation error you can enter another expression.
+Use `:quit` at `lisp>` or Ctrl-D on an empty line to return to the shell.
+The editor runs in the foreground with stdin and stdout connected directly
+to the terminal. In a shell script, pass a quoted expression to `lisp` and
+use `print` for output.
+
 > **Renamed from `dsh`:** the binary is now `dogesh`, the config directory is
 > `~/.config/dogesh`, project skills live in `<project>/.dogesh/skills`, and
 > `DSH_*` environment variables are now `DOGESH_*` (old names are not read).

@@ -241,7 +241,7 @@ pub(super) fn collect(
             git.lines(&["remote"])
         }),
         "git.remote_branch" | "git.push_branch" => {
-            let remote = selected_remote(parsed).map(str::to_owned);
+            let remote = selected_remote(parsed);
             let name = remote.as_deref().unwrap_or("*");
             if provider == "git.remote_branch" {
                 query.cached(
@@ -285,13 +285,14 @@ pub(super) fn collect(
     })
 }
 
-pub(super) fn selected_remote(parsed_command_line: &super::ParsedCommandLine) -> Option<&str> {
-    parsed_command_line
+fn selected_remote(parsed: &ParsedCommandLine) -> Option<String> {
+    // This provider is selected for the branch slot. The preceding operand
+    // is still a remote when the branch prefix happens to be identical.
+    parsed
         .specified_arguments
         .first()
-        .map(String::as_str)
+        .map(|raw| crate::completion::shell_path::decode_literal_word(raw))
         .filter(|remote| !remote.is_empty())
-        .filter(|remote| *remote != parsed_command_line.current_token)
 }
 
 impl DynamicCompletionProvider {

@@ -1493,7 +1493,10 @@ fn docker_compose_service_completion_uses_standalone_explicit_file_option() {
 
     let provider = DynamicCompletionProvider::new(Environment::new());
     let parsed = parsed("docker-compose -f compose.dev.yml up wo");
-    assert_eq!(selected_docker_compose_command(&parsed), Some("up"));
+    assert_eq!(
+        compose_invocation(&parsed, dir.path()).unwrap().command,
+        "up"
+    );
 
     let candidates = provider.collect_declared_dynamic_candidates(
         "docker.compose_service",

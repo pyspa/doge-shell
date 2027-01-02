@@ -19,59 +19,66 @@ pub(super) fn find_compose_file(current_dir: &Path) -> Option<PathBuf> {
     })
 }
 
-pub(super) fn selected_docker_compose_command(
-    parsed_command_line: &ParsedCommandLine,
-) -> Option<&str> {
-    let mut skip_next_value = false;
-
-    for token in docker_compose_words(parsed_command_line) {
-        if skip_next_value {
-            skip_next_value = false;
-            continue;
-        }
-
-        if docker_compose_option_takes_value(token) {
-            skip_next_value = true;
-            continue;
-        }
-
-        if is_inline_docker_compose_option_value(token) || token.starts_with('-') {
-            continue;
-        }
-
-        return Some(token);
-    }
-
-    None
+pub(super) struct ComposeInvocation<'a> {
+    pub command: &'a str,
+    pub files: Vec<PathBuf>,
+    pub service_consumed: bool,
 }
 
-pub(super) fn selected_docker_compose_file(
-    parsed_command_line: &ParsedCommandLine,
-    current_dir: &Path,
-) -> Option<PathBuf> {
-    let words = docker_compose_words(parsed_command_line);
-
-    for (index, token) in words.iter().enumerate() {
-        if *token == "-f" || *token == "--file" {
-            let Some(value) = words.get(index + 1).copied() else {
-                continue;
-            };
-            return compose_file_path_from_token(current_dir, value);
-        }
-
-        if let Some(value) = token
+pub(super) fn compose_invocation<'a>(
+    parsed: &'a ParsedCommandLine,
+    cwd: &Path,
+) -> Option<ComposeInvocation<'a>> {
+    let mut words = docker_compose_words(parsed).into_iter();
+    let mut files = Vec::new();
+    let command = loop {
+        let token = words.next()?;
+        if token == "-f" || token == "--file" {
+            files.push(compose_file_path_from_token(cwd, words.next()?)?);
+        } else if let Some(value) = token
             .strip_prefix("--file=")
             .or_else(|| token.strip_prefix("-f="))
         {
-            return compose_file_path_from_token(current_dir, value);
+            files.push(compose_file_path_from_token(cwd, value)?);
+        } else if docker_compose_option_takes_value(token) {
+            words.next()?;
+        } else if !token.starts_with('-') {
+            break token;
+        }
+    };
+    // The first operand of exec/run is a service. Later words belong to the
+    // command inside the container, even if they look like Compose options.
+    let mut service_consumed = false;
+    if matches!(command, "exec" | "run" | "port") {
+        while let Some(word) = words.next() {
+            match word {
+                "-e" | "--env" | "--env-from-file" | "-u" | "--user" | "-w" | "--workdir"
+                | "--index" | "--name" | "--entrypoint" | "-p" | "--publish" | "-v"
+                | "--volume" | "-l" | "--label" | "--cap-add" | "--cap-drop" | "--pull"
+                | "--protocol" => {
+                    words.next()?;
+                }
+                "--" => {
+                    service_consumed = words.next().is_some();
+                    break;
+                }
+                _ if word.starts_with('-') => {}
+                _ => {
+                    service_consumed = true;
+                    break;
+                }
+            }
         }
     }
-
-    None
+    Some(ComposeInvocation {
+        command,
+        files,
+        service_consumed,
+    })
 }
 
 pub(super) fn docker_compose_words(parsed_command_line: &ParsedCommandLine) -> Vec<&str> {
-    let words = completion_words(parsed_command_line);
+    let words = invocation_prefix(parsed_command_line);
     if parsed_command_line.command == "docker-compose" {
         return words;
     }
@@ -93,8 +100,8 @@ pub(super) fn docker_compose_words(parsed_command_line: &ParsedCommandLine) -> V
             }
             if *word == "compose" {
                 compose_index = Some(index);
-                break;
             }
+            break;
         }
         if let Some(index) = compose_index {
             return words.into_iter().skip(index + 1).collect();
@@ -154,16 +161,6 @@ pub(super) fn is_inline_docker_global_option_value(token: &str) -> bool {
         || token.starts_with("--tlscacert=")
         || token.starts_with("--tlscert=")
         || token.starts_with("--tlskey=")
-}
-
-pub(super) fn is_inline_docker_compose_option_value(token: &str) -> bool {
-    token.starts_with("--file=")
-        || token.starts_with("-f=")
-        || token.starts_with("--project-name=")
-        || token.starts_with("--profile=")
-        || token.starts_with("--env-file=")
-        || token.starts_with("--project-directory=")
-        || token.starts_with("--parallel=")
 }
 
 pub(super) fn parse_compose_service_names(path: &Path) -> Result<Vec<String>> {

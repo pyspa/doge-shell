@@ -89,7 +89,26 @@
       "description": "Run a command in a new container",
       "options": [
         {
+          "long": "--privileged",
+          "description": "Give extended privileges to the container"
+        },
+        {
+          "long": "--env-file",
+          "description": "Read environment variables from a file",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "File", "data": {} }
+        },
+        {
+          "long": "--detach-keys",
+          "description": "Override the key sequence for detaching a container",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
           "long": "--name",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Assign a name to the container"
         },
         {
@@ -100,6 +119,9 @@
         {
           "long": "--publish",
           "short": "-p",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Publish container ports to host"
         },
         {
@@ -119,66 +141,102 @@
         {
           "long": "--env",
           "short": "-e",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Set environment variables"
         },
         {
           "long": "--volume",
           "short": "-v",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Bind mount a volume"
         },
         {
           "long": "--add-host",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Add a custom host-to-IP mapping (host:ip)"
         },
         {
           "long": "--device",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Add a host device to the container"
         },
         {
           "long": "--dns",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Set custom DNS servers"
         },
         {
           "long": "--entrypoint",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Overwrite the default ENTRYPOINT of the image"
         },
         {
           "long": "--expose",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Expose a port or a range of ports"
         },
         {
           "long": "--gpus",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "GPU devices to add to the container ('all' to pass all GPUs)"
         },
         {
           "long": "--hostname",
           "short": "-h",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Container host name"
         },
         {
           "long": "--mac-address",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Container MAC address (e.g., 92:d0:c6:0a:29:33)"
         },
         {
           "long": "--network",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Connect a container to a network"
         },
         {
           "long": "--platform",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Set platform if server is multi-platform capable"
         },
         {
           "long": "--pull",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Pull image before running ('always', 'missing', 'never')"
         },
         {
           "long": "--user",
           "short": "-u",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Username or UID (format: <name|uid>[:<group|gid>])"
         },
         {
           "long": "--workdir",
           "short": "-w",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Working directory inside the container"
         }
       ],
@@ -359,6 +417,19 @@
       "description": "Run a command in a running container",
       "options": [
         {
+          "long": "--env-file",
+          "description": "Read environment variables from a file",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "File", "data": {} }
+        },
+        {
+          "long": "--detach-keys",
+          "description": "Override the key sequence for detaching a container",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
           "long": "--detach",
           "short": "-d",
           "description": "Run in detached mode"
@@ -376,6 +447,8 @@
         {
           "long": "--user",
           "short": "-u",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Username or UID"
         },
         {
@@ -385,11 +458,16 @@
         {
           "long": "--workdir",
           "short": "-w",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Working directory inside the container"
         },
         {
           "long": "--env",
           "short": "-e",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Set environment variables"
         }
       ],
@@ -415,6 +493,8 @@
       "options": [
         {
           "long": "--detach-keys",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Override the key sequence for detaching a container"
         },
         {
@@ -483,6 +563,41 @@
     {
       "name": "logs",
       "description": "Fetch the logs of a container",
+      "options": [
+        {
+          "long": "--timestamps",
+          "short": "-t",
+          "description": "Show timestamps"
+        },
+        {
+          "long": "--details",
+          "description": "Show extra details provided to logs"
+        },
+        {
+          "long": "--follow",
+          "short": "-f",
+          "description": "Follow log output"
+        },
+        {
+          "long": "--tail",
+          "short": "-n",
+          "description": "Number of lines to show from the end of the logs",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--since",
+          "description": "Show logs since a timestamp or duration",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--until",
+          "description": "Show logs before a timestamp or duration",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        }
+      ],
       "arguments": [
         {
           "name": "container",
@@ -511,6 +626,17 @@
     {
       "name": "compose",
       "description": "Docker Compose",
+      "options": [
+        {
+          "long": "--file",
+          "short": "-f",
+          "description": "Compose configuration file",
+          "multiple": true,
+          "inherit": false,
+          "takes_value": true,
+          "value_type": { "type": "File", "data": {} }
+        }
+      ],
       "subcommands": [
         {
           "name": "up",
@@ -946,6 +1072,14 @@
     {
       "name": "push",
       "description": "Push an image or a repository to a registry",
+      "options": [
+        {
+          "long": "--platform",
+          "description": "Push a single platform-specific manifest",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        }
+      ],
       "arguments": [
         {
           "name": "image",

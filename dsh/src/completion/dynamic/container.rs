@@ -3,9 +3,9 @@
 //! parsed from the selected compose file).
 use super::{
     CachePolicy, CandidateType, CompletionContext, DynamicCompletionProvider, EnhancedCandidate,
-    ParsedCommandLine, canonicalize_path, dedup_sorted, docker_compose_words,
+    ParsedCommandLine, canonicalize_path, compose_invocation, dedup_sorted, docker_compose_words,
     file_metadata_signature, find_compose_file, matches_prefix, parse_non_empty_lines,
-    run_command_lines, selected_docker_compose_command, selected_docker_compose_file,
+    run_command_lines,
 };
 use std::path::Path;
 use tracing::warn;
@@ -88,20 +88,7 @@ pub(super) fn collect(
             cached_only,
         ),
         "docker.compose_service" => {
-            let compose_file = selected_docker_compose_file(parsed_command_line, current_dir);
-            if cached_only {
-                collector.collect_compose_service_candidates_cached(
-                    current_dir,
-                    current_token,
-                    compose_file.as_deref(),
-                )
-            } else {
-                collector.collect_compose_service_candidates(
-                    current_dir,
-                    current_token,
-                    compose_file.as_deref(),
-                )
-            }
+            collector.compose_candidates(parsed_command_line, current_dir, cached_only)
         }
         "podman.image" => collector.collect_container_image_candidates(
             "podman",
@@ -157,41 +144,80 @@ impl DynamicCompletionProvider {
             );
         }
 
-        let Some(command_name) = selected_docker_compose_command(parsed_command_line) else {
+        self.compose_candidates(parsed_command_line, current_dir, cached_only)
+    }
+
+    fn compose_candidates(
+        &self,
+        parsed: &ParsedCommandLine,
+        current_dir: &Path,
+        cached_only: bool,
+    ) -> Vec<EnhancedCandidate> {
+        let Some(invocation) = compose_invocation(parsed, current_dir) else {
             return Vec::new();
         };
-
-        match parsed_command_line.completion_context {
-            CompletionContext::SubCommand | CompletionContext::Argument { .. } => {
-                let service_commands = [
-                    "build", "cp", "create", "down", "exec", "kill", "logs", "pause", "port", "ps",
-                    "pull", "push", "restart", "rm", "run", "scale", "start", "stop", "top",
-                    "unpause", "up", "wait",
-                ];
-
-                if service_commands.contains(&command_name) {
-                    let current_token = parsed_command_line.current_token.as_str();
-                    let compose_file =
-                        selected_docker_compose_file(parsed_command_line, current_dir);
-                    if cached_only {
-                        self.collect_compose_service_candidates_cached(
-                            current_dir,
-                            current_token,
-                            compose_file.as_deref(),
-                        )
-                    } else {
-                        self.collect_compose_service_candidates(
-                            current_dir,
-                            current_token,
-                            compose_file.as_deref(),
-                        )
-                    }
-                } else {
-                    Vec::new()
-                }
-            }
-            _ => Vec::new(),
+        match &parsed.completion_context {
+            CompletionContext::SubCommand | CompletionContext::Argument { .. } => {}
+            // After global flags the generic parser may stop at "compose".
+            // The -f in "logs -f" means follow, not another Compose file.
+            CompletionContext::OptionValue { option_name, .. }
+                if invocation.command == "logs" && option_name == "-f" => {}
+            _ => return Vec::new(),
         }
+        if invocation.service_consumed
+            || !matches!(
+                invocation.command,
+                "build"
+                    | "cp"
+                    | "create"
+                    | "down"
+                    | "exec"
+                    | "kill"
+                    | "logs"
+                    | "pause"
+                    | "port"
+                    | "ps"
+                    | "pull"
+                    | "push"
+                    | "restart"
+                    | "rm"
+                    | "run"
+                    | "scale"
+                    | "start"
+                    | "stop"
+                    | "top"
+                    | "unpause"
+                    | "up"
+                    | "wait"
+                    | "events"
+                    | "images"
+            )
+        {
+            return Vec::new();
+        }
+        let token = parsed.completion_query();
+        let collect = |path: Option<&Path>| {
+            if cached_only {
+                self.collect_compose_service_candidates_cached(current_dir, &token, path)
+            } else {
+                self.collect_compose_service_candidates(current_dir, &token, path)
+            }
+        };
+        let mut services = if invocation.files.is_empty() {
+            collect(None)
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            invocation
+                .files
+                .iter()
+                .flat_map(|path| collect(Some(path)))
+                .filter(|candidate| seen.insert(candidate.text.clone()))
+                .collect()
+        };
+        if services.iter().any(|c| c.text.starts_with(&token)) {
+            services.retain(|c| c.text.starts_with(&token));
+        }
+        services
     }
 
     fn collect_docker_object_candidates(
@@ -206,6 +232,15 @@ impl DynamicCompletionProvider {
             _ => return Vec::new(),
         }
 
+        if matches!(
+            subcommand,
+            "run" | "exec" | "push" | "tag" | "logs" | "attach" | "top"
+        ) && !matches!(
+            parsed_command_line.completion_context,
+            CompletionContext::Argument { arg_index: 0, .. }
+        ) {
+            return Vec::new();
+        }
         match subcommand {
             "run" | "rmi" | "push" | "tag" => self.collect_docker_image_candidates(
                 current_dir,

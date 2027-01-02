@@ -45,6 +45,12 @@
     {
       "name": "run",
       "description": "Run a script",
+      "options": [
+        { "long": "--if-present", "description": "Skip packages without the script" },
+        { "long": "--parallel", "description": "Run scripts concurrently across packages" },
+        { "long": "--stream", "description": "Stream output from child processes" },
+        { "long": "--silent", "description": "Suppress pnpm logging" }
+      ],
       "arguments": [
         {
           "name": "script",

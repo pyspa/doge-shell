@@ -1025,6 +1025,21 @@ Git definition. A global `co` and definitions for other commands stay available.
 
 ### Key Bindings
 
+Type a command and a space, then use a picker to insert one quoted argument.
+For example, after `docker logs `, press `Ctrl+x`, release it and press `d`.
+Enter inserts the name and leaves the command ready to edit. Esc cancels.
+Insertion requires a free argument position outside quotes, redirects and aliases.
+
+| Keys | Action for `bind` | Selection |
+| --- | --- | --- |
+| `Ctrl+T` | `insert-file` | File path from `fd` or `fdfind` |
+| `Ctrl+x p` | `insert-pid` | PID by process name or number |
+| `Ctrl+x g` | `insert-branch` | Local Git branch |
+| `Ctrl+x d` | `insert-container` | Running Docker container name |
+| `Ctrl+x f` | `open-file` | Open a file with `ef` and keep the draft |
+
+For other sources, use [`pick` in a structured pipeline](structured-pipelines.md#pick-values-interactively).
+
 - `Tab` - Context-aware completion
 - `Ctrl+R` - Interactive history search using the current input as the query (see [History Search](#history-search))
 - `Ctrl+C` - Cancel current command (press twice to exit shell)

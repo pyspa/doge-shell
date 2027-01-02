@@ -13,7 +13,7 @@ pub(super) struct Item {
     pub value: String,
 }
 
-pub(super) struct Draft {
+pub(crate) struct Draft {
     text: String,
     byte: usize,
     aliases: HashSet<String>,
@@ -71,7 +71,7 @@ impl Draft {
     }
 }
 
-pub(super) fn clean(s: &str) -> bool {
+pub(crate) fn clean(s: &str) -> bool {
     !s.chars().any(|c| {
         c.is_control()
             || matches!(c, '\u{fffd}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

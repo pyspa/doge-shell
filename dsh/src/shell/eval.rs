@@ -299,6 +299,7 @@ pub async fn eval_str(
                 shell,
                 &mut job,
                 had_dynamic,
+                planned.pick.is_some(),
                 crate::repl::confirmation::confirm_action,
                 |argv| {
                     if planned.struct_pipe_input.is_some() {
@@ -417,7 +418,17 @@ pub async fn eval_str(
                 }
 
                 let schema = schema_spec.as_ref().filter(|_| exit_code == 0);
-                match struct_pipe::evaluate(shell, output, input, schema, &job.struct_pipe_exprs) {
+                let result =
+                    struct_pipe::evaluate(shell, output, input, schema, &job.struct_pipe_exprs)
+                        .and_then(|value| match &planned.pick {
+                            Some(pick) => pick.run(
+                                value,
+                                ctx.interactive && ctx.foreground && job.foreground,
+                                schema,
+                            ),
+                            None => Ok(value),
+                        });
+                match result {
                     Ok(value) if value == Value::NIL => {}
                     Ok(value) => {
                         let rendered = format!("{value}\n");

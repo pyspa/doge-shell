@@ -15,6 +15,8 @@
 use std::fmt;
 
 pub(crate) mod completion;
+mod pick;
+pub use pick::Pick;
 
 /// Explicit readers consume command stdout before the first Lisp expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -95,7 +97,7 @@ impl fmt::Display for DesugarError {
             ),
             Self::UnknownStage(word) => write!(
                 f,
-                "unknown `|:` stage '{word}' (expected one of: from-json, from-csv, from-jsonl, where, select, sort, head, tail, count, distinct, rename, group-by, count-by, sum, avg, min, max, to-json, to-csv)"
+                "unknown `|:` stage '{word}' (expected one of: from-json, from-csv, from-jsonl, where, select, pick, sort, head, tail, count, distinct, rename, group-by, count-by, sum, avg, min, max, to-json, to-csv)"
             ),
             Self::WrongArgumentCount { stage, expected } => {
                 write!(f, "`{stage}` expects {expected}")
@@ -186,6 +188,18 @@ pub fn desugar_or_error_call(expr: &str) -> String {
 /// stopped at before this text is handed over).
 /// Keep whitespace intact so completion can distinguish a trailing space.
 fn split_stages(s: &str) -> Result<Vec<&str>, DesugarError> {
+    let (stages, balanced) = stage_segments(s);
+    if !balanced {
+        return Err(DesugarError::UnterminatedQuote);
+    }
+    if stages.iter().any(|stage| stage.trim().is_empty()) {
+        return Err(DesugarError::EmptyStage);
+    }
+    Ok(stages)
+}
+
+// Planning must recognize a pick even if its final argument is incomplete.
+fn stage_segments(s: &str) -> (Vec<&str>, bool) {
     let mut stages = Vec::new();
     let mut start = 0;
     let mut quote = None;
@@ -200,14 +214,8 @@ fn split_stages(s: &str) -> Result<Vec<&str>, DesugarError> {
             _ => {}
         }
     }
-    if quote.is_some() {
-        return Err(DesugarError::UnterminatedQuote);
-    }
     stages.push(&s[start..]);
-    if stages.iter().any(|stage| stage.trim().is_empty()) {
-        return Err(DesugarError::EmptyStage);
-    }
-    Ok(stages)
+    (stages, quote.is_none())
 }
 
 /// Splits one stage into whitespace-separated words, honouring quotes.

@@ -2,6 +2,8 @@
 mod common;
 #[path = "terminal_cwd/editor_git.rs"]
 mod editor_git;
+#[path = "terminal_cwd/pick.rs"]
+mod pick;
 
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::pty::{Winsize, openpty};

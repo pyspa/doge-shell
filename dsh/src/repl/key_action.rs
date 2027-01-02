@@ -10,6 +10,15 @@ const CTRL: KeyModifiers = KeyModifiers::CONTROL;
 const ALT: KeyModifiers = KeyModifiers::ALT;
 const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickSource {
+    File,
+    Pid,
+    Branch,
+    Container,
+    OpenFile,
+}
+
 /// Action corresponding to key input
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyAction {
@@ -71,6 +80,7 @@ pub enum KeyAction {
     // Command Palette
     OpenCommandPalette,
     ChangeToFileDirectory,
+    Pick(PickSource),
     StashInput,
     RestoreInput,
     /// Browse this session's command blocks with their captured output.
@@ -298,6 +308,7 @@ pub fn determine_key_action(key: &KeyEvent, ctx: &KeyContext) -> KeyAction {
 
         // Alt+x: Command Palette
         (KeyCode::Char('x'), ALT) => KeyAction::OpenCommandPalette,
+        (KeyCode::Char('t'), CTRL) => KeyAction::Pick(PickSource::File),
         (KeyCode::Char('o'), ALT) => KeyAction::ChangeToFileDirectory,
 
         // Move to line start/end

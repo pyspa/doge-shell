@@ -26,6 +26,7 @@ const SYNTAX: &str = "syntax
   Explicit saves, AI requests and external tools can still record data.
   Use ; or a newline between commands, && and || for conditional execution.
   Use | for text, |: for structured data, < for input and > or >> for output.
+  Select a column interactively with ps aux |: pick pid [--query TEXT] [--multi].
   Use $(...) for command substitution and standalone (...) for an isolated group.
   See help compatibility for differences from Bash.";
 
@@ -44,6 +45,9 @@ const KEY_SHORTCUTS: &str = concat!(
     "Default keyboard shortcuts\n\n",
     "  Ctrl+R              Search history\n",
     "  Ctrl+_ / Alt+/      Undo / redo\n",
+    "  Ctrl+T              Insert a file path at an argument boundary\n",
+    "  Ctrl+x p / g / d    Insert a PID, local Git branch or running container name\n",
+    "  Ctrl+x f            Find and edit a file (ef)\n",
     "  Alt+o               Change to a file’s directory (cdf)\n",
     "  Alt+;               Insert a snippet\n",
     "  Alt+n / Alt+p       Next / previous snippet field\n",

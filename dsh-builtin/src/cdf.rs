@@ -72,7 +72,7 @@ pub fn pick_parent(runtime: &CommandRuntimeSnapshot, query: &str) -> Result<Opti
     }))
 }
 
-pub(crate) fn pick_file(
+pub fn pick_file(
     runtime: &CommandRuntimeSnapshot,
     prompt: &str,
     query: &str,

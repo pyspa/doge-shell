@@ -3,7 +3,7 @@ use std::{fs, io::Write, os::unix::fs::PermissionsExt};
 
 const PROMPT: &[u8] = b"\x1b]133;B\x1b\\";
 
-fn start(root: &tempfile::TempDir, tools: &[(&str, &str)]) -> Capture {
+pub(super) fn start(root: &tempfile::TempDir, tools: &[(&str, &str)]) -> Capture {
     for (name, body) in tools {
         let path = root.path().join(name);
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();

@@ -460,6 +460,7 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
             execution::handle_execute_background(repl).await?;
             return Ok(ReplControlFlow::Continue);
         }
+        KeyAction::Pick(source) => return pick::handle(repl, source),
         KeyAction::ChangeToFileDirectory => {
             use dsh_builtin::shell_capabilities::ProcessEnvironmentCapability;
             let runtime = repl.shell.command_runtime_snapshot();

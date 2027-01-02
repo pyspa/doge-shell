@@ -120,6 +120,20 @@ const HELP_TOPICS: &[HelpTopic] = &[
         related: &["cdf", "ed"],
     },
     HelpTopic {
+        name: "gpr",
+        category: "git",
+        summary: "Check out, create or inspect GitHub pull requests.",
+        usage: crate::gpr::USAGE,
+        examples: &[
+            "gpr",
+            "gpr -c",
+            "gpr --checks",
+            "gpr --watch 42",
+            "gpr --failed",
+        ],
+        related: &["gpush", "gco"],
+    },
+    HelpTopic {
         name: "gpush",
         category: "git",
         summary: "Push HEAD to a selected remote branch.",

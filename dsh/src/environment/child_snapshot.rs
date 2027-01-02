@@ -6,7 +6,7 @@
 //! client, the lifecycle worker, the history writer thread, the secret
 //! manager runtime, completion caches. This snapshot is the opposite: plain
 //! data only, captured under a read lock in the parent and applied to a fresh
-//! `Environment::new()` in the helper. The snapshot is authoritative — the
+//! environment in the helper. The snapshot is authoritative — the
 //! helper never re-runs `config.lisp`, so aliases and variables cannot drift
 //! or double-apply side effects.
 //!
@@ -96,22 +96,46 @@ impl ChildShellSnapshot {
     /// normal startup). Afterwards `chdir` to the snapshot cwd — the helper
     /// must not depend on `posix_spawn` cwd inheritance alone.
     pub fn apply_to(&self, env: &mut Environment) {
-        env.invocation = self.invocation.clone();
+        self.clone().install(env);
+    }
+
+    /// Start with an empty variable map. Importing the ambient environment
+    /// would create exports and projections that the snapshot immediately replaces.
+    pub(crate) fn into_helper_environment(
+        self,
+        isolated: bool,
+    ) -> (std::sync::Arc<parking_lot::RwLock<Environment>>, PathBuf) {
+        let fresh = Environment::new_with_variables(isolated, HashMap::new());
+        let cwd = {
+            let mut env = fresh.write();
+            let cwd = self.install(&mut env);
+            // Even helpers with a TTY stdin are noninteractive.
+            env.invocation.interactive = false;
+            cwd
+        };
+        (fresh, cwd)
+    }
+
+    /// Helpers own the decoded request. Move its collections directly into
+    /// the environment and return the cwd for the subsequent chdir.
+    fn install(self, env: &mut Environment) -> PathBuf {
+        env.invocation = self.invocation;
         env.last_exit_status = self.last_exit_status;
         env.last_async_pid = self.last_async_pid;
-        env.variable_state.variables = self.variables.clone();
-        env.variable_state.exported_vars = self.exported_vars.clone();
-        env.variable_state.alias.replace(self.aliases.clone());
-        env.variable_state.abbreviations = self.abbreviations.clone();
-        env.variable_state.command_abbreviations = self.command_abbreviations.clone();
-        env.variable_state.paths = self.paths.clone();
-        env.variable_state.z_exclude = self.z_exclude.clone();
-        env.dir_stack = self.dir_stack.clone();
+        env.variable_state.variables = self.variables;
+        env.variable_state.exported_vars = self.exported_vars;
+        env.variable_state.alias.replace(self.aliases);
+        env.variable_state.abbreviations = self.abbreviations;
+        env.variable_state.command_abbreviations = self.command_abbreviations;
+        env.variable_state.paths = self.paths;
+        env.variable_state.z_exclude = self.z_exclude;
+        env.dir_stack = self.dir_stack;
         *env.policy_state.safety_level.write() = safety_from_str(&self.safety_level);
-        *env.policy_state.execute_allowlist.write() = self.execute_allowlist.clone();
-        *env.policy_state.shell_always_allowlist.write() = self.shell_always_allowlist.clone();
+        *env.policy_state.execute_allowlist.write() = self.execute_allowlist;
+        *env.policy_state.shell_always_allowlist.write() = self.shell_always_allowlist;
         env.shell_options = self.shell_options;
         env.refresh_variable_projections();
+        self.cwd
     }
 }
 
@@ -226,6 +250,22 @@ mod tests {
             Some(&"inherited".to_string())
         );
         assert!(!guard.child_process_env().contains_key("LOCAL_VAR"));
+    }
+
+    #[test]
+    fn helper_uses_only_snapshot_variables_and_forces_noninteractive() {
+        let source = Environment::new_synthetic();
+        source.write().invocation.interactive = true;
+        let snapshot = ChildShellSnapshot::capture(&source.read());
+        for isolated in [true, false] {
+            let (fresh, cwd) = snapshot.clone().into_helper_environment(isolated);
+            let guard = fresh.read();
+            assert_eq!(cwd, snapshot.cwd);
+            assert!(!guard.invocation.interactive);
+            assert_eq!(guard.isolated_projection, isolated);
+            assert_eq!(guard.variable_state.variables, snapshot.variables);
+            assert_eq!(guard.variable_state.exported_vars, snapshot.exported_vars);
+        }
     }
 
     #[test]

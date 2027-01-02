@@ -85,20 +85,11 @@ fn run(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()>
     let mut paths = repository_picker::list(proxy)?;
     paths.sort_unstable();
     let runtime = proxy.command_runtime_snapshot()?;
-    let mut errors = 0;
-    let mut rows = Vec::with_capacity(paths.len());
-    for path in paths {
-        let result = match inspect(&runtime, &path) {
-            Ok(status) => Outcome::Status(status),
-            Err(err) => {
-                errors += 1;
-                Outcome::Error {
-                    error: format!("{err:#}"),
-                }
-            }
-        };
-        rows.push(Repository { path, result });
-    }
+    let rows = inspect_all(paths, |path| inspect(&runtime, path));
+    let errors = rows
+        .iter()
+        .filter(|row| matches!(row.result, Outcome::Error { .. }))
+        .count();
     if json {
         ctx.write_stdout(&serde_json::to_string(&rows)?)?;
     } else if rows.is_empty() {
@@ -112,6 +103,40 @@ fn run(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()>
         rows.len()
     );
     Ok(())
+}
+
+/// Each worker claims one path and its output slot together. Keep Git I/O
+/// outside the lock and let the caller drain the queue even on spawn failure.
+fn inspect_all(
+    paths: Vec<String>,
+    inspect: impl Fn(&str) -> Result<Status> + Sync,
+) -> Vec<Repository> {
+    let workers = paths.len().min(4);
+    let mut rows: Vec<_> = (0..paths.len()).map(|_| None).collect();
+    let queue = std::sync::Mutex::new(paths.into_iter().zip(&mut rows));
+    std::thread::scope(|scope| {
+        let run = || loop {
+            let next = queue.lock().unwrap().next();
+            let Some((path, slot)) = next else { break };
+            let result = match inspect(&path) {
+                Ok(status) => Outcome::Status(status),
+                Err(err) => Outcome::Error {
+                    error: format!("{err:#}"),
+                },
+            };
+            *slot = Some(Repository { path, result });
+        };
+        for _ in 1..workers {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, run)
+                .is_err()
+            {
+                break;
+            }
+        }
+        run();
+    });
+    rows.into_iter().map(Option::unwrap).collect()
 }
 
 fn table(rows: &[Repository]) -> String {
@@ -196,6 +221,27 @@ fn parse(stdout: &[u8]) -> Result<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_results_preserve_order_duplicates_and_errors() {
+        let paths: Vec<_> = ["a", "a", "b", "c", "d", "e", "f"].map(String::from).into();
+        let rows = inspect_all(paths.clone(), |path| {
+            ensure!(path != "b", "missing");
+            Ok(Status {
+                branch: path.to_owned(),
+                ..Default::default()
+            })
+        });
+        assert!(rows.iter().map(|r| &r.path).eq(&paths));
+        for row in rows {
+            match row.result {
+                Outcome::Status(s) => assert_eq!(s.branch, row.path),
+                Outcome::Error { error } => {
+                    assert_eq!((row.path.as_str(), error.as_str()), ("b", "missing"))
+                }
+            }
+        }
+    }
 
     #[test]
     fn clean_without_comparison_is_not_zero_ahead() {

@@ -21,6 +21,37 @@ pub(crate) fn analyze_input(repl: &Repl<'_>, input: &str) -> InputAnalysis {
         };
     }
 
+    if let Some(words) = completion_lib::command_segment::plain_word_ranges(input) {
+        let tokens = words
+            .enumerate()
+            .map(|(index, range)| parser::HighlightToken {
+                start: range.start,
+                end: range.end,
+                kind: if index == 0 {
+                    parser::HighlightKind::Command
+                } else {
+                    parser::HighlightKind::Argument
+                },
+            })
+            .collect();
+        let (mut ranges, can_execute) = super::render::highlight_result_to_ranges(
+            repl,
+            parser::HighlightResult {
+                tokens,
+                error: None,
+            },
+            input,
+        );
+        apply_cached_path_highlighting(input, &mut ranges);
+        return InputAnalysis {
+            color_ranges: Some(ranges),
+            can_execute,
+        };
+    }
+    analyze_with_grammar(repl, input)
+}
+
+fn analyze_with_grammar(repl: &Repl<'_>, input: &str) -> InputAnalysis {
     match ShellParser::parse(Rule::commands, input) {
         Ok(pairs) => {
             let consumed = pairs.clone().next().map(|pair| pair.as_span().end());
@@ -61,10 +92,9 @@ pub(crate) fn analyze_input(repl: &Repl<'_>, input: &str) -> InputAnalysis {
 }
 
 fn apply_cached_path_highlighting(input: &str, color_ranges: &mut [(usize, usize, ColorType)]) {
+    let paths = completion_lib::path::HighlightPaths::default();
     for (start, end, kind) in color_ranges.iter_mut() {
-        if is_path_like_argument_color(*kind)
-            && completion_lib::is_path_cached_for_shell_token(&input[*start..*end])
-        {
+        if is_path_like_argument_color(*kind) && paths.contains(&input[*start..*end]) {
             *kind = ColorType::ValidPath;
         }
     }
@@ -229,6 +259,27 @@ mod tests {
 
     fn new_repl(shell: &mut Shell) -> Repl<'_> {
         Repl::new(shell)
+    }
+
+    #[tokio::test]
+    async fn literal_highlighting_agrees_with_the_execution_grammar() {
+        let mut shell = Shell::new(Environment::new_synthetic());
+        let repl = new_repl(&mut shell);
+        for input in [
+            "",
+            "  ",
+            "echo",
+            " echo  a -n  ",
+            "git status --short",
+            "cd ../a-b/c_2",
+            "12\t3 ./a  0",
+            "/bin/echo --",
+        ] {
+            let actual = analyze_input(&repl, input);
+            let expected = analyze_with_grammar(&repl, input);
+            assert_eq!(actual.color_ranges, expected.color_ranges, "{input:?}");
+            assert_eq!(actual.can_execute, expected.can_execute, "{input:?}");
+        }
     }
 
     fn cache_spaced_file() -> (tempfile::TempDir, std::path::PathBuf) {

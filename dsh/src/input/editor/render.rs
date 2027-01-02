@@ -50,9 +50,23 @@ impl Input {
         let mut last_end = 0;
 
         // color_ranges is already sorted by start position in compute_color_ranges
-        for &(start, end, color_type) in color_ranges {
-            if start < last_end || start >= end {
+        let mut ranges = color_ranges.iter().copied().peekable();
+        while let Some((start, mut end, color_type)) = ranges.next() {
+            if start < last_end || start >= end || input_str.get(start..end).is_none() {
                 continue;
+            }
+            // Plain spaces have no foreground ink. Keep one ANSI run across
+            // adjacent arguments, never across a newline or a history match.
+            while color_type == ColorType::Argument
+                && let Some(&(next, stop, ColorType::Argument)) = ranges.peek()
+                && next < stop
+                && input_str.get(next..stop).is_some()
+                && input_str
+                    .get(end..next)
+                    .is_some_and(|gap| gap.bytes().all(|b| b == b' '))
+            {
+                end = stop;
+                ranges.next();
             }
             let Some(colored_text) = input_str.get(start..end) else {
                 continue;
@@ -203,4 +217,25 @@ fn stability_color_ranges() {
             .unwrap();
         assert_eq!(buf, expected.as_bytes());
     }
+}
+
+#[test]
+fn contiguous_argument_colors_share_one_run_but_keep_line_breaks() {
+    let mut input = Input::new(InputConfig::default());
+    input.reset("ab  cd\nef".into());
+    let mut buf = Vec::new();
+    input
+        .write_colored_ranges_to(
+            &mut buf,
+            &[
+                (0, 2, ColorType::Argument),
+                (4, 6, ColorType::Argument),
+                (7, 9, ColorType::Argument),
+            ],
+        )
+        .unwrap();
+    let rendered = String::from_utf8(buf).unwrap();
+    assert!(rendered.contains("ab  cd"));
+    assert!(rendered.contains("\r\n"));
+    assert!(rendered.contains("ef"));
 }

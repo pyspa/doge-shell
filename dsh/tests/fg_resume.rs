@@ -84,7 +84,7 @@ impl Session {
         self.output[from..].windows(bytes.len()).any(|w| w == bytes)
     }
 
-    fn pump(&mut self, timeout: Duration) {
+    fn read_output(&mut self, timeout: Duration) {
         let mut fd = libc::pollfd {
             fd: self.master.as_raw_fd(),
             events: libc::POLLIN,
@@ -92,13 +92,22 @@ impl Session {
         };
         // Return to the deadline check between reads, including when the
         // editor is continuously redrawing in response to a burst of keys.
-        let ready = unsafe { libc::poll(&mut fd, 1, timeout.as_millis().min(20) as i32) };
-        if ready > 0 && fd.revents & libc::POLLIN != 0 {
-            let mut buf = [0; 8192];
-            if let Ok(n) = self.master.read(&mut buf) {
-                self.output.extend_from_slice(&buf[..n]);
+        unsafe {
+            libc::poll(&mut fd, 1, timeout.as_millis().min(20) as i32);
+        }
+        let mut buf = [0; 8192];
+        for _ in 0..32 {
+            match self.master.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => self.output.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
             }
         }
+    }
+
+    fn pump(&mut self, timeout: Duration) {
+        self.read_output(timeout);
         // Each PID comes from an isolated fixture. FullProxy deliberately
         // creates its own session; that fixture also records its shell parent.
         let shell = Pid::from_raw(self.child.id() as i32);
@@ -174,6 +183,27 @@ impl Session {
             getsid(Some(*pid)) == Ok(*session) && getpgid(Some(*pid)) == Ok(*group)
         });
     }
+
+    // Keep draining the PTY while the shell finishes its final redraw and
+    // closes the slave. A blocking wait here also holds the suite's mutex.
+    fn reap(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.read_output(Duration::from_millis(10));
+        }
+    }
+
+    fn exit_shell(mut self) {
+        self.send("exit");
+        let status = self.reap().expect("interactive shell exit");
+        assert!(status.success(), "shell exit: {status}");
+    }
 }
 
 impl Drop for Session {
@@ -184,10 +214,18 @@ impl Drop for Session {
                 let _ = killpg(*group, Signal::SIGKILL);
             }
         }
+        // try_wait remembers the status after exit_shell has reaped the child.
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
         if killpg(Pid::from_raw(self.child.id() as i32), Signal::SIGKILL).is_err() {
             let _ = self.child.kill();
         }
-        let _ = self.child.wait();
+        if let Err(err) = self.reap()
+            && !std::thread::panicking()
+        {
+            panic!("failed to reap PTY shell: {err}");
+        }
     }
 }
 
@@ -737,6 +775,7 @@ fn tab_completes_local_bindings_in_both_lisp_prompts() {
     s.until(|s| s.contains(call, b"\r\n42\r\nlisp> "));
     s.send(":quit");
     s.finished(start, 0);
+    s.exit_shell();
 }
 
 #[test]
@@ -770,6 +809,7 @@ fn tab_completes_live_lisp_names_in_both_prompts() {
     s.until(|s| s.contains(builtin, b"\r\n3\r\nlisp> "));
     s.send(":quit");
     s.finished(start, 0);
+    s.exit_shell();
 }
 
 #[test]
@@ -833,6 +873,7 @@ fn interactive_lisp_reuses_shell_definitions_and_recovers_on_the_terminal() {
     let after = s.send("lisp '(print (+ total fee))'");
     s.finished(after, 0);
     assert!(s.contains(after, b"365\r\n"));
+    s.exit_shell();
 }
 
 #[test]
@@ -855,6 +896,7 @@ fn interactive_lisp_requires_terminal_io_and_returns_on_eof() {
     s.finished(start, 0);
     let after = s.send("echo back-in-shell");
     s.finished(after, 0);
+    s.exit_shell();
 }
 
 #[test]
@@ -868,6 +910,7 @@ fn interactive_lisp_merged_error_precedes_the_next_prompt() {
     assert!(s.contains(error, b"is not defined\r\nlisp> "));
     s.send(":quit");
     s.finished(start, 0);
+    s.exit_shell();
 }
 
 #[test]

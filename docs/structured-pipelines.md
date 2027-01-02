@@ -106,6 +106,9 @@ go test -json ./... |: from-jsonl | where Action is fail | select Package Test |
 - `from-jsonl` skips blank lines and requires one JSON object per remaining
   line. Missing fields stay absent, as in a JSON array of objects.
 
+Explicit readers require the foreground shell. Background jobs, subshells
+and substitutions reject them before launching the producer.
+
 Explicit readers accept up to 8 MiB of stdout. Invalid or oversized input
 fails without printing the input or partial results. JSON Lines errors
 report the physical line number. The producer's stderr stays separate.

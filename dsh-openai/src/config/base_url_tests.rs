@@ -83,3 +83,17 @@ fn from_getter_skips_a_blank_primary_base_url() {
         );
     }
 }
+
+#[test]
+fn explicit_slashes_are_not_an_unset_base_url() {
+    for value in ["/", " /// "] {
+        let cfg = OpenAiConfig::from_getter(|key| match key {
+            "AI_CHAT_API_KEY" => Some("test-key".into()),
+            "AI_CHAT_BASE_URL" => Some(value.into()),
+            _ => None,
+        });
+        assert!(cfg.validate().is_err(), "{value:?}");
+        assert!(cfg.readiness().is_err());
+        assert_ne!(cfg.base_url(), DEFAULT_BASE_URL.trim_end_matches('/'));
+    }
+}

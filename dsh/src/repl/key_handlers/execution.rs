@@ -29,13 +29,24 @@ fn write_command_boundary(bytes: &[u8]) {
     }
 }
 
+fn needs_continuation(input: &str, foreground: bool) -> bool {
+    if crate::ai_task_input::classify(input).is_some() {
+        return false;
+    }
+    // Only foreground Enter interprets |! as a literal question.
+    let command = if foreground && input.contains("|!") {
+        crate::ai_task_input::output_pipe(input).map_or(input, |(left, _)| left)
+    } else {
+        input
+    };
+    crate::parser::is_incomplete_input(command)
+}
+
 /// Collect another physical line, or promote the complete logical command for submission.
-fn continue_incomplete_input(repl: &mut Repl<'_>) -> bool {
+fn continue_incomplete_input(repl: &mut Repl<'_>, foreground: bool) -> bool {
     let line = repl.input.as_str();
     let command = repl.state.logical_input(line);
-    if crate::ai_task_input::classify(&command).is_none()
-        && crate::parser::is_incomplete_input(&command)
-    {
+    if needs_continuation(&command, foreground) {
         repl.state.multiline_buffer.push_str(line);
         repl.state.multiline_buffer.push('\n');
         repl.input.clear();
@@ -63,7 +74,7 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
         repl.input.as_str()
     );
 
-    if continue_incomplete_input(repl) {
+    if continue_incomplete_input(repl, true) {
         return Ok(());
     }
 
@@ -470,7 +481,7 @@ fn apply_observed_output_to_block(block: &mut CommandBlock, output: &ObservedOut
 
 /// Execute the current content of the input buffer in the background.
 pub(crate) async fn handle_execute_background(repl: &mut Repl<'_>) -> Result<()> {
-    if continue_incomplete_input(repl) {
+    if continue_incomplete_input(repl, false) {
         return Ok(());
     }
     super::super::abbreviation::expand(repl, "");
@@ -640,4 +651,11 @@ pub(crate) fn handle_interrupt(repl: &mut Repl<'_>) -> Result<()> {
         renderer.flush().ok();
         Ok(())
     }
+}
+
+#[test]
+fn ai_pipe_question_is_literal_for_continuation() {
+    assert!(!needs_continuation("echo ok |! what's this", true));
+    assert!(needs_continuation("echo 'open |! question", true));
+    assert!(needs_continuation("echo ok |! what's this", false));
 }

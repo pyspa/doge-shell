@@ -414,8 +414,8 @@ fn sanitize_base_url(
     allow_insecure_http: bool,
 ) -> (String, Option<String>) {
     let Some(configured) = base_url
+        .filter(|value| !value.trim().is_empty())
         .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty())
     else {
         return (DEFAULT_BASE_URL.trim_end_matches('/').to_string(), None);
     };

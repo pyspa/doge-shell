@@ -38,8 +38,11 @@ pub(crate) use frecency_history::{FrecencyReloadApply, FrecencyReloadSnapshot};
 
 /// Whether recalling this input in dogesh would repeat a shell command.
 pub(crate) fn is_command_history_input(input: &str) -> bool {
+    if crate::ai_task_input::chat_prompt(input).is_some() {
+        return false;
+    }
     let input = input.trim();
-    if input.is_empty() || input.starts_with('!') {
+    if input.is_empty() {
         return false;
     }
     if input.starts_with('#')
@@ -59,7 +62,8 @@ fn standalone_block_explanation(input: &str) -> bool {
     use crate::parser::{Rule, ShellParser};
     use pest::Parser;
 
-    let Ok(mut parsed) = ShellParser::parse(Rule::completion_scan, input) else {
+    let joined = crate::parser::check::join_continued_lines(input);
+    let Ok(mut parsed) = ShellParser::parse(Rule::completion_scan, &joined) else {
         return false;
     };
     let mut words = Vec::with_capacity(3);

@@ -123,10 +123,17 @@ async fn evaluate_foreground_list(
             continue;
         }
 
-        // Helpers have no interactive picker. Reject after gating and before
-        // expansion or launch so unselected rows never reach the caller.
-        if planned.pick.is_some() {
-            let _ = ctx.write_stderr(super::super::struct_pipe::Pick::FOREGROUND);
+        // Helpers cannot evaluate explicit readers or run the picker. Reject
+        // after gating but before expansion, so raw input never escapes.
+        let unsupported = if planned.pick.is_some() {
+            Some(super::super::struct_pipe::Pick::FOREGROUND)
+        } else if planned.struct_pipe_input.is_some() {
+            Some("structured input requires the foreground shell")
+        } else {
+            None
+        };
+        if let Some(message) = unsupported {
+            let _ = ctx.write_stderr(message);
             last_exit_code = 1;
             super::publish_exit_status(shell, last_exit_code);
             gate_op = next_gate_op;

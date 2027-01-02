@@ -717,3 +717,23 @@ script = "resume"
 status = 1
 stdout_exact = ""
 stderr_contains = ["resume requires an interactive foreground shell"]
+
+[[case]]
+id = "pipeline.reader-background"
+class = "dogesh"
+mode = "command"
+script = "echo unparsed |: from-json | count || echo rejected & wait"
+[case.expect]
+status = 0
+stdout_exact = "rejected\n"
+stderr_contains = ["structured input requires the foreground shell"]
+
+[[case]]
+id = "pipeline.reader-substitution-and-skipped"
+class = "dogesh"
+mode = "command"
+script = 'echo "$(echo ready || echo skipped |: from-json | count; echo unparsed |: from-jsonl | count || echo rejected)"'
+[case.expect]
+status = 0
+stdout_exact = "ready\nrejected\n"
+stderr_contains = ["structured input requires the foreground shell"]

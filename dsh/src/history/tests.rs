@@ -443,10 +443,13 @@ fn test_frecency_from_file_restores_name_sorted_order() -> anyhow::Result<()> {
 fn command_history_input_distinguishes_ai_requests_from_command_arguments() {
     for input in [
         "!explain pwd",
+        "\\\n! chat",
+        "  \\\n  !& fix it",
         "  ! 説明して",
         "\t!& --edit fix it",
         "!!",
         "blocks explain 1",
+        "blocks \\\n explain 1",
         "blocks explain '2'",
         "blocks explain 1; # trailing comment",
         "\"blocks\" explain 1",

@@ -32,15 +32,22 @@ fn run(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()>
         std::path::Path::new(&path).is_dir(),
         "repository unavailable: {path}"
     );
-    open_frame(proxy, std::path::Path::new(&path))
+    open_frame(proxy, std::path::Path::new(&path), None)
 }
 
-pub fn open_frame(proxy: &mut dyn ShellProxy, path: &std::path::Path) -> Result<()> {
+pub fn open_frame(
+    proxy: &mut dyn ShellProxy,
+    path: &std::path::Path,
+    line: Option<u32>,
+) -> Result<()> {
     let mut client = runtime_command(proxy, "emacsclient")?;
     client.args(["--create-frame", "--no-wait"]);
     configure_display(proxy, &mut client)?;
+    client.arg("--");
+    if let Some(line) = line {
+        client.arg(format!("+{line}"));
+    }
     let status = client
-        .arg("--")
         .arg(path)
         .status()
         .context("failed to launch emacsclient")?;

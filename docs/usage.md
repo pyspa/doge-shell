@@ -789,6 +789,13 @@ Esc, Ctrl+C or accepting no match leaves the directory unchanged.
 The key binding action is `change-to-file-directory`. File listing uses
 `fd --type file` (or `fdfind`) with its usual hidden-file and ignore rules.
 
+### Move to an ancestor
+
+Use `up` for the parent, `up 3` for three levels, or `up src` for the
+nearest ancestor named `src`. The current directory is excluded from name
+matching. Counts must be positive and cannot go above the filesystem root.
+`up --root` uses Git to find the current worktree root. Use `cd -` to return.
+
 ### Find and edit a file
 
 Run `ef` to search files under the current directory with the same
@@ -802,9 +809,17 @@ ef src/main.rs
 ef --new "design notes.md"
 ef --terminal --changed
 ef --emacs --recent main
+ef --grep 'fn main'
+ef --grep TODO --changed
 ef -- -filename
 ```
 
+- `--grep PATTERN` runs ripgrep (`rg`) under the current directory. Filter
+  matching lines in the picker and preview two lines on either side.
+  Enter opens the match at its line in Vim, Nano, Emacs or VS Code. Other
+  editors may open the file without jumping. Esc or no matches opens nothing.
+  Add `--changed` to search the full contents of changed files throughout
+  the Git worktree. Narrow the regex if the JSON output exceeds 16 MiB.
 - `--new` passes the path straight to the editor. Save there to create the file.
 - `--changed` searches existing files with staged, unstaged or untracked
   changes throughout the Git working tree.

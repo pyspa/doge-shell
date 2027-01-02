@@ -166,6 +166,10 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
         ("exit", new(exit, exit_description(), ParentSessionRequired)),
         ("cd", new(cd::command, cd::description(), Reexec)),
         (
+            "up",
+            new(crate::up::command, "Move to a parent directory", Reexec),
+        ),
+        (
             "cdf",
             new(cdf::command, cdf::description(), ParentSessionRequired),
         ),

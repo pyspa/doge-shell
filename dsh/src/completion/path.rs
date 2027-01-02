@@ -401,46 +401,64 @@ pub fn is_path_cached(path: &Path) -> bool {
         return false;
     };
 
-    // Only check cache, don't trigger background load.
-    //
-    // `get_entry` rather than `lookup`: this is a membership test, and `lookup`
-    // both walks every byte prefix of the key and clones the whole candidate Vec
-    // (one String per directory entry). This runs once per argument-ish highlight range
-    // on every keystroke, so the clone is the dominant cost. The prefix walk is
-    // also wrong for directory keys — it can match an unrelated directory whose
-    // path happens to be a prefix of this one (`/home/ma` vs `/home/ma2`).
-    if let Some(candidates) = PATH_COMPLETION_CACHE.get_entry(&request.key) {
-        let Some(name) = path.file_name() else {
-            return false;
-        };
-        // A bare 'foo' is listed under '.' as './foo'. Compare in the
-        // listing's display spelling rather than losing that provenance.
-        let path_str = request.display.join(name).display().to_string();
-        // Preserve the linear lookup's cheap first hit and single-entry miss.
-        // This equality check does not impose an ordering on trimmed paths.
-        if let Some(Candidate::Path(first)) = candidates.first()
-            && first.trim_end_matches(std::path::MAIN_SEPARATOR) == path_str
-        {
-            return true;
-        }
-        if candidates.len() <= 1 {
-            return false;
-        }
-        // scan_dir_candidates publishes only raw Candidate::Path values sorted
-        // by Candidate::Ord. Search that same order: trimming directory suffixes
-        // in the comparator would move "a/" before "a!" and break binary search.
-        // Joining file_name above leaves no trailing separator in this needle.
-        let mut needle = Candidate::Path(path_str);
-        if candidates.binary_search(&needle).is_ok() {
-            return true;
-        }
-        if let Candidate::Path(raw) = &mut needle {
-            raw.push(std::path::MAIN_SEPARATOR);
-        }
-        return candidates.binary_search(&needle).is_ok();
-    }
+    PATH_COMPLETION_CACHE
+        .get_entry(&request.key)
+        .is_some_and(|listing| listed_path(&request.display, path, &listing))
+}
 
-    false
+/// A frame sees a consistent listing for bare arguments. Resolve "." only
+/// once, even on a cache miss, and never trigger a scan from highlighting.
+#[derive(Default)]
+pub(crate) struct HighlightPaths {
+    cwd: std::cell::OnceCell<Option<Arc<Vec<Candidate>>>>,
+}
+
+impl HighlightPaths {
+    pub(crate) fn contains(&self, token: &str) -> bool {
+        let normalized = normalize_path_token(token);
+        let path = Path::new(&normalized);
+        if path.parent() != Some(Path::new("")) {
+            return is_path_cached(path);
+        }
+        self.cwd
+            .get_or_init(|| {
+                let request = DirectoryRequest::new(PathBuf::from(".")).ok()?;
+                PATH_COMPLETION_CACHE.get_entry(&request.key)
+            })
+            .as_ref()
+            .is_some_and(|listing| listed_path(Path::new("."), path, listing))
+    }
+}
+
+fn listed_path(display: &Path, path: &Path, candidates: &[Candidate]) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    // A bare 'foo' is listed under '.' as './foo'. Compare in the
+    // listing's display spelling rather than losing that provenance.
+    let path_str = display.join(name).display().to_string();
+    // Preserve the linear lookup's cheap first hit and single-entry miss.
+    // This equality check does not impose an ordering on trimmed paths.
+    if let Some(Candidate::Path(first)) = candidates.first()
+        && first.trim_end_matches(std::path::MAIN_SEPARATOR) == path_str
+    {
+        return true;
+    }
+    if candidates.len() <= 1 {
+        return false;
+    }
+    // scan_dir_candidates publishes only raw Candidate::Path values sorted
+    // by Candidate::Ord. Search that same order: trimming directory suffixes
+    // in the comparator would move "a/" before "a!" and break binary search.
+    // Joining file_name above leaves no trailing separator in this needle.
+    let mut needle = Candidate::Path(path_str);
+    if candidates.binary_search(&needle).is_ok() {
+        return true;
+    }
+    if let Candidate::Path(raw) = &mut needle {
+        raw.push(std::path::MAIN_SEPARATOR);
+    }
+    candidates.binary_search(&needle).is_ok()
 }
 
 pub(crate) fn is_path_cached_for_shell_token(raw_token: &str) -> bool {

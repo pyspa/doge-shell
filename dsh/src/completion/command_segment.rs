@@ -225,10 +225,42 @@ pub(crate) fn command_segment_at_cursor(input: &str, cursor: usize) -> CommandSe
     segment_scan(input, cursor).0
 }
 
+/// A conservative subset where both `completion_scan` and `commands`
+/// consist solely of literal words. Byte and character offsets coincide.
+/// Any possible shell syntax, including assignments, takes the grammar path.
+pub(crate) fn plain_word_ranges(input: &str) -> Option<impl Iterator<Item = Range<usize>> + '_> {
+    if !input
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'\t' | b'-' | b'_' | b'.' | b'/'))
+    {
+        return None;
+    }
+    let mut offset = 0;
+    Some(input.split([' ', '\t']).filter_map(move |word| {
+        let start = offset;
+        let end = start + word.len();
+        offset = end + 1;
+        (start != end).then_some(start..end)
+    }))
+}
+
 pub(super) fn segment_with_words(
     input: &str,
     cursor: usize,
 ) -> (CommandSegment, Vec<ShellTokenSpan>) {
+    if let Some(words) = plain_word_ranges(input) {
+        let spans = words
+            .map(|r| word_span(&input[r.clone()], r.start, r.start))
+            .collect();
+        return (
+            CommandSegment {
+                range: 0..input.len(),
+                multiple: false,
+                suppressed: false,
+            },
+            spans,
+        );
+    }
     let (segment, scan) = segment_scan(input, cursor);
     // Only a scan of exactly the active segment has the right lexical context
     // and coordinates. Re-tokenize isolated pipeline stages as before.

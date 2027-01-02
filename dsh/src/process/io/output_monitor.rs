@@ -77,6 +77,8 @@ pub struct OutputMonitor {
     /// directly so a not-yet-dispatched readiness event cannot hide bytes
     /// the kernel already holds.
     inner: tokio::io::unix::AsyncFd<std::fs::File>,
+    running_eof: bool,
+    resume_drain: bool,
     /// Incomplete record bytes kept across calls. New chunk bytes are
     /// appended here first, so a multi-byte character split across reads
     /// is only projected to the text observer once its record completes.
@@ -120,6 +122,8 @@ impl OutputMonitor {
             .context("OutputMonitor AsyncFd failed")?;
         Ok(OutputMonitor {
             inner,
+            running_eof: false,
+            resume_drain: false,
             pending_line: Vec::new(),
             outputed: false,
             captured_output: Vec::new(),
@@ -278,8 +282,32 @@ impl OutputMonitor {
     /// `pending_line` for a future call; only EOF publishes it early.
     pub fn drain_ready_now(&mut self) -> Result<()> {
         let mut flush = self.display_writer();
-        let _ = self.drain_ready_now_with_budget(RUNNING_DRAIN_BUDGET_BYTES, &mut flush)?;
+        let outcome = self.drain_ready_now_with_budget(RUNNING_DRAIN_BUDGET_BYTES, &mut flush)?;
+        self.running_eof = outcome.eof;
+        self.resume_drain = outcome.budget_exhausted;
         Ok(())
+    }
+
+    /// A wake only requests another bounded scan. Always rescan direct fds
+    /// after consuming an edge, including a stale edge from a previous read.
+    pub(crate) async fn wait_for_output(monitors: &[Self]) -> std::io::Result<()> {
+        use std::task::Poll;
+        std::future::poll_fn(|cx| {
+            for monitor in monitors {
+                if monitor.resume_drain {
+                    return Poll::Ready(Ok(()));
+                }
+                // Hangup stays readable even when there are no bytes left.
+                if !monitor.running_eof
+                    && let Poll::Ready(ready) = monitor.inner.poll_read_ready(cx)
+                {
+                    ready?.clear_ready();
+                    return Poll::Ready(Ok(()));
+                }
+            }
+            Poll::Pending
+        })
+        .await
     }
 
     fn drain_ready_now_with_budget<F>(

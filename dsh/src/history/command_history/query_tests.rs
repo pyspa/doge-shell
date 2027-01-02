@@ -458,3 +458,47 @@ fn event_time_range_and_exit_are_inclusive_before_limit() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn saved_filters_keep_boundaries_unicode_and_author() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut history = history_at(dir.path());
+    {
+        let conn = history.db.as_ref().unwrap().get_connection();
+        for (name, time, code) in [
+            ("old", 9, 1),
+            ("Kelvin", 10, 1),
+            ("success", 11, 0),
+            ("future", 12, 1),
+        ] {
+            for (table, stamp) in [
+                ("command_history", "timestamp"),
+                ("command_events", "started_at"),
+            ] {
+                conn.execute(&format!("INSERT INTO {table} (command,{stamp},exit_code,cwd,duration_ms,is_command) VALUES (?1,?2,?3,?4,100,1)"),
+                    rusqlite::params![name,time,code,"/a'b"])?;
+            }
+        }
+    }
+    let mut query = HistoryQuery {
+        time_range: Some(10..=11),
+        scope: HistoryScope::Cwd,
+        current_cwd: Some("/a'b".into()),
+        min_duration_ms: Some(100),
+        status: HistoryStatusFilter::Failure,
+        limit: Some(1),
+        ..Default::default()
+    };
+    for text in [None, Some("kelvin".to_owned())] {
+        query.text = text;
+        assert_eq!(history.search_all_entries(&query)?[0].entry, "Kelvin");
+        assert_eq!(
+            history.search_command_events(Some("human"), &query)?[0].command,
+            "Kelvin"
+        );
+    }
+    query.exit_code = Some(2);
+    assert!(history.search_all_entries(&query)?.is_empty());
+    assert!(history.search_command_events(None, &query)?.is_empty());
+    Ok(())
+}

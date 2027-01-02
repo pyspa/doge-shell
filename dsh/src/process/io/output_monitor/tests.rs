@@ -621,3 +621,28 @@ fn registration_failure_keeps_io_error_and_monitor_context() {
     assert_eq!(error.to_string(), "OutputMonitor AsyncFd failed");
     assert!(error.downcast_ref::<std::io::Error>().is_some());
 }
+
+#[tokio::test]
+async fn output_wait_skips_closed_stream_and_wakes_for_partial_record() {
+    let (read, writer) = unnamed_pipe();
+    let (other, mut open) = unnamed_pipe();
+    let mut monitors = [stdout_monitor(read), stdout_monitor(other)];
+    drop(writer);
+    monitors[0].drain_ready_now().unwrap();
+    {
+        let mut wake = std::pin::pin!(OutputMonitor::wait_for_output(&monitors));
+        assert!(futures::poll!(&mut wake).is_pending());
+        write_to_pipe(&mut open, b"part");
+        tokio::time::timeout(std::time::Duration::from_secs(2), wake)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    monitors[1].drain_ready_now().unwrap();
+    assert_eq!(monitors[1].pending_line, b"part");
+    drop(open);
+    monitors[1].drain_ready_now().unwrap();
+    assert_eq!(monitors[1].captured_output, b"part");
+    let mut wake = std::pin::pin!(OutputMonitor::wait_for_output(&monitors));
+    assert!(futures::poll!(&mut wake).is_pending());
+}

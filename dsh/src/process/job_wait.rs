@@ -404,7 +404,13 @@ async fn wait_loop(job: &mut Job, policy: JobWaitPolicy) -> Result<JobWaitOutcom
         {
             Ok(Ok(KnownWaitResult::State(pid, state))) => (pid, state),
             Ok(Ok(KnownWaitResult::StillAlive)) => {
-                backoff.wait().await;
+                tokio::select! {
+                    result = super::io::OutputMonitor::wait_for_output(&job.monitors) => {
+                        result?;
+                        backoff.reset();
+                    }
+                    _ = backoff.wait() => {}
+                }
                 continue;
             }
             Ok(Ok(

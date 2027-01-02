@@ -92,6 +92,13 @@ impl Environment {
         }
         self.ensure_path_ghost_scan();
     }
+    pub(super) fn has_ready_path_names(&self) -> bool {
+        let state = self.completion_state.path_ghost.lock();
+        matches!(state.phase, Phase::Ready(_))
+            && state.paths == self.variable_state.paths
+            && !self.completion_state.executable_names.read().is_empty()
+    }
+
     pub(super) fn mark_path_ghost_ready(&self) {
         let mut state = self.completion_state.path_ghost.lock();
         state.paths = self.variable_state.paths.clone();

@@ -3,6 +3,51 @@ use super::*;
 use anyhow::Context as _;
 use rusqlite::OptionalExtension;
 
+/// Narrow the ordered disk scan only. Pending updates still need their
+/// unfiltered baselines, and EntryMatcher remains authoritative after merge.
+fn disk_filters(
+    query: &HistoryQuery,
+    stamp: &str,
+    has: impl Fn(&str) -> bool,
+    params: &mut Vec<rusqlite::types::Value>,
+) -> String {
+    let mut sql = String::new();
+    if let Some(range) = &query.time_range {
+        sql.push_str(&format!(" AND {stamp} BETWEEN ? AND ?"));
+        params.extend([(*range.start()).into(), (*range.end()).into()]);
+    }
+    if has("exit_code") {
+        if let Some(code) = query.exit_code {
+            sql.push_str(" AND exit_code = ?");
+            params.push(code.into());
+        }
+        sql.push_str(match query.status {
+            HistoryStatusFilter::Any => "",
+            HistoryStatusFilter::Success => " AND exit_code = 0",
+            HistoryStatusFilter::Failure => " AND exit_code <> 0",
+        });
+    }
+    if let Some(ms) = query.min_duration_ms.filter(|ms| *ms > 0)
+        && let Ok(ms) = i64::try_from(ms)
+        && has("duration_ms")
+    {
+        sql.push_str(" AND duration_ms >= ?");
+        params.push(ms.into());
+    }
+    let scope = match query.scope {
+        HistoryScope::Cwd => Some(("cwd", &query.current_cwd)),
+        HistoryScope::Session => Some(("session_id", &query.current_session_id)),
+        _ => None,
+    };
+    if let Some((column, target)) = scope
+        && has(column)
+    {
+        sql.push_str(&format!(" AND {column} IS ?"));
+        params.push(target.clone().into());
+    }
+    sql
+}
+
 impl History {
     pub fn command_events(&self, author: Option<&str>, limit: usize) -> Result<Vec<CommandEvent>> {
         self.command_events_filtered(author, limit, false)
@@ -69,9 +114,12 @@ impl History {
             ""
         };
         let filter = history_command_filter(has_disposition);
+        let mut params: Vec<rusqlite::types::Value> =
+            author.map(|s| s.to_owned().into()).into_iter().collect();
+        let extra = disk_filters(query, "started_at", |_| true, &mut params);
         let mut stmt = conn.prepare(&format!(
             "SELECT id, command, cwd, started_at, duration_ms, exit_code, session_id, hostname, author, output
-             FROM command_events WHERE {author_filter}{filter} ORDER BY started_at DESC, id DESC"
+             FROM command_events WHERE {author_filter}{filter}{extra} ORDER BY started_at DESC, id DESC"
         ))?;
         let map_row = |row: &rusqlite::Row<'_>| {
             Ok(CommandEvent {
@@ -89,7 +137,7 @@ impl History {
                 output: row.get(9)?,
             })
         };
-        let rows = stmt.query_map(rusqlite::params_from_iter(author), map_row)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params), map_row)?;
         let matcher = EntryMatcher::new(query);
         let mut projects = HashMap::new();
         let mut matched = Vec::new();
@@ -294,16 +342,33 @@ impl History {
                 }
             }
         }
+        let mut params = Vec::new();
+        let extra = disk_filters(
+            query,
+            "timestamp",
+            |name| columns.contains(&name),
+            &mut params,
+        );
         let mut recent = snapshot.prepare(&format!(
-            "{select} WHERE {filter} ORDER BY timestamp DESC, id DESC"
+            "{select} WHERE {filter}{extra} ORDER BY timestamp DESC, id DESC"
         ))?;
-        let rows = recent.query_map([], decode)?;
+        let mut rows = recent.query(rusqlite::params_from_iter(params))?;
         let matcher = EntryMatcher::new(query);
         let limit = query.limit.unwrap_or(usize::MAX);
         let mut matches = 0;
-        for row in rows {
-            let (id, entry) = row?;
-            if !baseline_ids.contains(&id) && matcher.matches(&entry, None) {
+        while let Some(row) = rows.next()? {
+            // Reject misses before allocating the entry and all its metadata.
+            let normalized = if let Some(needle) = &matcher.normalized_text {
+                let command = row.get_ref(0)?.as_str()?.to_lowercase();
+                if !command.contains(needle.as_str()) {
+                    continue;
+                }
+                Some(command)
+            } else {
+                None
+            };
+            let (id, entry) = decode(row)?;
+            if !baseline_ids.contains(&id) && matcher.matches(&entry, normalized.as_deref()) {
                 stored.push((id, entry));
                 matches += 1;
                 if matches == limit {

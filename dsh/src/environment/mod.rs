@@ -15,6 +15,7 @@
 //! - [`preferences`] - Input preferences and settings
 
 pub mod child_snapshot;
+mod executable_scan;
 mod mcp;
 mod path_ghost;
 mod paths;
@@ -565,7 +566,7 @@ pub(crate) fn collect_executables_from_paths(paths: &[std::path::PathBuf]) -> Ve
     scan_executables(paths, false).unwrap_or_default()
 }
 pub(crate) fn collect_executables_checked(paths: &[String]) -> Result<Vec<String>> {
-    scan_executables(paths, true).map_err(Into::into)
+    executable_scan::scan(paths).map_err(Into::into)
 }
 
 /// The interactive cache keeps soft/partial candidates, but diagnostics must

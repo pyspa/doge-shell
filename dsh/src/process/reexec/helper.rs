@@ -66,22 +66,13 @@ async fn run_internal_helper_inner(fds: InternalHelperFds) -> Result<u8> {
     // unrelated inherited descriptor.
     setup_helper_status_fd(fds.status)?;
 
-    let env_arc = if matches!(request.kind, InternalExecKind::ChatTask(_)) {
-        crate::environment::Environment::new_isolated()
-    } else {
-        crate::environment::Environment::new()
-    };
-    {
-        let mut env = env_arc.write();
-        request.snapshot.apply_to(&mut env);
-        // Helpers execute a noninteractive invocation, even with a TTY stdin.
-        env.invocation.interactive = false;
-    }
+    let isolated = matches!(request.kind, InternalExecKind::ChatTask(_));
+    let (env_arc, cwd) = request.snapshot.into_helper_environment(isolated);
     // Follow the snapshot cwd explicitly, not spawn inheritance alone.
-    if let Err(err) = std::env::set_current_dir(&request.snapshot.cwd) {
+    if let Err(err) = std::env::set_current_dir(&cwd) {
         eprintln!(
             "dogesh: internal exec: cannot chdir to {}: {err}",
-            request.snapshot.cwd.display()
+            cwd.display()
         );
         return Ok(1);
     }

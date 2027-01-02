@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn plain_word_spans_match_the_completion_grammar_at_every_cursor() {
+    for input in [
+        "",
+        "  ",
+        " git  status -s  ",
+        "cd ../a-b/c_2",
+        "12\t3 ./a  0",
+        "/bin/echo --",
+    ] {
+        assert!(plain_word_ranges(input).is_some());
+        for cursor in 0..=input.len() {
+            let (segment, spans) = segment_with_words(input, cursor);
+            let expected = command_segment_at_cursor(input, cursor);
+            assert_eq!(segment.range, expected.range);
+            assert_eq!(segment.multiple, expected.multiple);
+            assert_eq!(segment.suppressed, expected.suppressed);
+            assert_eq!(spans, words(input));
+        }
+    }
+    for input in [
+        "echo $HOME",
+        "x=y",
+        "echo #x",
+        "echo *",
+        "a|b",
+        "echo 'a'",
+        "a\nb",
+        "echo 日本語",
+        "a\\ b",
+        "2>f",
+    ] {
+        assert!(plain_word_ranges(input).is_none(), "{input:?}");
+    }
+}
+
+#[test]
 fn word_offsets_account_for_skipped_comments_and_multibyte_text() {
     let input = "echo 日本  # 説明\n  >出力";
     let spans = words(input);

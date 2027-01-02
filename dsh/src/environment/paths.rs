@@ -301,7 +301,13 @@ impl Environment {
             self.completion_state.executable_names.write().clear();
             return;
         }
-        self.start_path_ghost_refresh(super::collect_executables_checked);
+        // A disk hit already supplies suggestions. Refresh on the existing
+        // worker without competing with the first key on extra scan threads.
+        if self.has_ready_path_names() {
+            self.start_path_ghost_refresh(super::executable_scan::refresh_cached);
+        } else {
+            self.start_path_ghost_refresh(super::collect_executables_checked);
+        }
     }
 
     /// Set the prewarmed executable names (called after background collection).

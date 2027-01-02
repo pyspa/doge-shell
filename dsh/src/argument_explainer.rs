@@ -5,8 +5,13 @@ use crate::completion::parser::{CommandLineParser, CompletionContext};
 
 use std::sync::Arc;
 
+enum Definitions {
+    Embedded(parking_lot::Mutex<CommandCompletionDatabase>),
+    Provided(Arc<CommandCompletionDatabase>),
+}
+
 pub struct ArgumentExplainer {
-    db: Arc<CommandCompletionDatabase>,
+    definitions: Definitions,
     parser: CommandLineParser,
 }
 
@@ -18,17 +23,15 @@ impl Default for ArgumentExplainer {
 
 impl ArgumentExplainer {
     pub fn new() -> Self {
-        let loader = JsonCompletionLoader::new();
-        let db = loader.load_database().unwrap_or_default();
         Self {
-            db,
+            definitions: Definitions::Embedded(Default::default()),
             parser: CommandLineParser::new(),
         }
     }
 
     pub fn with_db(db: Arc<CommandCompletionDatabase>) -> Self {
         Self {
-            db,
+            definitions: Definitions::Provided(db),
             parser: CommandLineParser::new(),
         }
     }
@@ -40,7 +43,6 @@ impl ArgumentExplainer {
 
         let cursor = crate::completion::command_segment::char_to_byte(input, cursor);
         let parsed = self.parser.parse(input, cursor);
-        let completion = self.db.get_command(&parsed.command)?;
         if !matches!(
             parsed.completion_context,
             CompletionContext::ShortOption | CompletionContext::LongOption
@@ -48,7 +50,27 @@ impl ArgumentExplainer {
         {
             return None;
         }
-        let corrected = ContextCorrector::new(&self.db).correct_parsed_command_line(&parsed);
+        // The explainer only uses embedded definitions. Resolve an option's
+        // command on first use, without consulting user or cwd overrides.
+        let mut cache;
+        let db = match &self.definitions {
+            Definitions::Provided(db) => db.as_ref(),
+            Definitions::Embedded(definitions) => {
+                cache = definitions.lock();
+                if cache.get_command(&parsed.command).is_none() {
+                    if parsed.command.is_empty() || parsed.command.contains('/') {
+                        return None;
+                    }
+                    let definition = JsonCompletionLoader::with_dirs(Vec::new())
+                        .load_command_completion(&parsed.command)
+                        .ok()??;
+                    cache.add_command(definition);
+                }
+                &*cache
+            }
+        };
+        let completion = db.get_command(&parsed.command)?;
+        let corrected = ContextCorrector::new(db).correct_parsed_command_line(&parsed);
         if !matches!(
             corrected.completion_context,
             CompletionContext::ShortOption | CompletionContext::LongOption
@@ -79,6 +101,27 @@ impl ArgumentExplainer {
 mod tests {
     use super::*;
     use crate::completion::command::{CommandCompletion, CommandOption, SubCommand};
+
+    #[test]
+    fn default_explainer_only_loads_the_requested_embedded_command() {
+        let explainer = ArgumentExplainer::new();
+        let Definitions::Embedded(cache) = &explainer.definitions else {
+            panic!("expected embedded definitions");
+        };
+        assert!(cache.lock().is_empty());
+        assert!(explainer.get_explanation("git status", 10).is_none());
+        assert!(explainer.get_explanation("./git --version", 10).is_none());
+        assert!(cache.lock().is_empty());
+        let input = "git --version";
+        let expected = JsonCompletionLoader::new().load_database().unwrap();
+        let original = ArgumentExplainer::with_db(expected);
+        let explanation = original.get_explanation(input, 8);
+        assert!(explanation.is_some());
+        for _ in 0..2 {
+            assert_eq!(explainer.get_explanation(input, 8), explanation);
+            assert_eq!(cache.lock().len(), 1);
+        }
+    }
 
     fn make_git_db() -> CommandCompletionDatabase {
         let mut db = CommandCompletionDatabase::new();

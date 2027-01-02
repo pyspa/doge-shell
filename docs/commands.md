@@ -69,8 +69,11 @@ Run `help` to browse built-ins, `help project` to inspect a command, or
 
 | Command | Description |
 | --- | --- |
-| `glog` | Git log with interactive selection |
-| `gco` | Git checkout with interactive branch selection |
+| `ef` | [Open a file](usage.md#find-and-edit-a-file) by path, fuzzy search, Git changes or recent files |
+| `glog` | [Select a commit](usage.md#choose-a-branch-or-inspect-a-commit) to check out or inspect with `--show` |
+| `gcd` | [Choose a local repository](usage.md#jump-to-a-local-repository) or filter with `--dirty` |
+| `gtoday` | [Count today's commits and changed lines](usage.md#review-todays-commits) in one repository or across `rrc list` |
+| `gco` | Choose a Git branch with an optional search query |
 | `ga` | Git add with interactive file selection |
 | `gpr` | GitHub Pull Request checkout with interactive selection |
 | `gwt` | Git Worktree management (add, list, --switch, remove) |

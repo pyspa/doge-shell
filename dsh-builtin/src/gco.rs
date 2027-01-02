@@ -1,13 +1,16 @@
 use super::ShellProxy;
 use dsh_types::{Context, ExitStatus};
 use skim::prelude::*;
-use skim::{Skim, SkimItemReceiver, SkimItemSender};
+use skim::{SkimItemReceiver, SkimItemSender};
 use std::process::Stdio;
 use tracing::debug;
 
-/// Built-in gco command description
+pub(crate) const USAGE: &str = "Usage: gco [--] [query]
+Filter Git branches with an editable query. Enter checks out the selected
+branch. Esc cancels. With no query a sole branch is checked out directly.";
+
 pub fn description() -> &'static str {
-    "Checkout git branches with fzf selection"
+    "Choose a Git branch to check out"
 }
 
 #[derive(Debug)]
@@ -28,8 +31,21 @@ impl SkimItem for BranchItem {
     }
 }
 
-pub fn command(ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    // Check if we're in a git repository
+pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
+    let query = match &argv[1..] {
+        [arg] if matches!(arg.as_str(), "-h" | "--help") => {
+            let _ = ctx.write_stdout(USAGE);
+            return ExitStatus::ExitedWith(0);
+        }
+        [] => None,
+        [arg] if arg == "--" => None,
+        [arg] if !arg.starts_with('-') => Some(arg.as_str()),
+        [sep, arg] if sep == "--" => Some(arg.as_str()),
+        _ => {
+            let _ = ctx.write_stderr(USAGE);
+            return ExitStatus::ExitedWith(1);
+        }
+    };
     if !is_git_repository(proxy) {
         ctx.write_stderr("gco: not a git repository").ok();
         return ExitStatus::ExitedWith(1);
@@ -50,12 +66,21 @@ pub fn command(ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) ->
         return ExitStatus::ExitedWith(1);
     }
 
-    let branch = if branch_entries.len() == 1 {
+    let branch = if query.is_none() && branch_entries.len() == 1 {
         branch_entries[0].target.clone()
-    } else if let Some(target) = select_branch(branch_entries) {
-        target
     } else {
-        return ExitStatus::ExitedWith(0);
+        if !ctx.interactive || !ctx.foreground {
+            let _ = ctx.write_stderr("gco: selection requires an interactive foreground shell");
+            return ExitStatus::ExitedWith(1);
+        }
+        match select_branch(branch_entries, query.unwrap_or_default()) {
+            Ok(Some(target)) => target,
+            Ok(None) => return ExitStatus::ExitedWith(0),
+            Err(error) => {
+                let _ = ctx.write_stderr(&format!("gco: {error}"));
+                return ExitStatus::ExitedWith(1);
+            }
+        }
     };
     debug!("selected branch {:?}", branch);
     match checkout_branch(proxy, &["checkout", &branch]) {
@@ -76,41 +101,30 @@ pub fn command(ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) ->
     }
 }
 
-fn select_branch(branch_entries: Vec<BranchItem>) -> Option<String> {
-    let selected = std::thread::spawn(move || {
-        let options = SkimOptionsBuilder::default()
-            .bind(vec!["Enter:accept".to_string()])
-            .preview("git log --oneline --graph --color=always -n 20 {}".to_string())
-            // .preview_window("right:60%") // Disabled until PreviewLayout is known
-            .build();
+fn branch_options(query: &str) -> anyhow::Result<SkimOptions> {
+    SkimOptionsBuilder::default()
+        .prompt("gco> ".to_owned())
+        .query(query.to_owned())
+        .select_1(false)
+        .preview("git log --oneline --graph --color=always -n 20 {}".to_string())
+        .build()
+        .map_err(|error| anyhow::anyhow!("cannot configure branch picker: {error}"))
+}
 
-        let options = match options {
-            Ok(o) => o,
-            Err(_) => return Vec::new(),
-        };
-
-        let (tx_item, rx_item): (SkimItemSender, SkimItemReceiver) = unbounded();
-        for branch in branch_entries {
-            let item = Arc::new(branch);
-            let _ = tx_item.send(vec![item]);
-        }
-        drop(tx_item);
-
-        Skim::run_with(options, Some(rx_item))
-            .ok()
-            .map(|out| {
-                if out.is_abort {
-                    Vec::new()
-                } else {
-                    out.selected_items
-                }
-            })
-            .unwrap_or_default()
-    })
-    .join()
-    .unwrap_or_default();
-
-    selected.first().and_then(selected_target)
+fn select_branch(branch_entries: Vec<BranchItem>, query: &str) -> anyhow::Result<Option<String>> {
+    let options = branch_options(query)?;
+    let (tx, rx): (SkimItemSender, SkimItemReceiver) = unbounded();
+    for branch in branch_entries {
+        tx.send(vec![Arc::new(branch)])
+            .map_err(|_| anyhow::anyhow!("cannot load branches"))?;
+    }
+    drop(tx);
+    let output = crate::skim_runner::run_skim_with(options, Some(rx))
+        .ok_or_else(|| anyhow::anyhow!("branch picker unavailable"))?;
+    if output.is_abort {
+        return Ok(None);
+    }
+    Ok(output.selected_items.first().and_then(selected_target))
 }
 
 fn selected_target(item: &skim::item::MatchedItem) -> Option<String> {

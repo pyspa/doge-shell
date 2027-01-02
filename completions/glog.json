@@ -2,6 +2,8 @@
   "command": "glog",
   "description": "Show git log with graph",
   "global_options": [
+    { "long": "--show", "description": "Show the selected commit without checking it out" },
+    { "short": "-h", "long": "--help", "description": "Show usage" },
     {
       "short": "-n",
       "long": "--number",

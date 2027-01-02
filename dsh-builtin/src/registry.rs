@@ -19,10 +19,11 @@ use crate::ShellProxy;
 use crate::background::BackgroundBuiltinMode;
 use crate::{
     abbr, add_path, ai_watch, alias, bg, blocks, bookmark, cd, cdf, chatgpt, command_timing,
-    commit_ai, comp_gen, cron, dashboard, dirstack, dmv, doctor, ed, eproject, eview, exit,
-    exit_description, export, fg, ga, gcd, gco, gh_notify, glog, gpr, gstatus, gwt, help, history,
-    include, jobs, lisp, magit, mcp, notebook_play, out, output_gen, procs, project, read, reload,
-    removed_sched, safe_run, serve, set, skill, snippet, task, tm, trigger, uuid, var, wait, z,
+    commit_ai, comp_gen, cron, dashboard, dirstack, dmv, doctor, ed, ef, eproject, eview, exit,
+    exit_description, export, fg, ga, gcd, gco, gh_notify, glog, gpr, gstatus, gtoday, gwt, help,
+    history, include, jobs, lisp, magit, mcp, notebook_play, out, output_gen, procs, project, read,
+    reload, removed_sched, safe_run, serve, set, skill, snippet, task, tm, trigger, uuid, var,
+    wait, z,
 };
 
 pub type BuiltinFuture<'a> = Pin<Box<dyn Future<Output = ExitStatus> + 'a>>;
@@ -375,6 +376,10 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
             new(gcd::command, gcd::description(), ParentSessionRequired),
         ),
         (
+            "gtoday",
+            new(gtoday::command, gtoday::description(), Reexec),
+        ),
+        (
             "gstatus",
             new(gstatus::command, gstatus::description(), Reexec),
         ),
@@ -427,6 +432,10 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
         (
             "magit",
             new(magit::command, magit::description(), ParentSessionRequired),
+        ),
+        (
+            "ef",
+            new(ef::command, ef::description(), ParentSessionRequired),
         ),
         (
             "ed",

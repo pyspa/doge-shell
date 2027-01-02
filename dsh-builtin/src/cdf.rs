@@ -44,7 +44,7 @@ fn run(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()>
     Ok(())
 }
 
-struct FileItem(String);
+pub(crate) struct FileItem(pub(crate) String);
 
 impl SkimItem for FileItem {
     fn text(&self) -> Cow<'_, str> {
@@ -62,6 +62,21 @@ impl SkimItem for FileItem {
 
 /// Shared by the cdf builtin and Alt+o. Only the caller owns the live shell.
 pub fn pick_parent(runtime: &CommandRuntimeSnapshot, query: &str) -> Result<Option<String>> {
+    Ok(pick_file(runtime, "cdf> ", query)?.map(|file| {
+        Path::new(&file)
+            .parent()
+            .and_then(Path::to_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".")
+            .to_owned()
+    }))
+}
+
+pub(crate) fn pick_file(
+    runtime: &CommandRuntimeSnapshot,
+    prompt: &str,
+    query: &str,
+) -> Result<Option<String>> {
     // NUL records preserve spaces and newlines. Skim handles match highlighting.
     let output = runtime
         .std_command("fd")
@@ -87,13 +102,5 @@ pub fn pick_parent(runtime: &CommandRuntimeSnapshot, query: &str) -> Result<Opti
     if files.peek().is_none() {
         return Ok(None);
     }
-    let selected = crate::skim_runner::pick_path(files, "cdf> ", query)?;
-    Ok(selected.map(|file| {
-        Path::new(&file)
-            .parent()
-            .and_then(Path::to_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(".")
-            .to_owned()
-    }))
+    crate::skim_runner::pick_path(files, prompt, query)
 }

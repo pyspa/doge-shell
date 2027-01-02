@@ -1,5 +1,10 @@
 {
   "command": "gco",
-  "description": "Checkout git branches with fzf selection",
-  "global_options": []
+  "description": "Choose a Git branch to check out",
+  "global_options": [
+    { "short": "-h", "long": "--help", "description": "Show usage" }
+  ],
+  "arguments": [
+    { "name": "query", "type": { "type": "Dynamic", "data": { "provider": "git.branch" } }, "stop_after": true }
+  ]
 }

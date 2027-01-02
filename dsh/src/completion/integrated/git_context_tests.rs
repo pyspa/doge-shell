@@ -826,3 +826,6 @@ async fn git_redirect_targets_use_shell_directory_even_with_invalid_git_director
         );
     }
 }
+
+#[path = "accuracy_tests.rs"]
+mod accuracy_tests;

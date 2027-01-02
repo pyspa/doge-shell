@@ -90,14 +90,16 @@ impl IntegratedCompletionEngine {
         let mut candidates =
             self.collect_dynamic_candidates_for(request, target, CachePolicy::RefreshInBackground);
 
-        // `git checkout`/`git restore` accept BOTH refs and working-tree paths.
-        // The dynamic provider only yields branches, and these subcommands are
-        // treated as exclusive (so later file stages never run), which would
-        // otherwise make `git checkout <file>` impossible to complete. Merge in
-        // file/directory candidates so both branches and paths are offered.
+        // Resolve prefixes across both sources before deciding that a
+        // scattered match (e.g. ORIG_HEAD for RE) is the only useful result.
         if include_files && git_subcommand_accepts_paths(target) {
             candidates
                 .extend(self.file_candidates_for_token(&target.current_token, request.current_dir));
+            let query = target.completion_query();
+            let is_prefix = |c: &EnhancedCandidate| c.text.starts_with(c.matching_query(&query));
+            if candidates.iter().any(is_prefix) {
+                candidates.retain(is_prefix);
+            }
         }
 
         let task_id_argument = matches!(

@@ -287,12 +287,11 @@ async fn complete_shell_input(
             None => (replacement_range, text),
         };
 
-        let res = completion::select_completion_items_with_framework(
+        let res = completion::selection::select_word_completion(
             completion_candidates,
-            Some(&selection_query),
+            &selection_query,
             &prompt_text,
             input_text,
-            crate::completion::CompletionConfig::default(),
             completion_framework,
         );
 

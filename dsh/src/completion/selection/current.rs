@@ -107,6 +107,17 @@ pub(super) async fn completion_from_current_with_prompt(
             }
         }
     }
+    // A path query is normally omitted to avoid filtering a second time.
+    // A singleton still needs the original match for the confirmation decision.
+    if items.len() == 1 {
+        return super::select_word_completion(
+            items,
+            &snapshot.expand_home(raw_query),
+            prompt_text,
+            input_text,
+            framework,
+        );
+    }
     select_completion_items(
         items,
         data.selection_query.as_deref(),

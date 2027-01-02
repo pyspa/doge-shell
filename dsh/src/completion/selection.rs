@@ -50,6 +50,31 @@ pub fn select_completion_items(
     select_completion_items_with_framework(items, query, prompt_text, input_text, config, framework)
 }
 
+/// Shell words may come from fuzzy matching. A single weak match needs
+/// confirmation even when the provider has already filtered its list.
+/// Other choosers (history, structured columns, Lisp) have their own semantics.
+pub(crate) fn select_word_completion(
+    items: Vec<Candidate>,
+    query: &str,
+    prompt_text: &str,
+    input_text: &str,
+    framework: CompletionFrameworkKind,
+) -> CompletionSelection {
+    if let [item] = items.as_slice()
+        && !super::framework::matches_word_prefix(item, query)
+    {
+        let request = CompletionRequest::new(
+            items,
+            Some(query),
+            prompt_text,
+            input_text,
+            CompletionConfig::default(),
+        );
+        return select_with_framework_kind(framework, request);
+    }
+    select_completion_items(items, Some(query), prompt_text, input_text, framework)
+}
+
 pub fn select_completion_items_with_config(
     items: Vec<Candidate>,
     query: Option<&str>,

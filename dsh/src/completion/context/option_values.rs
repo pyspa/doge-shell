@@ -112,7 +112,7 @@ impl<'opt, 'raw> OptionWord<'opt, 'raw> {
 /// Declared flag occurrences retain their owner when a child reuses a parent's spelling.
 pub(crate) struct ScopedOptions<'a> {
     pub(crate) used: Vec<(usize, &'a CommandOption, &'a str)>,
-    terminator: Option<usize>,
+    pub(crate) terminator: Option<usize>,
     cursor_path: Vec<String>,
     argument_word: usize,
 }
@@ -189,7 +189,11 @@ impl ContextCorrector<'_> {
                     parsed.command.as_str(),
                     parsed.subcommand_path.first().map(String::as_str)
                 ),
-                ("rg" | "grep", None) | ("git", Some("clone" | "checkout" | "switch"))
+                ("rg" | "grep", None)
+                    | (
+                        "git",
+                        Some("clone" | "checkout" | "switch" | "diff" | "reset")
+                    )
             )
     }
 
@@ -286,10 +290,32 @@ impl ContextCorrector<'_> {
                     Some("diff" | "log" | "show" | "reset")
                 ) =>
             {
-                scan_scoped_options(definition, source)
-                    .terminator
-                    .filter(|&i| i < source.cursor_word)
-                    .map(|_| ArgumentType::File { extensions: None })?
+                let scoped = scan_scoped_options(definition, source);
+                let has = |names: &[&str]| {
+                    scoped.used.iter().any(|&(i, _, name)| {
+                        i >= scoped.argument_word && i < source.cursor_word && names.contains(&name)
+                    })
+                };
+                let command = &parsed.subcommand_path[0];
+                let no_index = command == "diff" && has(&["--no-index"]);
+                let reset_mode = command == "reset"
+                    && has(&["--soft", "--mixed", "--hard", "--merge", "--keep"]);
+                let after_separator = scoped.terminator.is_some_and(|i| i < source.cursor_word);
+                if (reset_mode && (index > 0 || after_separator)) || (no_index && index >= 2) {
+                    return Some(CompletionContext::Exhausted);
+                }
+                if no_index || after_separator {
+                    ArgumentType::File { extensions: None }
+                } else if reset_mode || scoped.terminator.is_some() {
+                    // A later path separator also makes this slot revision-only.
+                    definition
+                        .arguments_for_path(&parsed.subcommand_path)
+                        .first()?
+                        .arg_type
+                        .clone()?
+                } else {
+                    return None;
+                }
             }
             _ => return None,
         };

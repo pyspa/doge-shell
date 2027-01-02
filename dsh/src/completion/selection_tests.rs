@@ -725,3 +725,77 @@ async fn partial_scoped_collision_preserves_non_utf8_cwd() {
     assert_eq!(items.len(), 2);
     assert!(items.iter().any(|item| item.output() == "zzcollision/"));
 }
+
+#[test]
+fn accuracy_single_fuzzy_match_requires_confirmation() {
+    for (query, name, automatic) in [
+        ("--on", "--version", false),
+        ("bld", "build", false),
+        ("--ver", "--version", true),
+        ("build", "build", true),
+        ("", "build", true),
+    ] {
+        let selection = select_word_completion(
+            vec![Candidate::Basic(name.into())],
+            query,
+            "",
+            "",
+            CompletionFrameworkKind::Skim,
+        );
+        if automatic {
+            assert!(
+                matches!(selection, CompletionSelection::Selected(_)),
+                "{query}"
+            );
+        } else {
+            assert!(
+                matches!(selection, CompletionSelection::Interactive(..)),
+                "{query}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn accuracy_legacy_command_paths_and_implicit_cd_require_a_prefix() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("prepare-commit-msg");
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir(root.path().join("xx-directory")).unwrap();
+    std::fs::create_dir(root.path().join("-zzdir-only")).unwrap();
+    let env = crate::environment::Environment::new_synthetic();
+    env.write().variable_state.paths.clear();
+    let mut shell = crate::shell::Shell::new(env);
+    let repl = Repl::new(&mut shell);
+    for (query, automatic) in [
+        ("./prpcm", false),
+        ("./prepa", true),
+        ("xxdrc", false),
+        ("zzdir", false),
+        ("xx-dir", true),
+    ] {
+        let result = completion_from_current_with_prompt(
+            &repl,
+            LegacyCompletionSnapshot::capture(&repl, root.path(), true),
+            Some(query),
+            Some(query),
+            "",
+            query,
+            CompletionFrameworkKind::Skim,
+        )
+        .await;
+        if automatic {
+            assert!(
+                matches!(result, CompletionSelection::Selected(_)),
+                "{query}: {result:?}"
+            );
+        } else {
+            assert!(
+                matches!(&result, CompletionSelection::Interactive(items, _) if items.len() == 1),
+                "{query}: {result:?}"
+            );
+        }
+    }
+}

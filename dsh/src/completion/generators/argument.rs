@@ -3,7 +3,7 @@
 //! generators while runtime shell state remains explicitly injected.
 
 use crate::completion::command::{
-    Argument, ArgumentType, CommandCompletionDatabase, CompletionCandidate, SubCommand,
+    Argument, ArgumentType, CommandCompletionDatabase, CompletionCandidate,
 };
 use crate::completion::context::ContextCorrector;
 use crate::completion::dynamic::CompletionRuntime;
@@ -110,18 +110,12 @@ impl<'a> ArgumentGenerator<'a> {
             if let Some(command_completion) = self.database.get_command(&parsed.command)
                 && let CompletionContext::Argument { arg_index, .. } = parsed.completion_context
             {
-                let mut current_arguments = &command_completion.arguments;
-                let mut current_subcommands = &command_completion.subcommands;
-
-                for sub_name in &parsed.subcommand_path {
-                    if let Some(sub) = Self::find_matching_subcommand(current_subcommands, sub_name)
-                    {
-                        current_arguments = &sub.arguments;
-                        current_subcommands = &sub.subcommands;
-                    } else {
-                        break;
-                    }
-                }
+                let current_arguments =
+                    command_completion.arguments_for_path(&parsed.subcommand_path);
+                candidates = super::subcommand::SubCommandGenerator::argument_fallback(
+                    command_completion,
+                    parsed,
+                );
 
                 if let Some(arg_def) =
                     Self::resolve_argument_definition(current_arguments, arg_index)
@@ -369,15 +363,6 @@ impl<'a> ArgumentGenerator<'a> {
             arguments
                 .last()
                 .filter(|argument| argument.multiple && !arguments.is_empty())
-        })
-    }
-
-    fn find_matching_subcommand<'b>(
-        subcommands: &'b [SubCommand],
-        name: &str,
-    ) -> Option<&'b SubCommand> {
-        subcommands.iter().find(|subcommand| {
-            subcommand.name == name || subcommand.aliases.iter().any(|alias| alias == name)
         })
     }
 }

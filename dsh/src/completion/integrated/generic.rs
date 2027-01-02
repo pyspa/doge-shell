@@ -1,6 +1,7 @@
 //! Eligibility for generic candidate sources after resolving the cursor context.
 use super::*;
 use crate::completion::context::abbr::{AbbrOperand, abbr_operand};
+use crate::completion::generators::subcommand::SubCommandGenerator;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum GenericCompletion {
@@ -100,6 +101,19 @@ impl IntegratedCompletionEngine {
             }
             Some(ArgumentType::Command | ArgumentType::CommandWithArgs) => {
                 GenericCompletion::ExternalCommand
+            }
+            None if matches!(
+                parsed.completion_context,
+                CompletionContext::Argument { arg_index: 0, .. }
+            ) && self
+                .command_completion
+                .lock()
+                .get_command(&parsed.command)
+                .is_some_and(|definition| {
+                    SubCommandGenerator::has_argument_fallback(definition, parsed)
+                }) =>
+            {
+                GenericCompletion::SubcommandName
             }
             _ => match parsed.completion_context {
                 CompletionContext::Command => GenericCompletion::Command,

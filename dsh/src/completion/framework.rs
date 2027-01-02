@@ -103,17 +103,33 @@ pub(crate) fn inline_selection(outcome: CompletionOutcome) -> CompletionSelectio
     }
 }
 
+pub(super) fn matches_word_prefix(item: &Candidate, query: &str) -> bool {
+    let name = item.get_display_name();
+    name.starts_with(query)
+        || query
+            .strip_prefix("./")
+            .is_some_and(|q| name.starts_with(q))
+}
+
 /// Fuzzy finder UI powered by the `skim` crate.
 #[derive(Debug, Default)]
 pub struct SkimCompletionFramework;
 
 impl SkimCompletionFramework {
     pub fn run_with_skim(items: Vec<Candidate>, query: Option<String>) -> Option<String> {
+        let auto_select = query
+            .as_deref()
+            .is_none_or(|q| items.iter().all(|item| matches_word_prefix(item, q)));
         if items.len() == 1 {
-            return Some(items[0].output().to_string());
+            if auto_select {
+                return Some(items[0].output().to_string());
+            }
+            // The candidate has already been matched by the provider. Do not
+            // reinterpret the token as a skim pattern or select it on startup.
+            return Self::pick_with_skim(items, None, false);
         }
 
-        Self::pick_with_skim(items, query, true)
+        Self::pick_with_skim(items, query, auto_select)
     }
 
     pub(crate) fn pick_with_skim(

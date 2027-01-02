@@ -216,12 +216,14 @@ impl<'a> CandidateAggregator<'a> {
     fn finalize(
         self,
         history: Option<&Arc<parking_lot::Mutex<crate::history::History>>>,
+        query: &str,
     ) -> CompletionResult {
-        let candidates = self.engine.deduplicate_and_sort(
+        let candidates = self.engine.rank_for_query(
             self.collected,
             self.max_results,
             history,
             self.command_context.as_deref(),
+            query,
         );
 
         // Determine framework based on candidate types:
@@ -559,7 +561,8 @@ impl IntegratedCompletionEngine {
         // (e.g. git aliases) must not hide the JSON subcommands that follow.
         if cold_pending
             && let Some(ArgumentType::Dynamic { provider, .. }) = &argument_type
-            && (dynamic_batch.candidates.is_empty() || provider == "git.checkout_target")
+            && (dynamic_batch.candidates.is_empty()
+                || matches!(provider.as_str(), "git.checkout_target" | "git.revision"))
         {
             return CompletionResult {
                 disposition: CompletionDisposition::Pending,
@@ -587,6 +590,7 @@ impl IntegratedCompletionEngine {
                 || dynamic_batch.candidates.iter().any(|c| c.candidate_type.is_path())
         });
         let has_path_component = component.is_some();
+        let query = target.completion_query();
         let finish = |mut aggregator: CandidateAggregator<'_>| {
             if let Some(component) = component {
                 // Keep provider values on their original whole-word contract.
@@ -603,7 +607,7 @@ impl IntegratedCompletionEngine {
                             &target,
                         ));
                 }
-                let mut results = aggregator.finalize(history);
+                let mut results = aggregator.finalize(history, &query);
                 if results.candidates.is_empty() {
                     return CompletionResult::suppressed();
                 }
@@ -617,7 +621,7 @@ impl IntegratedCompletionEngine {
                 }
                 results
             } else {
-                aggregator.finalize(history)
+                aggregator.finalize(history, &query)
             }
         };
         if !aggregator.extend(dynamic_batch) {

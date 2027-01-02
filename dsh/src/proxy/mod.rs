@@ -5,6 +5,7 @@
 
 mod builtin;
 mod external;
+pub(crate) mod resume;
 
 mod agent_policy;
 mod command_blocks;

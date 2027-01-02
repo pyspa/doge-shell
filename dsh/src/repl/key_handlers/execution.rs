@@ -165,9 +165,18 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
             .set_size(columns, rows);
     }
 
-    // After command execution, show new prompt
+    // Consume only after queued commands finish. A later cd invalidates the draft.
+    let draft = repl
+        .shell
+        .resume_draft
+        .take()
+        .filter(|target| target.is_current());
     let mut renderer = TerminalRenderer::new();
     repl.print_prompt(&mut renderer);
+    if let Some(target) = draft {
+        repl.replace_logical_input(target.command);
+        repl.print_input(&mut renderer, true, false);
+    }
     renderer.flush().ok();
     Ok(())
 }

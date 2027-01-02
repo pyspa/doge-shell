@@ -66,6 +66,13 @@ impl KeyBindings {
             ],
             BoundAction::Action(KeyAction::OpenEditor),
         );
+        bindings.insert(
+            vec![
+                KeyStroke::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+                KeyStroke::new(KeyCode::Char('r'), KeyModifiers::NONE),
+            ],
+            BoundAction::Action(KeyAction::Resume),
+        );
         for (key, source) in [
             ('p', PickSource::Pid),
             ('g', PickSource::Branch),
@@ -257,6 +264,7 @@ mod tests {
         let mut bindings = KeyBindings::with_defaults();
         for chord in [
             "ctrl-x ctrl-e",
+            "ctrl-x r",
             "ctrl-x p",
             "ctrl-x g",
             "ctrl-x d",

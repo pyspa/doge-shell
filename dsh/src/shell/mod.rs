@@ -100,6 +100,8 @@ pub struct Shell {
     pub session_id: String,
     /// Latest recalled command at the start of this evaluation, before history insertion.
     pub(crate) history_before_input: Option<String>,
+    /// A draft to display at the next prompt. Never enqueue it for evaluation.
+    pub(crate) resume_draft: Option<crate::proxy::resume::Target>,
     pending_eval_commands: VecDeque<String>,
     pending_eval_drain_active: Arc<AtomicBool>,
 }
@@ -184,6 +186,7 @@ impl Shell {
                 crate::shell::process_substitution::ProcessSubstitutionRegistry::default(),
             session_id: xid::new().to_string(),
             history_before_input: None,
+            resume_draft: None,
             pending_eval_commands: VecDeque::new(),
             pending_eval_drain_active: Arc::new(AtomicBool::new(false)),
         }

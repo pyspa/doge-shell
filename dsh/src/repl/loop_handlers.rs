@@ -214,10 +214,17 @@ impl<'a> Repl<'a> {
                         use crate::repl::state::InteractiveAction;
                         match action {
                             InteractiveAction::FileOpened(path) => self.shell.remember_file(path),
-                            InteractiveAction::ChangeDirectory(path) => {
+                            InteractiveAction::ChangeDirectory { path, draft } => {
                                 use dsh_builtin::ShellProxy;
                                 let previous = self.shell.get_current_dir().ok();
-                                if let Err(err) = self.shell.changepwd(&path) {
+                                if let Some(command) = draft {
+                                    match crate::proxy::resume::enter(self.shell, &path) {
+                                        Ok(()) => self.replace_logical_input(command),
+                                        Err(err) => {
+                                            self.shell.print_error(format!("resume: {err}\r\n"))
+                                        }
+                                    }
+                                } else if let Err(err) = self.shell.changepwd(&path) {
                                     self.shell.print_error(format!("cdf: {err}\r\n"));
                                 }
                                 // A hook may fail after chdir. Report the actual destination.

@@ -1023,6 +1023,26 @@ expansions. When scoped entries exist, the command column shows their scope;
 a blank cell means global. Use `abbr -e --command git co` to remove just the
 Git definition. A global `co` and definitions for other commands stay available.
 
+### Resume work
+
+Run `resume` or press `Ctrl+x r` to search recent directories and commands.
+Each row shows a directory, the exit code in brackets and the last eligible
+command. Enter changes directory and places that command in the editor.
+Edit it before pressing Enter again to run it. Esc keeps the current draft
+and directory. Selecting a row replaces the whole draft.
+
+```sh
+resume doge          # Start with a fuzzy search
+resume --cd doge     # Change directory only
+resume --list doge   # Print rows containing doge, ignoring case
+```
+
+The picker uses up to 5,000 recent command history entries. History keeps
+the latest location for each distinct command. Only existing directories
+with a completed, single-line command are offered. Navigation commands such
+as `cd` and `gcd`, `exit` and `resume` itself are skipped. Private sessions
+use their own in-memory history.
+
 ### Key Bindings
 
 Type a command and a space, then use a picker to insert one quoted argument.
@@ -1036,6 +1056,7 @@ Insertion requires a free argument position outside quotes, redirects and aliase
 | `Ctrl+x p` | `insert-pid` | PID by process name or number |
 | `Ctrl+x g` | `insert-branch` | Local Git branch |
 | `Ctrl+x d` | `insert-container` | Running Docker container name |
+| `Ctrl+x r` | `resume` | [Resume work](#resume-work) in a recent directory |
 | `Ctrl+x f` | `open-file` | Open a file with `ef` and keep the draft |
 
 For other sources, use [`pick` in a structured pipeline](structured-pipelines.md#pick-values-interactively).

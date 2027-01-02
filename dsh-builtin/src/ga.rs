@@ -202,7 +202,7 @@ fn is_git_repository(runtime: &CommandRuntimeSnapshot) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn repository_root(runtime: &CommandRuntimeSnapshot) -> std::io::Result<PathBuf> {
+fn repository_root(runtime: &CommandRuntimeSnapshot) -> std::io::Result<PathBuf> {
     let output = runtime
         .std_command("git")
         .ok_or_else(|| std::io::Error::other("command not found: git"))?

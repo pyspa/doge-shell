@@ -1,7 +1,7 @@
 //! Open the chosen file and keep a bounded per-shell history of successful opens.
 
 use crate::{
-    proxy::process_environment::snapshot_current, shell::Shell, utils::editor::launch_editor_at,
+    proxy::process_environment::snapshot_current, shell::Shell, utils::editor::launch_editor,
 };
 use anyhow::Result;
 use dsh_builtin::ef::{self, Editor};
@@ -16,25 +16,14 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
             env.get_var("EDITOR"),
         )
     };
-    let Some(ef::Target {
-        editor: mode,
-        path,
-        line,
-    }) = ef::select_file(ctx, &argv[1..], &runtime, &shell.recent_files)?
+    let Some((mode, path)) = ef::select_file(ctx, &argv[1..], &runtime, &shell.recent_files)?
     else {
         return Ok(());
     };
-    let position = line.map(|n| (n, 1));
     match mode {
-        Editor::Emacs => ef::open_frame(shell, &path, line)?,
-        Editor::Terminal => launch_editor_at(&runtime, None, editor.as_deref(), &path, position)?,
-        Editor::Default => launch_editor_at(
-            &runtime,
-            visual.as_deref(),
-            editor.as_deref(),
-            &path,
-            position,
-        )?,
+        Editor::Emacs => ef::open_frame(shell, &path)?,
+        Editor::Terminal => launch_editor(&runtime, None, editor.as_deref(), &path)?,
+        Editor::Default => launch_editor(&runtime, visual.as_deref(), editor.as_deref(), &path)?,
     }
     shell.remember_file(path);
     Ok(())

@@ -54,7 +54,6 @@ pub mod resume;
 mod safe_run;
 mod safety_policy;
 mod skill;
-mod up;
 pub use background::{BackgroundBuiltinMode, background_builtin_mode};
 pub use chatgpt::background::{BackgroundToolRunner, validate_background_configuration};
 pub use chatgpt::chat_status_detailed;

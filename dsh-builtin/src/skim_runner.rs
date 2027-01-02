@@ -20,20 +20,7 @@ pub(crate) fn pick_path<T: SkimItem + 'static>(
     prompt: &str,
     query: &str,
 ) -> anyhow::Result<Option<String>> {
-    pick_with_preview(paths, prompt, query, false)
-}
-
-pub(crate) fn pick_with_preview<T: SkimItem + 'static>(
-    paths: impl IntoIterator<Item = T>,
-    prompt: &str,
-    query: &str,
-    preview: bool,
-) -> anyhow::Result<Option<String>> {
-    let mut builder = SkimOptionsBuilder::default();
-    if preview {
-        builder.preview(String::new());
-    }
-    let options = builder
+    let options = SkimOptionsBuilder::default()
         .prompt(prompt.to_owned())
         .query(query.to_owned())
         .inline_info(true)

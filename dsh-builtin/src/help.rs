@@ -91,14 +91,6 @@ const HELP_TOPICS: &[HelpTopic] = &[
         related: &["dirs", "pushd", "popd"],
     },
     HelpTopic {
-        name: "up",
-        category: "navigation",
-        summary: "Move up by count, ancestor name, or to the Git worktree root.",
-        usage: crate::up::USAGE,
-        examples: &["up", "up 3", "up src", "up --root"],
-        related: &["cd", "gcd"],
-    },
-    HelpTopic {
         name: "resume",
         category: "navigation",
         summary: "Return to a recent directory and recall its last command for editing.",
@@ -111,12 +103,7 @@ const HELP_TOPICS: &[HelpTopic] = &[
         category: "editing",
         summary: "Choose a file to open in an editor.",
         usage: crate::ef::USAGE,
-        examples: &[
-            "ef main.rs",
-            "ef --grep TODO",
-            "ef --changed",
-            "ef --new notes.md",
-        ],
+        examples: &["ef main.rs", "ef --changed", "ef --new notes.md"],
         related: &["cdf", "ed"],
     },
     HelpTopic {

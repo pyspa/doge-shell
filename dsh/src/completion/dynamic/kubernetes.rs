@@ -2,9 +2,8 @@
 //! names (positional and by option), pods for `logs`/`exec`, and helm
 //! releases scoped to the selected namespace/context.
 use super::{
-    CachePolicy, CompletionContext, DynamicCommandCacheKind, DynamicCompletionProvider,
-    EnhancedCandidate, canonicalize_path, collect_command_lines, completion_words,
-    parse_non_empty_lines, run_command_lines, runner,
+    CachePolicy, CompletionContext, DynamicCompletionProvider, EnhancedCandidate,
+    collect_command_lines, completion_words, parse_non_empty_lines, runner,
 };
 use crate::completion::parser::ParsedCommandLine;
 use std::path::Path;
@@ -23,15 +22,17 @@ pub(super) fn collect(
     let current_token = parsed_command_line.current_token.as_str();
 
     Some(match provider {
-        "kubectl.context" => {
-            collector.collect_kubectl_context_candidates(current_dir, current_token, cached_only)
-        }
-        "kubectl.namespace" | "kubectl.resource_type" | "kubectl.resource_name" => {
+        "kubectl.context"
+        | "kubectl.namespace"
+        | "kubectl.resource_type"
+        | "kubectl.resource_name" => {
+            let invocation = KubectlInvocation::new(parsed_command_line);
             platform::collect_kubectl_declared(
                 collector,
                 provider,
                 scope,
                 parsed_command_line,
+                &invocation,
                 current_dir,
                 cached_only,
             )
@@ -61,68 +62,19 @@ impl DynamicCompletionProvider {
         current_dir: &Path,
         cache_policy: CachePolicy,
     ) -> Vec<EnhancedCandidate> {
-        let cached_only = cache_policy.is_cached_only();
-        let current_token = parsed_command_line.current_token.as_str();
-        match &parsed_command_line.completion_context {
-            CompletionContext::OptionValue { option_name, .. } => match option_name.as_str() {
-                "--context" => {
-                    self.collect_kubectl_context_candidates(current_dir, current_token, cached_only)
-                }
-                "-n" | "--namespace" => self.collect_kubectl_namespace_candidates(
-                    current_dir,
-                    current_token,
-                    cached_only,
-                ),
-                _ => Vec::new(),
-            },
-            CompletionContext::SubCommand | CompletionContext::Argument { .. } => {
-                let words = positional_words(parsed_command_line);
-                if words.len() >= 2 && words[0] == "config" && words[1] == "use-context" {
-                    self.collect_kubectl_context_candidates(current_dir, current_token, cached_only)
-                } else if matches!(
-                    words.first().copied(),
-                    Some("get" | "describe" | "delete" | "edit" | "create" | "apply")
-                ) {
-                    let namespace = selected_namespace(parsed_command_line);
-                    if let Some((resource, _)) = split_resource_name_token(current_token) {
-                        self.collect_kubectl_resource_name_candidates_for_token(
-                            current_dir,
-                            resource,
-                            current_token,
-                            namespace,
-                            cached_only,
-                        )
-                    } else if let Some(resource) = selected_resource(parsed_command_line) {
-                        if resource == current_token {
-                            self.collect_kubectl_resource_type_candidates(
-                                current_dir,
-                                current_token,
-                                cached_only,
-                            )
-                        } else {
-                            self.collect_kubectl_resource_name_candidates_for_token(
-                                current_dir,
-                                resource,
-                                current_token,
-                                namespace,
-                                cached_only,
-                            )
-                        }
-                    } else {
-                        self.collect_kubectl_resource_type_candidates(
-                            current_dir,
-                            current_token,
-                            cached_only,
-                        )
-                    }
-                } else if matches!(words.first().copied(), Some("logs" | "exec")) {
-                    self.collect_kubectl_pod_candidates(current_dir, current_token, cached_only)
-                } else {
-                    Vec::new()
-                }
-            }
-            _ => Vec::new(),
-        }
+        let invocation = KubectlInvocation::new(parsed_command_line);
+        let Some((provider, scope)) = invocation.provider(parsed_command_line) else {
+            return Vec::new();
+        };
+        super::platform::collect_kubectl_declared(
+            self,
+            provider,
+            scope,
+            parsed_command_line,
+            &invocation,
+            current_dir,
+            cache_policy.is_cached_only(),
+        )
     }
 
     fn collect_helm_release_candidates(
@@ -152,240 +104,109 @@ impl DynamicCompletionProvider {
             },
         )
     }
-    fn collect_kubectl_resource_type_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let command_path = self.resolve_command_path("kubectl");
-        let current_dir = current_dir.to_path_buf();
-        self.collect_cached_value_candidates(
-            "kubectl",
-            "resource-type",
-            canonicalize_path(&current_dir),
-            current_token,
-            "kubectl resource",
-            cached_only,
-            move || {
-                let Some(command_path) = command_path else {
-                    return Ok(Vec::new());
-                };
-                Ok(run_command_lines(
-                    &command_path,
-                    &["api-resources", "--namespaced=true", "-o", "name"],
-                    &current_dir,
-                )?
-                .into_iter()
-                .filter_map(|resource| resource.split('/').next().map(str::to_string))
-                .collect())
-            },
-        )
-    }
-    fn collect_kubectl_resource_name_candidates(
-        &self,
-        current_dir: &Path,
-        resource: &str,
-        current_token: &str,
-        namespace: Option<&str>,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let command_path = self.resolve_command_path("kubectl");
-        let current_dir = current_dir.to_path_buf();
-        let resource = resource.to_string();
-        let namespace = namespace.map(str::to_string);
-        let value_kind = namespace
-            .as_deref()
-            .map(|namespace| format!("resource-name:{namespace}:{resource}"))
-            .unwrap_or_else(|| format!("resource-name:{resource}"));
-        self.collect_cached_value_candidates(
-            "kubectl",
-            &value_kind,
-            canonicalize_path(&current_dir),
-            current_token,
-            "kubectl resource name",
-            cached_only,
-            move || {
-                let Some(command_path) = command_path else {
-                    return Ok(Vec::new());
-                };
-                let mut args = vec!["get"];
-                if let Some(namespace) = namespace.as_deref() {
-                    args.push("-n");
-                    args.push(namespace);
-                }
-                args.push(&resource);
-                args.push("-o");
-                args.push("jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}");
-                run_command_lines(&command_path, &args, &current_dir)
-            },
-        )
-    }
-    fn collect_kubectl_resource_name_candidates_for_token(
-        &self,
-        current_dir: &Path,
-        resource: &str,
-        current_token: &str,
-        namespace: Option<&str>,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        if let Some((token_resource, name_prefix)) = split_resource_name_token(current_token) {
-            return self
-                .collect_kubectl_resource_name_candidates(
-                    current_dir,
-                    token_resource,
-                    name_prefix,
-                    namespace,
-                    cached_only,
-                )
-                .into_iter()
-                .map(|mut candidate| {
-                    candidate.text = format!("{token_resource}/{}", candidate.text);
-                    candidate
-                })
-                .collect();
-        }
-
-        self.collect_kubectl_resource_name_candidates(
-            current_dir,
-            resource,
-            current_token,
-            namespace,
-            cached_only,
-        )
-    }
-    fn collect_kubectl_pod_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let command_path = self.resolve_command_path("kubectl");
-        let current_dir = current_dir.to_path_buf();
-        self.collect_cached_value_candidates(
-            "kubectl",
-            "pod",
-            canonicalize_path(&current_dir),
-            current_token,
-            "kubectl pod",
-            cached_only,
-            move || {
-                let Some(command_path) = command_path else {
-                    return Ok(Vec::new());
-                };
-                run_command_lines(
-                    &command_path,
-                    &[
-                        "get",
-                        "pods",
-                        "-o",
-                        "jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}",
-                    ],
-                    &current_dir,
-                )
-            },
-        )
-    }
-    fn collect_kubectl_context_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let command_path = self.resolve_command_path("kubectl");
-        self.collect_cached_command_candidates(
-            DynamicCommandCacheKind::KubectlContext,
-            canonicalize_path(current_dir),
-            current_token,
-            "kubectl context",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-
-                    run_command_lines(
-                        &command_path,
-                        &["config", "get-contexts", "-o", "name"],
-                        &current_dir,
-                    )
-                }
-            },
-        )
-    }
-    fn collect_kubectl_namespace_candidates(
-        &self,
-        current_dir: &Path,
-        current_token: &str,
-        cached_only: bool,
-    ) -> Vec<EnhancedCandidate> {
-        let command_path = self.resolve_command_path("kubectl");
-        self.collect_cached_command_candidates(
-            DynamicCommandCacheKind::KubectlNamespace,
-            canonicalize_path(current_dir),
-            current_token,
-            "kubectl namespace",
-            cached_only,
-            {
-                let current_dir = current_dir.to_path_buf();
-                move || {
-                    let Some(command_path) = command_path else {
-                        return Ok(Vec::new());
-                    };
-
-                    run_command_lines(
-                        &command_path,
-                        &[
-                            "get",
-                            "namespaces",
-                            "-o",
-                            "jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}",
-                        ],
-                        &current_dir,
-                    )
-                }
-            },
-        )
-    }
 }
 
-pub(super) fn positional_words(parsed_command_line: &ParsedCommandLine) -> Vec<&str> {
-    let mut positionals = Vec::new();
-    let mut skip_next_value = false;
-    for token in completion_words(parsed_command_line) {
-        if skip_next_value {
-            skip_next_value = false;
-            continue;
-        }
-        if option_takes_value(token) {
-            skip_next_value = true;
-            continue;
-        }
-        if is_inline_option_value(token) || token.starts_with('-') {
-            continue;
-        }
-        positionals.push(token);
-    }
-    positionals
+/// The same decoded prefix drives both the hand-dispatched fallback and
+/// JSON providers. A global option may precede or follow the subcommand.
+#[derive(Default)]
+pub(super) struct KubectlInvocation {
+    words: Vec<String>,
+    pub namespace: Option<String>,
+    pub context: Option<String>,
+    pub kubeconfig: Option<String>,
+    pub all_namespaces: bool,
 }
 
-pub(super) fn selected_resource(parsed_command_line: &ParsedCommandLine) -> Option<&str> {
-    let current_token = parsed_command_line.current_token.as_str();
-    let words = positional_words(parsed_command_line);
-    let command = words.first().copied()?;
-    if !matches!(
-        command,
-        "get" | "describe" | "delete" | "edit" | "create" | "apply"
-    ) {
-        return None;
+impl KubectlInvocation {
+    fn new(parsed: &ParsedCommandLine) -> Self {
+        let mut result = Self::default();
+        let mut words = super::invocation_prefix(parsed)
+            .into_iter()
+            .map(crate::completion::shell_path::decode_literal_word);
+        while let Some(word) = words.next() {
+            if word == "--" {
+                result.words.extend(words);
+                break;
+            }
+            if !word.starts_with('-') {
+                result.words.push(word);
+                continue;
+            }
+            if word == "-f" && result.words.first().is_some_and(|cmd| cmd == "logs") {
+                continue;
+            }
+            match word.as_str() {
+                "-A" | "--all-namespaces" | "-A=true" | "--all-namespaces=true" => {
+                    result.all_namespaces = true;
+                    continue;
+                }
+                "-A=false" | "--all-namespaces=false" => {
+                    result.all_namespaces = false;
+                    continue;
+                }
+                _ => {}
+            }
+            let (name, value) = if let Some((name, value)) = word.split_once('=') {
+                (name, value.to_owned())
+            } else if option_takes_value(&word) {
+                let Some(value) = words.next() else {
+                    break;
+                };
+                (word.as_str(), value)
+            } else if let Some(value) = word.strip_prefix("-n") {
+                ("-n", value.to_owned())
+            } else {
+                continue;
+            };
+            if value.is_empty() || value.starts_with('-') {
+                continue;
+            }
+            match name {
+                "-n" | "--namespace" => result.namespace = Some(value),
+                "--context" => result.context = Some(value),
+                "--kubeconfig" => result.kubeconfig = Some(value),
+                _ => {}
+            }
+        }
+        result
     }
-    let resource = words.get(1).copied()?;
-    if resource == current_token || resource.contains('/') {
-        return None;
+
+    pub(super) fn resource(&self) -> Option<&str> {
+        self.words
+            .get(1)
+            .map(String::as_str)
+            .filter(|r| !r.contains('/'))
     }
-    Some(resource)
+
+    fn provider(&self, parsed: &ParsedCommandLine) -> Option<(&'static str, Option<&'static str>)> {
+        let provider = match &parsed.completion_context {
+            CompletionContext::OptionValue { option_name, .. } => match option_name.as_str() {
+                "--context" => "kubectl.context",
+                "-n" | "--namespace" => "kubectl.namespace",
+                _ => return None,
+            },
+            CompletionContext::SubCommand | CompletionContext::Argument { .. } => {
+                match self.words.first()?.as_str() {
+                    "config" if self.words.len() == 2 && self.words[1] == "use-context" => {
+                        "kubectl.context"
+                    }
+                    "get" | "describe" | "delete" | "edit" | "create" | "apply" => {
+                        if self.words.len() == 1 {
+                            "kubectl.resource_type"
+                        } else {
+                            "kubectl.resource_name"
+                        }
+                    }
+                    "logs" | "exec" if self.words.len() == 1 => {
+                        return Some(("kubectl.resource_name", Some("pod")));
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        Some((provider, None))
+    }
 }
 
 /// Everything `helm list` needs for one namespace/context scope: the cache
@@ -504,6 +325,13 @@ fn option_takes_value(token: &str) -> bool {
             | "--selector"
             | "--field-selector"
             | "-f"
+            | "-c"
+            | "--container"
+            | "--tail"
+            | "--since"
+            | "--since-time"
+            | "--limit-bytes"
+            | "--pod-running-timeout"
             | "--filename"
             | "-k"
             | "--kustomize"
@@ -516,28 +344,9 @@ fn option_takes_value(token: &str) -> bool {
     )
 }
 
-fn is_inline_option_value(token: &str) -> bool {
-    token.starts_with("--namespace=")
-        || token.starts_with("-n=")
-        || (token.starts_with("-n") && token.len() > 2)
-        || token.starts_with("--context=")
-        || token.starts_with("--kubeconfig=")
-        || token.starts_with("--output=")
-        || token.starts_with("--selector=")
-        || token.starts_with("--field-selector=")
-        || token.starts_with("--filename=")
-        || token.starts_with("--kustomize=")
-        || token.starts_with("--as=")
-        || token.starts_with("--as-group=")
-        || token.starts_with("--cluster=")
-        || token.starts_with("--server=")
-        || token.starts_with("--token=")
-        || token.starts_with("--user=")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::{CommandValueCacheEntry, DynamicCommandCacheKey};
+    use super::super::{CommandValueCacheEntry, DynamicCommandCacheKey, DynamicCommandCacheKind};
     use super::*;
     use crate::completion::parser::CommandLineParser;
     use crate::environment::Environment;
@@ -553,7 +362,7 @@ mod tests {
         let input = "kubectl get pods --namespace=staging ";
         let parsed = parsed(input);
 
-        assert_eq!(selected_resource(&parsed), Some("pods"));
+        assert_eq!(KubectlInvocation::new(&parsed).resource(), Some("pods"));
         assert_eq!(selected_namespace(&parsed), Some("staging"));
         assert_eq!(split_resource_name_token("pod/api"), Some(("pod", "api")));
     }

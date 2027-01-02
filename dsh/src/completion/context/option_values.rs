@@ -179,7 +179,7 @@ struct ArgumentScan<'a> {
 impl ContextCorrector<'_> {
     /// These operand grammars require `--` before a dash-prefixed literal
     /// (except the standalone `-`). A flag missing from a partial definition
-    /// must not occupy the pattern, branch or destination slot. Only a
+    /// must not occupy a positional argument slot. Only a
     /// declared option may consume a separate value.
     fn is_implicit_flag(parsed: &ParsedCommandLine, word: &str) -> bool {
         word.starts_with('-')
@@ -190,6 +190,11 @@ impl ContextCorrector<'_> {
                     parsed.subcommand_path.first().map(String::as_str)
                 ),
                 ("rg" | "grep", None)
+                    | ("npm" | "pnpm", Some("run"))
+                    | (
+                        "docker",
+                        Some("run" | "exec" | "push" | "tag" | "logs" | "attach" | "top")
+                    )
                     | (
                         "git",
                         Some("clone" | "checkout" | "switch" | "diff" | "reset")

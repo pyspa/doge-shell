@@ -80,23 +80,36 @@ pub(super) fn collect_kubectl_declared(
     provider_id: &str,
     scope: Option<&str>,
     parsed: &ParsedCommandLine,
+    invocation: &super::kubernetes::KubectlInvocation,
     current_dir: &Path,
     cached_only: bool,
 ) -> Vec<EnhancedCandidate> {
     let mut candidate_prefix = None;
     let mut query_token = parsed.current_token.as_str();
-    let mut resource_key = scope.unwrap_or("_").to_string();
-    let (base_args, description, context_options): (Vec<String>, &str, &[&str]) = match provider_id
-    {
+    let split_token = super::kubernetes::split_resource_name_token(query_token);
+    let provider_id = match provider_id {
+        "kubectl.resource_type" if split_token.is_some() => "kubectl.resource_name",
+        id => id,
+    };
+    let output = r#"jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}"#;
+    let (mut args, description): (Vec<String>, &str) = match provider_id {
+        "kubectl.context" => (
+            vec![
+                "config".into(),
+                "get-contexts".into(),
+                "-o".into(),
+                "name".into(),
+            ],
+            "kubectl context",
+        ),
         "kubectl.namespace" => (
             vec![
                 "get".into(),
                 "namespaces".into(),
                 "-o".into(),
-                "jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}".into(),
+                output.into(),
             ],
             "kubectl namespace",
-            &["--context", "--kubeconfig"],
         ),
         "kubectl.resource_type" => (
             vec![
@@ -106,44 +119,43 @@ pub(super) fn collect_kubectl_declared(
                 "name".into(),
             ],
             "kubectl resource",
-            &["--context", "--kubeconfig"],
         ),
         "kubectl.resource_name" => {
-            let split_token = super::kubernetes::split_resource_name_token(query_token);
-            let Some(resource) = scope
-                .or_else(|| split_token.map(|(resource, _)| resource))
-                .or_else(|| super::kubernetes::selected_resource(parsed))
+            let Some(resource) = split_token
+                .map(|(resource, _)| resource)
+                .or(scope)
+                .or_else(|| invocation.resource())
+                .filter(|resource| !resource.is_empty() && !resource.starts_with('-'))
             else {
                 return Vec::new();
             };
-            let mut args = vec!["get".into(), resource.to_string()];
-            let namespace = super::kubernetes::selected_namespace(parsed);
-            if let Some(namespace) = namespace {
-                args.extend(["--namespace".into(), namespace.to_string()]);
+            let mut args = vec!["get".into()];
+            if invocation.all_namespaces {
+                args.push("--all-namespaces".into());
+            } else if let Some(namespace) = &invocation.namespace {
+                args.extend(["-n".into(), namespace.clone()]);
             }
-            resource_key = format!("{}:{resource}", namespace.unwrap_or("_"));
+            args.push(resource.to_owned());
             if let Some((token_resource, name_prefix)) = split_token {
                 candidate_prefix = Some(format!("{token_resource}/"));
                 query_token = name_prefix;
             }
-            args.extend([
-                "-o".into(),
-                "jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}".into(),
-            ]);
-            (
-                args,
-                "kubectl resource name",
-                &["--context", "--kubeconfig"],
-            )
+            args.extend(["-o".into(), output.into()]);
+            (args, "kubectl resource name")
         }
         _ => return Vec::new(),
     };
-
+    if provider_id != "kubectl.context"
+        && let Some(context) = &invocation.context
+    {
+        args.extend(["--context".into(), context.clone()]);
+    }
+    if let Some(config) = &invocation.kubeconfig {
+        args.extend(["--kubeconfig".into(), config.clone()]);
+    }
     let command_path = provider.resolve_command_path("kubectl");
-    let (context_args, context_key) = selected_context_args(parsed, context_options);
-    let mut args = base_args;
-    args.extend(context_args);
-    let value_kind = format!("{provider_id}:{context_key}:{resource_key}");
+    // Encode boundaries as well as values, including paths with punctuation.
+    let value_kind = format!("{provider_id}:{args:?}");
     let workdir = current_dir.to_path_buf();
     let candidates = provider.collect_cached_value_candidates_with_policy(
         "kubectl",

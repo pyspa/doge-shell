@@ -78,8 +78,6 @@ pub(super) enum DynamicCommandCacheKind {
     GitChangedPath,
     GitRemote,
     GitWorktree,
-    KubectlContext,
-    KubectlNamespace,
     CommandValue {
         command: String,
         value_kind: String,

@@ -829,3 +829,51 @@ async fn git_redirect_targets_use_shell_directory_even_with_invalid_git_director
 
 #[path = "accuracy_tests.rs"]
 mod accuracy_tests;
+
+#[tokio::test]
+async fn provider_context_git_remote_uses_decoded_operand_even_if_query_repeats_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    git(root, &["commit", "--allow-empty", "-qm", "fixture"]);
+    for branch in [
+        "origin/originOnly",
+        "origin/topic",
+        "upstream/originWrong",
+        "upstream/upstreamOnly",
+    ] {
+        git(
+            root,
+            &["update-ref", &format!("refs/remotes/{branch}"), "HEAD"],
+        );
+    }
+    fs::write(root.join("topic.txt"), "").unwrap();
+    let engine = engine();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    engine.set_notifier(tx);
+    for (input, expected) in [
+        ("git fetch origin ori", "originOnly"),
+        ("git fetch origin origin", "originOnly"),
+        (r#"git fetch "origin" ori"#, "originOnly"),
+        (r"git pull ori\gin to", "topic"),
+        ("git pull 'origin' to", "topic"),
+        ("git fetch origin to", "topic"),
+        ("git pull origin to", "topic"),
+        ("git fetch upstream up", "upstreamOnly"),
+        ("git -C . fetch 'upstream' up", "upstreamOnly"),
+        ("sudo git pull 'origin' to", "topic"),
+    ] {
+        let result = settle(&engine, &mut rx, input, root, expected).await;
+        assert_eq!(result.candidates.len(), 1, "{input}: {result:?}");
+        assert_eq!(
+            engine.ghost_completion(input, input.len(), root, None),
+            Some(format!("{} {expected}", input.rsplit_once(' ').unwrap().0)),
+            "{input}"
+        );
+        assert_eq!(
+            engine.generic_completion_at(input, input.len()),
+            GenericCompletion::DeclaredValues,
+            "{input}"
+        );
+    }
+}

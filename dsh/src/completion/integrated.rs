@@ -779,3 +779,6 @@ mod cold_path_tests;
 
 #[cfg(test)]
 mod ranking_tests;
+
+#[cfg(test)]
+mod provider_context_tests;

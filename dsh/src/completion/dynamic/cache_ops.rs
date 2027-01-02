@@ -327,8 +327,6 @@ pub(super) fn dynamic_cache_kind_label(kind: &DynamicCommandCacheKind) -> String
         DynamicCommandCacheKind::GitChangedPath => "git.changed-path".to_string(),
         DynamicCommandCacheKind::GitRemote => "git.remote".to_string(),
         DynamicCommandCacheKind::GitWorktree => "git.worktree".to_string(),
-        DynamicCommandCacheKind::KubectlContext => "kubectl.context".to_string(),
-        DynamicCommandCacheKind::KubectlNamespace => "kubectl.namespace".to_string(),
         DynamicCommandCacheKind::CommandValue {
             command,
             value_kind,

@@ -39,6 +39,7 @@ fn provider_owns_values(provider: &str, parsed: &ParsedCommandLine, option_value
         | "cargo.bench"
         | "cargo.feature"
         | "cargo.installed_binary" => true,
+        "git.remote_branch" | "git.push_branch" => true,
         "git.remote" => command == "git" && path.first().is_some_and(|name| name == "remote"),
         "systemctl.unit" => {
             command == "systemctl"

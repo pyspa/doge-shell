@@ -4,6 +4,25 @@
 //! subcommand implies, and the two env-var truthiness readers.
 use super::*;
 
+/// Only completed argv words. The lexical source retains global flags before
+/// a subcommand and excludes redirections without reconstructing the command.
+pub(super) fn invocation_prefix(parsed: &ParsedCommandLine) -> Vec<&str> {
+    if let Some(source) = &parsed.source {
+        source
+            .argv()
+            .take_while(|(index, _)| *index < source.cursor_word)
+            .map(|(_, raw)| raw)
+            .collect()
+    } else {
+        parsed
+            .subcommand_path
+            .iter()
+            .map(String::as_str)
+            .chain(crate::completion::context::ContextCorrector::argv_before_cursor(parsed))
+            .collect()
+    }
+}
+
 pub(super) fn completion_words(parsed_command_line: &ParsedCommandLine) -> Vec<&str> {
     parsed_command_line
         .subcommand_path

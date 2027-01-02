@@ -47,7 +47,26 @@ impl Capture {
         }
     }
 
-    fn pump(&mut self, predicate: impl Fn(&[u8]) -> bool) {
+    // The prompt marker is flushed before the REPL resumes its input stream.
+    // After a picker, wait for the editor to handle a harmless redraw before
+    // sending another command. Only the redraw probe may be repeated.
+    fn wait_for_editor(&mut self) {
+        let before = self.bytes.len();
+        let mut master = self.master.try_clone().unwrap();
+        let mut next_probe = Instant::now();
+        self.pump(|bytes| {
+            if count(&bytes[before..], b"\x1b[2J") > 0 {
+                return true;
+            }
+            if Instant::now() >= next_probe {
+                master.write_all(b"\x0c").unwrap(); // Ctrl+L
+                next_probe = Instant::now() + Duration::from_millis(100);
+            }
+            false
+        });
+    }
+
+    fn pump(&mut self, mut predicate: impl FnMut(&[u8]) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(8);
         while self.read_once() {
             if predicate(&self.bytes) {
@@ -623,6 +642,7 @@ printf '%s\n' "$PWD/other" "$PWD/needle 日本 \$HOME; 'repo'"
         });
         shell.master.write_all(&[*key]).unwrap();
         shell.pump(|b| count(b, prompt) == 3 + i);
+        shell.wait_for_editor();
         assert_eq!(count(&shell.bytes[before..], b"\x1b]133;D;0\x1b\\"), 1);
     }
 
@@ -673,6 +693,7 @@ fn ed_opens_one_literal_path_without_changing_directory() {
         shell.pump(|b| count(&b[before..], b"ed>") > 0 && count(&b[before..], b"repo'") > 0);
         shell.master.write_all(&[*key]).unwrap();
         shell.pump(|b| count(b, prompt) == 3 + i);
+        shell.wait_for_editor();
         assert_eq!(count(&shell.bytes[before..], b"\x1b]133;D;0\x1b\\"), 1);
         if i == 0 {
             assert!(!cwd.join("opened").exists());
@@ -734,6 +755,7 @@ printf '%s\000' "日本 \$HOME; 'src'/needle.txt" topfile
         });
         shell.master.write_all(&[*key]).unwrap();
         shell.pump(|b| count(b, prompt) == 3 + i);
+        shell.wait_for_editor();
         assert_eq!(count(&shell.bytes[before..], b"\x1b]133;D;0\x1b\\"), 1);
     }
     shell.master.write_all(b"pwd > here; cd -\r").unwrap();
@@ -799,6 +821,7 @@ fn gcd_dirty_only_offers_changes_and_uses_the_path_on_accept() {
         assert_eq!(count(&shell.bytes[before..], b"/clean"), 0);
         shell.master.write_all(&[*key]).unwrap();
         shell.pump(|b| count(b, prompt) == 3 + i);
+        shell.wait_for_editor();
     }
     shell.master.write_all(b"pwd > selected\r").unwrap();
     shell.pump(|b| count(b, prompt) == 5);

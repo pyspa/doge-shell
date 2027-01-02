@@ -19,6 +19,7 @@ fn choose(shell: &mut Capture, input: &str, marker: &str, keys: &[u8]) {
         b"\x1b[?1049l"
     };
     shell.pump(|b| count(&b[before..], closed) > 0);
+    shell.wait_for_editor();
 }
 
 fn submit(shell: &mut Capture, suffix: &str) {

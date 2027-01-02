@@ -32,6 +32,7 @@ fn pick(shell: &mut Capture, command: &str, marker: &str, key: u8) {
     });
     shell.master.write_all(&[key]).unwrap();
     shell.pump(|b| count(&b[before..], PROMPT) > 0);
+    shell.wait_for_editor();
     assert_eq!(
         count(&shell.bytes[before..], b"\x1b]133;D;0\x1b\\"),
         1,

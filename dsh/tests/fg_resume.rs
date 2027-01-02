@@ -1,6 +1,7 @@
 //! Foreground continuation on a scratch controlling PTY, never the user's tty.
 mod common;
 
+use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::pty::{Winsize, openpty};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, getpgid, getsid};
@@ -36,6 +37,11 @@ impl Session {
         .unwrap();
         let master = File::from(pty.master);
         let slave = File::from(pty.slave);
+        // Only stdio should survive exec. In particular the shell must not
+        // keep the test driver's end of its own PTY open.
+        for fd in [&master, &slave] {
+            fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+        }
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_dogesh"));
         cmd.current_dir(root.path())
             .env_clear()
@@ -84,16 +90,13 @@ impl Session {
             events: libc::POLLIN,
             revents: 0,
         };
-        unsafe {
-            libc::poll(&mut fd, 1, timeout.as_millis().min(20) as i32);
-        }
-        let mut buf = [0; 8192];
-        loop {
-            match self.master.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => self.output.extend_from_slice(&buf[..n]),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+        // Return to the deadline check between reads, including when the
+        // editor is continuously redrawing in response to a burst of keys.
+        let ready = unsafe { libc::poll(&mut fd, 1, timeout.as_millis().min(20) as i32) };
+        if ready > 0 && fd.revents & libc::POLLIN != 0 {
+            let mut buf = [0; 8192];
+            if let Ok(n) = self.master.read(&mut buf) {
+                self.output.extend_from_slice(&buf[..n]);
             }
         }
         // Each PID comes from an isolated fixture. FullProxy deliberately
@@ -139,6 +142,17 @@ impl Session {
         );
     }
 
+    /// Wait for the edit to be visible before sending the next Tab or Enter.
+    fn complete(&mut self, input: &str, expected: &str) {
+        let offset = self.output.len();
+        self.master.write_all(input.as_bytes()).unwrap();
+        self.master.write_all(b"\t").unwrap();
+        self.until(|s| {
+            let output = String::from_utf8_lossy(&s.output[offset..]);
+            dsh_types::ansi::strip_ansi(&output).contains(expected)
+        });
+    }
+
     fn send(&mut self, command: &str) -> usize {
         let offset = self.output.len();
         self.master.write_all(command.as_bytes()).unwrap();
@@ -170,7 +184,9 @@ impl Drop for Session {
                 let _ = killpg(*group, Signal::SIGKILL);
             }
         }
-        let _ = killpg(Pid::from_raw(self.child.id() as i32), Signal::SIGKILL);
+        if killpg(Pid::from_raw(self.child.id() as i32), Signal::SIGKILL).is_err() {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }
@@ -700,7 +716,12 @@ fn prompt_evaluates_a_single_lisp_form_in_the_current_shell() {
 fn tab_completes_local_bindings_in_both_lisp_prompts() {
     let _serial = common::serial_guard();
     let mut s = Session::new();
-    let direct = s.send("(let ((local-cost 20) (local-total (+ local-co\t 1))) (* local-to\t 2))");
+    s.complete(
+        "(let ((local-cost 20) (local-total (+ local-co",
+        "(+ local-cost",
+    );
+    s.complete(" 1))) (* local-to", "(* local-total");
+    let direct = s.send(" 2))");
     s.finished(direct, 0);
     assert!(s.contains(direct, b"42\r\n"));
 
@@ -708,7 +729,9 @@ fn tab_completes_local_bindings_in_both_lisp_prompts() {
     s.until(|s| s.contains(start, b"lisp> "));
     let first = s.send("(defun invoice (item-price)");
     s.until(|s| s.contains(first, b"....> "));
-    let second = s.send("  (let ((local-tax 2)) (+ item-pr\t local-ta\t)))");
+    s.complete("  (let ((local-tax 2)) (+ item-pr", "(+ item-price");
+    s.complete(" local-ta", "item-price local-tax");
+    let second = s.send(")))");
     s.until(|s| s.contains(second, b"\r\nlisp> "));
     let call = s.send("(invoice 40)");
     s.until(|s| s.contains(call, b"\r\n42\r\nlisp> "));
@@ -722,21 +745,28 @@ fn tab_completes_live_lisp_names_in_both_prompts() {
     let mut s = Session::new();
     let define = s.send("(define unit-price 7)");
     s.finished(define, 0);
-    let function = s.send("(defu\t scale-price (n) (* n 3))");
+    s.complete("(defu", "(defun");
+    let function = s.send(" scale-price (n) (* n 3))");
     s.finished(function, 0);
-    let direct = s.send("(scale-pr\t unit-pr\t)");
+    s.complete("(scale-pr", "(scale-price");
+    s.complete(" unit-pr", "scale-price unit-price");
+    let direct = s.send(")");
     s.finished(direct, 0);
     assert!(s.contains(direct, b"21\r\n"));
 
     let start = s.send("lisp");
     s.until(|s| s.contains(start, b"lisp> "));
-    let first = s.send("(scale-pr\t");
+    s.complete("(scale-pr", "(scale-price");
+    let first = s.send("");
     s.until(|s| s.contains(first, b"....> "));
-    let rest = s.send("unit-pr\t)");
+    s.complete("unit-pr", "unit-price");
+    let rest = s.send(")");
     s.until(|s| s.contains(rest, b"\r\n21\r\nlisp> "));
-    let variable = s.send("unit-pr\t");
+    s.complete("unit-pr", "unit-price");
+    let variable = s.send("");
     s.until(|s| s.contains(variable, b"\r\n7\r\nlisp> "));
-    let builtin = s.send("(leng\t '(1 2 3))");
+    s.complete("(leng", "(length");
+    let builtin = s.send(" '(1 2 3))");
     s.until(|s| s.contains(builtin, b"\r\n3\r\nlisp> "));
     s.send(":quit");
     s.finished(start, 0);

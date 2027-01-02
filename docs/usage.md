@@ -903,6 +903,30 @@ branch with `--ff-only --no-rebase`, even when no flags are supplied.
 Neither command switches branches or sets the upstream. Both require a
 checked-out branch.
 
+### Inspect pull request checks
+
+Use `gpr` with an authenticated GitHub CLI. Omit the PR number to use
+the current branch. Both `--watch` and `--failed` imply `--checks`.
+The existing `-w` option opens the PR list in a browser.
+
+```sh
+gpr --checks
+gpr --checks 42 --watch
+gpr --failed 42
+gpr --watch --failed
+```
+
+The report includes job names, available durations and links for failures
+and cancellations. `--failed` filters the rows but keeps the overall counts.
+`--watch` fixes the PR number at startup, polls every ten seconds and prints
+changes until no checks are pending, even after a failure. Interactive
+completion notifications follow the shell's existing auto-notify setting
+and duration threshold.
+
+The exit status is 0 for passed or skipped checks, 1 for failures,
+cancellations or errors (including no reported checks), and 8 for pending
+checks without failures. Ctrl+C stops the watch with status 130. These commands never merge a PR.
+
 ### Review today's commits
 
 `gtoday` counts commits, added lines and deleted lines in the current

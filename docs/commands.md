@@ -75,7 +75,7 @@ Run `help` to browse built-ins, `help project` to inspect a command, or
 | `gtoday` | [Count today's commits and changed lines](usage.md#review-todays-commits) in one repository or across `rrc list` |
 | `gco` | Choose a Git branch with an optional search query |
 | `ga` | Git add with interactive file selection |
-| `gpr` | GitHub Pull Request checkout with interactive selection |
+| `gpr` | Check out or create GitHub pull requests and monitor CI with `--checks`, `--watch` and `--failed` |
 | `gwt` | Git Worktree management (add, list, --switch, remove) |
 | `gh-notify` | View GitHub notifications interactively |
 | `eproject` | Open current project in Emacs |

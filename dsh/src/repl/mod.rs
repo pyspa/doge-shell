@@ -60,6 +60,7 @@ pub mod key_action;
 mod key_handlers;
 pub(crate) mod keybind;
 pub(crate) mod last_arg;
+pub(crate) mod lisp;
 mod loop_handlers;
 pub(crate) mod notify;
 mod path_feedback;

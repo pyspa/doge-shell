@@ -1,6 +1,49 @@
 version = 1
 
 [[case]]
+id = "interactive.parenthesized-script-remains-a-subshell"
+class = "dogesh"
+mode = "interactive"
+script = "(echo piped-group)"
+
+[case.expect]
+status = 0
+stdout_exact = "piped-group\n"
+
+[[case]]
+id = "interactive.parenthesized-command-remains-a-subshell"
+class = "dogesh"
+mode = "command"
+script = "(echo command-group)"
+
+[case.expect]
+status = 0
+stdout_exact = "command-group\n"
+
+[[case]]
+id = "interactive.lisp-without-expression-needs-tty"
+class = "dogesh"
+mode = "command"
+script = "lisp"
+
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["lisp: missing s-expression"]
+
+[[case]]
+id = "interactive.lisp-does-not-consume-script-input"
+class = "dogesh"
+mode = "interactive"
+script = "lisp\necho LISP_STATUS:$?"
+
+[case.expect]
+status = 0
+stdout_contains = ["LISP_STATUS:1"]
+stdout_not_contains = ["lisp>"]
+stderr_contains = ["lisp: missing s-expression"]
+
+[[case]]
 id = "interactive.foreground-chat-error-status"
 class = "dogesh"
 mode = "interactive"

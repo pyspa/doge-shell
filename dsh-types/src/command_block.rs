@@ -63,10 +63,18 @@ impl WorktreeIdentity {
     }
 }
 
+/// Notebook and runbook steps are executed by a shell in a fresh process.
+pub fn lisp_replay_command(form: &str) -> String {
+    format!("dogesh -l {}", crate::text::shell_quote(form))
+}
+
 #[derive(Debug, Clone)]
 pub struct CommandBlock {
     pub id: u64,
     pub command: String,
+    /// The prompt evaluated this input directly as Lisp, even if it also
+    /// parses as a shell group. Keep the original text for in-session reruns.
+    pub is_lisp: bool,
     pub cwd: Option<String>,
     pub worktree: Option<WorktreeIdentity>,
     pub stdout: String,
@@ -95,6 +103,7 @@ impl CommandBlock {
         Self {
             id: 0,
             command,
+            is_lisp: false,
             cwd,
             worktree: None,
             stdout,
@@ -105,6 +114,17 @@ impl CommandBlock {
             output_entry_ids,
             watched: watch_summary.is_some(),
             watch_summary,
+        }
+    }
+
+    /// Reruns pass through the prompt again. An abbreviation or ai-watch can
+    /// have produced a shell group that would now be read as a Lisp form.
+    pub fn rerun_command(&self) -> String {
+        let text = self.command.trim();
+        if !self.is_lisp && text.starts_with('(') && text.ends_with(')') {
+            format!("{};", self.command.trim_end())
+        } else {
+            self.command.clone()
         }
     }
 
@@ -244,6 +264,15 @@ fn extract_suggested_commands(response: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lisp_replay_keeps_the_entire_form_in_one_literal_argument() {
+        let form = r#"(list 'name "$(echo literal)")"#;
+        assert_eq!(
+            lisp_replay_command(form),
+            r#"dogesh -l '(list '\''name "$(echo literal)")'"#
+        );
+    }
 
     #[test]
     fn block_history_assigns_ids_and_keeps_recent_first() {

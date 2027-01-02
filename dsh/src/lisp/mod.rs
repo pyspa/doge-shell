@@ -23,6 +23,7 @@ use std::{cell::RefCell, rc::Rc};
 mod arith_tests;
 mod builtin;
 mod command_palette;
+pub(crate) mod completion;
 mod cron;
 mod default_environment;
 mod interpreter;
@@ -37,6 +38,18 @@ mod stdlib_tests;
 mod utils;
 
 pub const CONFIG_FILE: &str = "config.lisp";
+
+/// A foreground prompt shortcut must consume exactly one parenthesized form.
+/// Read without evaluating, including when a later token rules out the shortcut.
+pub(crate) fn prompt_form(input: &str) -> Option<Value> {
+    let input = input.trim();
+    if !input.starts_with('(') || !input.ends_with(')') {
+        return None;
+    }
+    let mut forms = parse(input);
+    let form = forms.next()?.ok()?;
+    forms.next().is_none().then_some(form)
+}
 
 #[derive(Debug)]
 pub struct LispEngine {
@@ -219,10 +232,7 @@ impl LispEngine {
 
         if let Some(expr) = ast_iter.next() {
             match expr {
-                Ok(expr) => {
-                    let res = eval(Rc::clone(&self.env), &expr)?;
-                    return Ok(res);
-                }
+                Ok(expr) => return self.eval_form(&expr),
                 Err(err) => {
                     tracing::error!("Lisp parse error: {}", err);
                     return Err(anyhow::anyhow!("Parse error: {}", err));
@@ -233,6 +243,10 @@ impl LispEngine {
         Ok(Value::NIL)
     }
 
+    pub(crate) fn eval_form(&self, form: &Value) -> anyhow::Result<Value> {
+        Ok(eval(Rc::clone(&self.env), form)?)
+    }
+
     /// Evaluate a complete Lisp program: every top-level form in order.
     ///
     /// All forms are parsed before the first one runs, so a syntax error
@@ -241,18 +255,29 @@ impl LispEngine {
     /// An empty program (blank or comments only) yields `Value::NIL`;
     /// otherwise the value of the last form is returned.
     ///
-    /// `run()` stays the single-expression API used by the `lisp` shell
-    /// builtin and internal callers; `run_program()` is the authority for
-    /// `config.lisp` and CLI script execution (`-l`, `dogesh lisp FILE`).
+    /// `run()` stays the single-expression API for `lisp EXPR` and internal
+    /// callers. `config.lisp` and CLI scripts require a complete program.
     pub fn run_program(&self, src: &str) -> anyhow::Result<Value> {
-        let expressions = parse(src).collect::<Result<Vec<_>, _>>().map_err(|err| {
+        let expressions = parser::parse_program(src).map_err(|err| {
             tracing::error!("Lisp parse error: {}", err);
             anyhow::anyhow!("Parse error: {}", err)
         })?;
+        self.eval_program(expressions)
+    }
 
+    /// Evaluate a submission once complete. None requests a continuation line.
+    pub(crate) fn run_interactive_program(&self, src: &str) -> anyhow::Result<Option<Value>> {
+        match parser::parse_program(src) {
+            Ok(expressions) => self.eval_program(expressions).map(Some),
+            Err(err) if err.incomplete => Ok(None),
+            Err(err) => Err(anyhow::anyhow!("{err}")),
+        }
+    }
+
+    fn eval_program(&self, expressions: Vec<Value>) -> anyhow::Result<Value> {
         let mut result = Value::NIL;
         for expression in expressions {
-            result = eval(Rc::clone(&self.env), &expression)?;
+            result = self.eval_form(&expression)?;
         }
         Ok(result)
     }

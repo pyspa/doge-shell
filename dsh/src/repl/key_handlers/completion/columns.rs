@@ -1,5 +1,5 @@
 //! Explicit Tab inside a structured stage. Never run a producer.
-use super::{CompletionReplacementRange, Repl, ReplControlFlow, apply_selection, completion};
+use super::{CompletionReplacementRange, Repl, ReplControlFlow};
 use crate::completion::{Candidate, command_segment::char_to_byte, shell_path};
 use crate::output_schema::loader;
 use crate::parser::{Rule, ShellParser};
@@ -155,18 +155,5 @@ pub(super) fn complete(repl: &mut Repl<'_>, request: Request) -> ReplControlFlow
     else {
         return ReplControlFlow::Continue;
     };
-    let _pause =
-        crate::repl::status_line::StatusLinePause::new(repl.terminal_ui.status_line.clone());
-    let input = repl.input.as_str().to_owned();
-    let cursor = repl.input.cursor();
-    let selection = completion::select_completion_items_with_framework(
-        items,
-        Some(&query),
-        &repl.terminal_ui.prompt_mark_cache,
-        &input,
-        completion::CompletionConfig::default(),
-        completion::default_completion_framework(),
-    );
-    apply_selection(repl, &input, cursor, selection, move |text| (range, text))
-        .unwrap_or(ReplControlFlow::Continue)
+    super::complete_candidates(repl, items, &query, range)
 }

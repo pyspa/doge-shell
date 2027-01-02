@@ -654,7 +654,8 @@ fn rerun_block(ctx: &Context, proxy: &mut dyn ShellProxy, index: usize) -> ExitS
         return ExitStatus::ExitedWith(1);
     };
 
-    let prompt = format!("Rerun block {index}: `{}`?", block.command);
+    let command = block.rerun_command();
+    let prompt = format!("Rerun block {index}: `{command}`?");
     match proxy.confirm_action(&prompt) {
         Ok(true) => {}
         Ok(false) => return ExitStatus::ExitedWith(130),
@@ -664,7 +665,7 @@ fn rerun_block(ctx: &Context, proxy: &mut dyn ShellProxy, index: usize) -> ExitS
         }
     }
 
-    match proxy.request_eval_command(block.command) {
+    match proxy.request_eval_command(command) {
         Ok(()) => ExitStatus::ExitedWith(0),
         Err(err) => {
             let _ = ctx.write_stderr(&format!("blocks: rerun failed: {err}"));

@@ -256,6 +256,11 @@ pub(crate) fn assemble_job(
             stage.env_overrides,
             stage.execution_environment,
         )?;
+        // The Lisp editor draws prompts directly. Keep its output synchronous
+        // with them and let the builtin see the actual redirected descriptors.
+        if matches!(&process, JobProcess::Builtin(builtin) if builtin.argv == ["lisp"]) {
+            job.disable_pty = true;
+        }
         job.set_process(process);
     }
     debug_assert!(

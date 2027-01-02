@@ -549,7 +549,7 @@ impl BlockBrowser {
                 None => BrowserAction::Noop,
             },
             (KeyCode::Char('r'), _) => match self.selected_block() {
-                Some(block) => BrowserAction::Finish(BrowserOutcome::Run(block.command.clone())),
+                Some(block) => BrowserAction::Finish(BrowserOutcome::Run(block.rerun_command())),
                 None => BrowserAction::Noop,
             },
             (KeyCode::Char('d'), _) => match self.selected_block().and_then(|b| b.cwd.clone()) {

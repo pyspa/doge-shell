@@ -9,7 +9,7 @@
 //! Everything here is pure so the format is testable without a shell.
 
 use dsh_types::ansi::strip_ansi;
-use dsh_types::command_block::CommandBlock;
+use dsh_types::command_block::{CommandBlock, lisp_replay_command};
 use dsh_types::notebook::fence_for;
 pub use dsh_types::placeholder::Placeholder;
 use std::path::Path;
@@ -108,11 +108,16 @@ pub fn render_runbook(blocks: &[CommandBlock], opts: &RunbookOptions) -> Result<
 /// Each step starts in the playback directory. Recreate a recorded directory
 /// change explicitly in the script the user sees and confirms.
 fn replay_script(block: &CommandBlock, starting_dir: Option<&Path>) -> String {
+    let command = if block.is_lisp {
+        lisp_replay_command(&block.command)
+    } else {
+        block.command.clone()
+    };
     let Some(cwd) = block.cwd.as_deref().map(Path::new) else {
-        return block.command.clone();
+        return command;
     };
     if Some(cwd) == starting_dir || !cwd.is_absolute() {
-        return block.command.clone();
+        return command;
     }
     let target = starting_dir
         .and_then(|base| cwd.strip_prefix(base).ok())
@@ -133,7 +138,7 @@ fn replay_script(block: &CommandBlock, starting_dir: Option<&Path>) -> String {
         })
         .collect::<Vec<_>>()
         .join("\"$(printf '\\r')\"");
-    format!("cd {quoted} || exit 1\n{}", block.command)
+    format!("cd {quoted} || exit 1\n{command}")
 }
 
 /// First line of the command, shortened for a heading.

@@ -15,6 +15,7 @@ fn block(id: u64, command: &str, exit_code: i32, stdout: &str) -> CommandBlock {
         output_entry_ids: Vec::new(),
         watched: false,
         watch_summary: None,
+        is_lisp: false,
     }
 }
 
@@ -346,6 +347,19 @@ fn enter_inserts_and_r_runs_the_command() {
         b.on_key(key(KeyCode::Char('r'))),
         BrowserAction::Finish(BrowserOutcome::Run("git status".to_string()))
     );
+}
+
+#[test]
+fn rerun_preserves_the_recorded_language_for_parenthesized_input() {
+    for (is_lisp, expected) in [(true, "(echo hello)"), (false, "(echo hello);")] {
+        let mut entry = block(1, "(echo hello)", 0, "");
+        entry.is_lisp = is_lisp;
+        let mut browser = BlockBrowser::new(vec![entry]);
+        assert_eq!(
+            browser.on_key(key(KeyCode::Char('r'))),
+            BrowserAction::Finish(BrowserOutcome::Run(expected.to_string()))
+        );
+    }
 }
 
 #[test]

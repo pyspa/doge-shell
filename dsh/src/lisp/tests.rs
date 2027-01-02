@@ -820,6 +820,25 @@ fn config_rollback_restores_ai_projections() {
     );
 }
 
+#[test]
+fn prompt_form_requires_one_complete_parenthesized_expression() {
+    for input in ["()", "  (+ 1\n (* 2 3)) ", "(list \")\" '(1 2))"] {
+        assert!(prompt_form(input).is_some(), "{input}");
+    }
+    for input in [
+        "42",
+        "'(1 2)",
+        "(+ 1",
+        "(+ 1 2))",
+        "(+ 1 2) (foo)",
+        "(echo a) && (echo b)",
+        "(echo a);",
+        "(echo a) > out",
+    ] {
+        assert!(prompt_form(input).is_none(), "{input}");
+    }
+}
+
 /// `run_program()` evaluates every top-level form in order and returns the
 /// last value.
 #[test]

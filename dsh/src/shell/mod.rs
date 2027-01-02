@@ -263,23 +263,26 @@ impl Shell {
         std::io::stderr().flush().ok();
     }
 
-    pub async fn eval_str(
-        &mut self,
-        ctx: &mut Context,
-        input: String,
-        force_background: bool,
-    ) -> Result<i32> {
+    pub(crate) fn record_notebook_input(&mut self, ctx: &Context, input: &str) {
         if let Some(session) = &mut self.notebook_session
             && session.state == dsh_types::notebook::SessionState::Active
             && !input.trim().is_empty()
-            && let Err(err) = session.notebook.append_code(&input)
+            && let Err(err) = session.notebook.append_code(input)
         {
             let _ = ctx.write_stderr(&format!(
                 "Could not append to notebook {}: {err:#}",
                 session.notebook.path.display()
             ));
         }
+    }
 
+    pub async fn eval_str(
+        &mut self,
+        ctx: &mut Context,
+        input: String,
+        force_background: bool,
+    ) -> Result<i32> {
+        self.record_notebook_input(ctx, &input);
         let latest = self.cmd_history.as_ref().and_then(|history| {
             history
                 .lock()

@@ -1,13 +1,12 @@
 {
   "command": "lisp",
-  "description": "Execute Lisp code",
+  "description": "Evaluate a Lisp expression or enter the interactive Lisp prompt",
   "global_options": [],
   "arguments": [
     {
       "name": "expression",
       "description": "Lisp s-expression",
-      "required": true,
-      "multiple": true,
+      "required": false,
       "type": {
         "type": "String"
       }

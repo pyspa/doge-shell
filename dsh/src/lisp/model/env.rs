@@ -57,6 +57,12 @@ impl Env {
         }
     }
 
+    pub(crate) fn bindings(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.entries
+            .iter()
+            .map(|(name, value)| (name.0.as_str(), value))
+    }
+
     pub(crate) fn exported_command_names(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().filter_map(|(name, value)| {
             matches!(value, Value::Lambda(lambda) if lambda.export).then_some(name.0.as_str())

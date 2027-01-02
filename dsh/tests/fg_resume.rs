@@ -657,6 +657,170 @@ fn failed_cd_minus_has_no_auto_output_and_preserves_interactive_navigation() {
 }
 
 #[test]
+fn prompt_evaluates_a_single_lisp_form_in_the_current_shell() {
+    let _serial = common::serial_guard();
+    let mut s = Session::new();
+    let definition = s.send("  (define price 120)  ");
+    s.finished(definition, 0);
+    assert!(s.contains(definition, b"120\r\n"));
+    let nested = s.send("(* price (+ 1 2))");
+    s.finished(nested, 0);
+    assert!(s.contains(nested, b"360\r\n"));
+    let quoted = s.send("(nth 1 '(41 42))");
+    s.finished(quoted, 0);
+    assert!(s.contains(quoted, b"42\r\n"));
+    let export = s.send("blocks export --last 1 -o forms.md");
+    s.finished(export, 0);
+    let book = fs::read_to_string(s.root.path().join("forms.md")).unwrap();
+    assert!(book.contains(r"dogesh -l '(nth 1 '\''(41 42))'"), "{book}");
+    let literal = s.send("(begin \"$(echo expanded) |! )\")");
+    s.finished(literal, 0);
+    assert!(s.contains(literal, b"$(echo expanded) |! )\r\n"));
+    let failure = s.send("(+ unknown-price 1)");
+    s.finished(failure, 1);
+    assert!(s.contains(failure, b"is not defined"));
+    let status = s.send("echo STATUS:$?");
+    s.finished(status, 0);
+    assert!(s.contains(status, b"STATUS:1"));
+    let explicit = s.send("lisp '(print (+ price 4))'");
+    s.finished(explicit, 0);
+    assert!(s.contains(explicit, b"124\r\n"));
+    let ambiguous = s.send("(echo hello)");
+    s.finished(ambiguous, 1);
+    assert!(s.contains(ambiguous, b"\"echo\" is not defined"));
+    let group = s.send("(echo hello);");
+    s.finished(group, 0);
+    assert!(s.contains(group, b"hello\r\n"));
+    let shell = s.send("(echo first) && (echo second)");
+    s.finished(shell, 0);
+    assert!(s.contains(shell, b"second\r\n"));
+}
+
+#[test]
+fn tab_completes_live_lisp_names_in_both_prompts() {
+    let _serial = common::serial_guard();
+    let mut s = Session::new();
+    let define = s.send("(define unit-price 7)");
+    s.finished(define, 0);
+    let function = s.send("(defu\t scale-price (n) (* n 3))");
+    s.finished(function, 0);
+    let direct = s.send("(scale-pr\t unit-pr\t)");
+    s.finished(direct, 0);
+    assert!(s.contains(direct, b"21\r\n"));
+
+    let start = s.send("lisp");
+    s.until(|s| s.contains(start, b"lisp> "));
+    let first = s.send("(scale-pr\t");
+    s.until(|s| s.contains(first, b"....> "));
+    let rest = s.send("unit-pr\t)");
+    s.until(|s| s.contains(rest, b"\r\n21\r\nlisp> "));
+    let variable = s.send("unit-pr\t");
+    s.until(|s| s.contains(variable, b"\r\n7\r\nlisp> "));
+    let builtin = s.send("(leng\t '(1 2 3))");
+    s.until(|s| s.contains(builtin, b"\r\n3\r\nlisp> "));
+    s.send(":quit");
+    s.finished(start, 0);
+}
+
+#[test]
+fn rerun_preserves_shell_groups_and_direct_lisp_forms() {
+    let _serial = common::serial_guard();
+    let mut s = Session::new();
+    let abbr = s.send("abbr -a grp '(echo hello)'");
+    s.finished(abbr, 0);
+    for (command, result) in [("grp", "hello"), ("(+ 20 22)", "42")] {
+        let first = s.send(command);
+        s.finished(first, 0);
+        let rerun = s.send("blocks rerun 1");
+        s.until(|s| s.contains(rerun, b"[y/N]"));
+        s.send("y");
+        s.until(|s| s.contains(rerun, b"blocks run:") && s.contains(rerun, b"\x1b]133;B"));
+        assert!(
+            s.contains(rerun, format!("{result}\r\n").as_bytes()),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn interactive_lisp_reuses_shell_definitions_and_recovers_on_the_terminal() {
+    let _serial = common::serial_guard();
+    let mut s = Session::new();
+    let modes = nix::sys::termios::tcgetattr(&s.master).unwrap();
+    let before = s.send("lisp '(define price 120)'");
+    s.finished(before, 0);
+
+    let start = s.send("lisp");
+    s.until(|s| s.contains(start, b"lisp> "));
+    let first = s.send("(define total (* price");
+    s.until(|s| s.contains(first, b"\r\n....> "));
+    let second = s.send("3))");
+    s.until(|s| s.contains(second, b"\r\n360\r\nlisp> "));
+    let program = s.send("(define fee 5) (+ total fee) ;; (");
+    s.until(|s| s.contains(program, b"\r\n365\r\nlisp> "));
+    let string = s.send("\"hello )");
+    s.until(|s| s.contains(string, b"\r\n....> "));
+    let end = s.send("world\"");
+    s.until(|s| s.contains(end, b"\r\nhello )\r\nworld\r\nlisp> "));
+    let pasted = s.send("\x1b[200~(define tax 2)\r\n(+ tax fee)\x1b[201~");
+    s.until(|s| s.contains(pasted, b"\r\n7\r\nlisp> "));
+
+    let syntax = s.send(")");
+    s.until(|s| s.contains(syntax, b"Parse error") && s.contains(syntax, b"\r\nlisp> "));
+    let runtime = s.send("(unknown-lisp-function)");
+    s.until(|s| s.contains(runtime, b"is not defined") && s.contains(runtime, b"\r\nlisp> "));
+    let incomplete = s.send("(set total 0) (define total");
+    s.until(|s| s.contains(incomplete, b"\r\n....> "));
+    let cancel = s.output.len();
+    s.master.write_all(b"999\x03").unwrap();
+    s.until(|s| s.contains(cancel, b"\r\nlisp> "));
+    let recovered = s.send("(+ total 7)");
+    s.until(|s| s.contains(recovered, b"\r\n367\r\nlisp> "));
+
+    s.send(":quit");
+    s.finished(start, 0);
+    assert_eq!(nix::sys::termios::tcgetattr(&s.master).unwrap(), modes);
+    let after = s.send("lisp '(print (+ total fee))'");
+    s.finished(after, 0);
+    assert!(s.contains(after, b"365\r\n"));
+}
+
+#[test]
+fn interactive_lisp_requires_terminal_io_and_returns_on_eof() {
+    let _serial = common::serial_guard();
+    let mut s = Session::new();
+    s.write_fixture("forms", "(print 42)\n");
+    let other = openpty(None, None).unwrap();
+    let destination = nix::unistd::ttyname(&other.slave).unwrap();
+    let redirect = format!("lisp > {}", destination.display());
+    for command in ["lisp < forms", "lisp > result", &redirect] {
+        let offset = s.send(command);
+        s.until(|s| s.contains(offset, b"lisp> ") || s.contains(offset, b"\x1b]133;D;"));
+        assert!(!s.contains(offset, b"lisp> "));
+        s.finished(offset, 1);
+    }
+    let start = s.send("lisp");
+    s.until(|s| s.contains(start, b"lisp> "));
+    s.master.write_all(b"\x04").unwrap();
+    s.finished(start, 0);
+    let after = s.send("echo back-in-shell");
+    s.finished(after, 0);
+}
+
+#[test]
+fn interactive_lisp_merged_error_precedes_the_next_prompt() {
+    let _serial = common::serial_guard();
+    let mut s = Session::new();
+    let start = s.send("lisp 2>&1");
+    s.until(|s| s.contains(start, b"lisp> "));
+    let error = s.send("(missing-function)");
+    s.until(|s| s.contains(error, b"is not defined") && s.contains(error, b"\r\nlisp> "));
+    assert!(s.contains(error, b"is not defined\r\nlisp> "));
+    s.send(":quit");
+    s.finished(start, 0);
+}
+
+#[test]
 fn interactive_lisp_shell_forms_restore_terminal_after_ctrl_c() {
     let _serial = common::serial_guard();
     let mut s = Session::new();

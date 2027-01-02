@@ -11,7 +11,7 @@ use pest::iterators::Pairs;
 use std::io::Write;
 use tracing::debug;
 
-fn restore_cursor_position(
+pub(super) fn restore_cursor_position(
     out: &mut impl Write,
     cursor: (usize, usize),
     columns: usize,

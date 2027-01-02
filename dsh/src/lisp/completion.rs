@@ -6,6 +6,9 @@ use crate::completion::{
 use crate::parser::{Rule, ShellParser};
 use pest::Parser;
 
+mod scope;
+use scope::Scope;
+
 /// The ordinary prompt only accepts one leading list. The Lisp editor also
 /// accepts bare symbols and multiple forms in the same submission.
 #[derive(Clone, Copy, PartialEq)]
@@ -55,7 +58,8 @@ enum Position {
 
 /// Scan past the cursor too, so a group followed by shell syntax such as
 /// `(echo hello); pref` retains ordinary shell completion throughout.
-fn position(source: &str, start: usize, mode: Mode) -> Option<Position> {
+fn position(source: &str, start: usize, mode: Mode) -> Option<(Position, Scope<'_>)> {
+    let mut scope = Scope::default();
     let mut depth = 0usize;
     let mut comment = false;
     let mut string = false;
@@ -79,6 +83,9 @@ fn position(source: &str, start: usize, mode: Mode) -> Option<Position> {
             // A lone semicolon is whitespace in the Lisp reader.
             comment = source[i..].starts_with(";;");
         } else if !c.is_whitespace() {
+            if i < start {
+                scope.observe(&source[..start], i, c);
+            }
             head = c == '(';
             match c {
                 '"' => string = true,
@@ -107,7 +114,7 @@ fn position(source: &str, start: usize, mode: Mode) -> Option<Position> {
             }
         }
     }
-    result
+    result.map(|position| (position, scope))
 }
 
 /// None delegates to shell completion. An empty list deliberately consumes
@@ -125,7 +132,7 @@ pub(crate) fn request(
     let byte = char_to_byte(source, cursor);
     let before = source[..byte].trim_end_matches(symbol_char);
     let query = &source[before.len()..byte];
-    let position = position(source, before.len(), mode)?;
+    let (position, scope) = position(source, before.len(), mode)?;
     let start = (cursor - query.chars().count()).checked_sub(editable_start)?;
     let end = cursor - editable_start
         + source[byte..]
@@ -135,6 +142,11 @@ pub(crate) fn request(
     let mut items = Vec::new();
     if !matches!(position, Position::Literal) {
         let head = matches!(position, Position::Head);
+        // Locals can hold callable values too. Stable sorting and deduplication
+        // keep the innermost binding when it shadows another name.
+        for name in scope.names().filter(|name| name.starts_with(query)) {
+            items.push(Candidate::Item(name.to_owned(), "local".into()));
+        }
         let env = engine.env.borrow();
         for (name, value) in env.bindings() {
             if !name.starts_with(query) {
@@ -169,6 +181,82 @@ pub(crate) fn request(
 mod tests {
     use super::*;
     use crate::environment::Environment;
+
+    #[test]
+    fn draft_bindings_follow_the_cursor_and_lexical_scope() {
+        let engine = LispEngine::new(Environment::new_synthetic());
+        let engine = engine.borrow();
+        let locals = |draft: &str| {
+            let cursor = draft[..draft.find('§').unwrap()].chars().count();
+            request(&engine, &draft.replace('§', ""), cursor, 0, Mode::Prompt)
+                .unwrap()
+                .items
+                .into_iter()
+                .filter_map(|item| match item {
+                    Candidate::Item(name, kind) if kind == "local" => Some(name),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            locals("(let ((tmp-a 1) (tmp-b (+ tmp-§ 2)) (tmp-c 3)) tmp-b)"),
+            ["tmp-a"]
+        );
+        assert_eq!(
+            locals("(defun sum (tmp-x) (let ((tmp-y tmp-x)) (+ tmp-§)))"),
+            ["tmp-x", "tmp-y"]
+        );
+        assert_eq!(
+            locals("(defun sum (tmp-x) (let ((tmp-y 2)) tmp-y) (+ tmp-§))"),
+            ["tmp-x"]
+        );
+        assert!(locals("(begin (defun sum (tmp-x) tmp-x) (+ tmp-§))").is_empty());
+        assert!(locals("(defun sum (tmp-x tmp-§) tmp-x)").is_empty());
+        assert!(locals("(let ((tmp-x (+ tmp-§ 1))) tmp-x)").is_empty());
+        assert!(locals("(list '(let ((tmp-fake 1)) tmp-§))").is_empty());
+        assert!(locals("(quote (defun foo (tmp-fake) tmp-§))").is_empty());
+        assert!(locals("(if f (define tmp-a 1) tmp-§)").is_empty());
+        assert_eq!(
+            locals("(defun total (amount) (when t (define tmp-tax 2) (+ amount tmp-§)))"),
+            ["tmp-tax"]
+        );
+        assert!(locals("(defun total (amount) (when amount (define tmp-tax 2)) tmp-§)").is_empty());
+        assert_eq!(
+            locals("(let () (begin (define tmp-fee 2)) (+ tmp-§))"),
+            ["tmp-fee"]
+        );
+        assert_eq!(
+            locals("(let ((tmp-a \"(tmp-fake 1)\")) ;; (let ((tmp-extra 9))\n (+ tmp-§"),
+            ["tmp-a"]
+        );
+        assert_eq!(locals("(lambda (tmp-func) (tmp-fu§ 42))"), ["tmp-func"]);
+        for input in [
+            "(fn sample (tmp-a) tmp-§",
+            "(defmacro sample (tmp-a) tmp-§",
+            "(v-let ((tmp-a 4)) tmp-§",
+            "(value-let ((tmp-a 4)) tmp-§",
+        ] {
+            assert_eq!(locals(input), ["tmp-a"], "{input}");
+        }
+    }
+
+    #[test]
+    fn local_names_shadow_live_bindings_without_running_initializers() {
+        let engine = LispEngine::new(Environment::new_synthetic());
+        let engine = engine.borrow();
+        engine.run("(define tmp-global 1)").unwrap();
+        let input = "(defun calc (tmp-global) (define tmp-fee 2) (let ((tmp-global (set tmp-global 99))) (+ tmp-";
+        let result = request(&engine, input, input.chars().count(), 0, Mode::Lisp).unwrap();
+        assert_eq!(
+            result.items,
+            [
+                Candidate::Item("tmp-fee".into(), "local".into()),
+                Candidate::Item("tmp-global".into(), "local".into()),
+            ]
+        );
+        assert_eq!(engine.run("tmp-global").unwrap(), Value::Int(1));
+        assert!(!engine.has("tmp-fee"));
+    }
 
     #[test]
     fn only_live_lisp_bindings_are_suggested_without_evaluating_the_input() {

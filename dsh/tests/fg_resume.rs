@@ -697,6 +697,26 @@ fn prompt_evaluates_a_single_lisp_form_in_the_current_shell() {
 }
 
 #[test]
+fn tab_completes_local_bindings_in_both_lisp_prompts() {
+    let _serial = common::serial_guard();
+    let mut s = Session::new();
+    let direct = s.send("(let ((local-cost 20) (local-total (+ local-co\t 1))) (* local-to\t 2))");
+    s.finished(direct, 0);
+    assert!(s.contains(direct, b"42\r\n"));
+
+    let start = s.send("lisp");
+    s.until(|s| s.contains(start, b"lisp> "));
+    let first = s.send("(defun invoice (item-price)");
+    s.until(|s| s.contains(first, b"....> "));
+    let second = s.send("  (let ((local-tax 2)) (+ item-pr\t local-ta\t)))");
+    s.until(|s| s.contains(second, b"\r\nlisp> "));
+    let call = s.send("(invoice 40)");
+    s.until(|s| s.contains(call, b"\r\n42\r\nlisp> "));
+    s.send(":quit");
+    s.finished(start, 0);
+}
+
+#[test]
 fn tab_completes_live_lisp_names_in_both_prompts() {
     let _serial = common::serial_guard();
     let mut s = Session::new();

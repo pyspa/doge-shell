@@ -8,6 +8,7 @@
 //! That is a restructuring, not a relocation, and it belongs with the
 //! bookmark/dir-alias/snippet CRUD dedup rather than with a mechanical split.
 use super::*;
+use dsh_builtin::shell_capabilities::SavedEntryCapability;
 
 impl ShellProxy for Shell {
     fn exit_shell(&mut self) {
@@ -82,22 +83,29 @@ impl ShellProxy for Shell {
     }
 
     fn changepwd(&mut self, path: &str) -> Result<()> {
+        // Absolute operands, HOME and OLDPWD can also name symlinks. A
+        // lossy stack or history entry could point to a different directory.
+        if std::fs::canonicalize(path).is_ok_and(|p| p.to_str().is_none()) {
+            anyhow::bail!("directory resolves to a non-UTF-8 path");
+        }
         // Commit the captured old cwd only after chdir succeeds, before hooks run.
         let previous_dir = std::env::current_dir().ok();
         std::env::set_current_dir(path)?;
         if let Some(current) = previous_dir {
-            let old_pwd = current.to_string_lossy().into_owned();
-            self.environment
-                .write()
-                .set_shell_var("OLDPWD".to_string(), old_pwd);
+            let mut env = self.environment.write();
+            if let Ok(old_pwd) = current.into_os_string().into_string() {
+                env.set_shell_var("OLDPWD".to_string(), old_pwd);
+            } else {
+                // The shell may have started in a non-UTF-8 directory.
+                env.remove_shell_var("OLDPWD");
+            }
         }
 
         // Use the canonical path we actually landed in for history and hooks
-        let final_path = if let Ok(canon) = std::env::current_dir() {
-            canon.to_string_lossy().into_owned()
-        } else {
-            path.to_string()
-        };
+        let final_path = std::env::current_dir()
+            .ok()
+            .and_then(|p| p.into_os_string().into_string().ok())
+            .unwrap_or_else(|| path.to_string());
 
         // Slot 0 of the directory stack always mirrors the current directory,
         // so plain `cd` replaces the top without disturbing what pushd stacked
@@ -147,6 +155,8 @@ impl ShellProxy for Shell {
             CoreShellAction::ChatTask => crate::background_task::command(self, ctx, argv),
             CoreShellAction::ChatStatus => builtin::chat_status::execute(self, ctx, argv),
             CoreShellAction::Cron => crate::cron::command(self, ctx, argv),
+            CoreShellAction::Resume => super::resume::execute(self, ctx, &argv[1..]),
+            CoreShellAction::EditFile => builtin::ef::execute(self, ctx, argv),
             CoreShellAction::Exit => builtin::exit::execute(self, ctx, argv),
             CoreShellAction::History => builtin::history::execute(self, ctx, argv),
             CoreShellAction::Reload => builtin::reload::execute(self, ctx, argv),
@@ -162,6 +172,9 @@ impl ShellProxy for Shell {
             CoreShellAction::Lisp => builtin::lisp::execute_lisp(self, ctx, argv),
             CoreShellAction::LispRun => builtin::lisp::execute_lisp_run(self, ctx, argv),
             CoreShellAction::Var => builtin::var::execute_var(self, ctx, argv),
+            CoreShellAction::Unalias => builtin::var::execute_unalias(self, &argv),
+            CoreShellAction::AbbrList => builtin::abbr::list(self, ctx),
+            CoreShellAction::AbbrEraseScoped => builtin::abbr::erase(self, ctx, &argv),
             CoreShellAction::AbbrCommand => builtin::abbr::execute(self, ctx, argv),
         }
     }
@@ -237,7 +250,7 @@ impl ShellProxy for Shell {
 
     fn list_aliases(&mut self) -> std::collections::HashMap<String, String> {
         debug!("Listing all aliases");
-        self.environment.read().variable_state.alias.clone()
+        self.environment.read().variable_state.alias.snapshot()
     }
 
     fn add_abbr(&mut self, name: String, expansion: String) {
@@ -473,6 +486,11 @@ impl ShellProxy for Shell {
         let mut environment = self.environment.write();
         let removed = environment.session_output_state.command_blocks.len();
         environment.session_output_state.command_blocks.clear();
+        environment
+            .session_output_state
+            .verification
+            .lock()
+            .clear_runs();
         removed
     }
 
@@ -559,29 +577,15 @@ impl ShellProxy for Shell {
     }
 
     fn remove_snippet(&mut self, name: &str) -> bool {
-        crate::snippet::SnippetManager::open_default()
-            .is_some_and(|manager| manager.remove(name).unwrap_or(false))
+        self.try_remove_snippet(name).unwrap_or_default()
     }
 
     fn list_snippets(&self) -> Vec<dsh_types::snippet::Snippet> {
-        crate::snippet::SnippetManager::open_default()
-            .map(|manager| {
-                manager
-                    .list()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(to_wire_snippet)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.try_list_snippets().unwrap_or_default()
     }
 
     fn get_snippet(&self, name: &str) -> Option<dsh_types::snippet::Snippet> {
-        crate::snippet::SnippetManager::open_default()?
-            .get(name)
-            .ok()
-            .flatten()
-            .map(to_wire_snippet)
+        self.try_get_snippet(name).unwrap_or_default()
     }
 
     fn update_snippet(&mut self, name: &str, command: &str, description: Option<&str>) -> bool {
@@ -613,66 +617,15 @@ impl ShellProxy for Shell {
     }
 
     fn remove_bookmark(&mut self, name: &str) -> bool {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    conn.execute(
-                        "DELETE FROM bookmarks WHERE name = ?1",
-                        rusqlite::params![name],
-                    )
-                    .map(|c| c > 0)
-                    .unwrap_or(false)
-                }
-                Err(_) => false,
-            },
-            Err(_) => false,
-        }
+        self.try_remove_bookmark(name).unwrap_or_default()
     }
 
     fn list_bookmarks(&self) -> Vec<(String, String, i64)> {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    let mut stmt = match conn.prepare(
-                        "SELECT name, command, use_count FROM bookmarks ORDER BY use_count DESC, name ASC",
-                    ) {
-                        Ok(s) => s,
-                        Err(_) => return Vec::new(),
-                    };
-                    let rows = stmt.query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, i64>(2)?,
-                        ))
-                    });
-                    rows.map(|r| r.filter_map(|r| r.ok()).collect())
-                        .unwrap_or_default()
-                }
-                Err(_) => Vec::new(),
-            },
-            Err(_) => Vec::new(),
-        }
+        self.try_list_bookmarks().unwrap_or_default()
     }
 
     fn get_bookmark(&self, name: &str) -> Option<(String, i64)> {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    conn.query_row(
-                        "SELECT command, use_count FROM bookmarks WHERE name = ?1",
-                        rusqlite::params![name],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-                    )
-                    .ok()
-                }
-                Err(_) => None,
-            },
-            Err(_) => None,
-        }
+        self.try_get_bookmark(name).unwrap_or_default()
     }
 
     fn record_bookmark_use(&mut self, name: &str) {
@@ -688,12 +641,7 @@ impl ShellProxy for Shell {
     }
 
     fn get_last_command(&self) -> Option<String> {
-        if let Some(ref history) = self.cmd_history {
-            let history = history.lock();
-            history.iter().next().map(|e| e.entry.clone())
-        } else {
-            None
-        }
+        self.history_before_input.clone()
     }
 
     fn add_dir_alias(&mut self, name: String, path: String) -> bool {
@@ -714,61 +662,15 @@ impl ShellProxy for Shell {
     }
 
     fn remove_dir_alias(&mut self, name: &str) -> bool {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    conn.execute(
-                        "DELETE FROM dir_aliases WHERE name = ?1",
-                        rusqlite::params![name],
-                    )
-                    .map(|c| c > 0)
-                    .unwrap_or(false)
-                }
-                Err(_) => false,
-            },
-            Err(_) => false,
-        }
+        self.try_remove_dir_alias(name).unwrap_or_default()
     }
 
     fn list_dir_aliases(&self) -> Vec<(String, String)> {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    let mut stmt =
-                        match conn.prepare("SELECT name, path FROM dir_aliases ORDER BY name") {
-                            Ok(s) => s,
-                            Err(_) => return Vec::new(),
-                        };
-                    let rows = stmt.query_map([], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    });
-                    rows.map(|r| r.filter_map(|r| r.ok()).collect())
-                        .unwrap_or_default()
-                }
-                Err(_) => Vec::new(),
-            },
-            Err(_) => Vec::new(),
-        }
+        self.try_list_dir_aliases().unwrap_or_default()
     }
 
     fn get_dir_alias(&self, name: &str) -> Option<String> {
-        match crate::environment::get_data_file("dsh.db") {
-            Ok(db_path) => match crate::db::Db::new(db_path) {
-                Ok(db) => {
-                    let conn = db.get_connection();
-                    conn.query_row(
-                        "SELECT path FROM dir_aliases WHERE name = ?1",
-                        rusqlite::params![name],
-                        |row| row.get(0),
-                    )
-                    .ok()
-                }
-                Err(_) => None,
-            },
-            Err(_) => None,
-        }
+        self.try_get_dir_alias(name).unwrap_or_default()
     }
 }
 

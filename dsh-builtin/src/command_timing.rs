@@ -102,6 +102,31 @@ pub struct CommandStats {
 }
 
 impl CommandStats {
+    /// Create new statistics for a command
+    pub fn new(command: String, duration_ms: u64, success: bool) -> Self {
+        Self {
+            command,
+            total_calls: 1,
+            total_duration_ms: duration_ms,
+            max_duration_ms: duration_ms,
+            min_duration_ms: duration_ms,
+            failures: if success { 0 } else { 1 },
+            last_executed: Utc::now(),
+        }
+    }
+
+    /// Record another execution of this command
+    pub fn record(&mut self, duration_ms: u64, success: bool) {
+        self.total_calls = self.total_calls.saturating_add(1);
+        self.total_duration_ms = self.total_duration_ms.saturating_add(duration_ms);
+        self.max_duration_ms = self.max_duration_ms.max(duration_ms);
+        self.min_duration_ms = self.min_duration_ms.min(duration_ms);
+        if !success {
+            self.failures = self.failures.saturating_add(1);
+        }
+        self.last_executed = Utc::now();
+    }
+
     /// Calculate average execution time in milliseconds
     pub fn average_duration_ms(&self) -> u64 {
         self.total_duration_ms
@@ -137,31 +162,33 @@ impl CommandTiming {
         }
     }
 
-    /// Load timing data from a file
-    pub fn load_from_file(path: &PathBuf) -> Option<Self> {
-        if !path.exists() {
-            return None;
+    /// Only an absent file represents a fresh installation. Never substitute
+    /// empty statistics for a failed read or invalid persisted data.
+    pub fn try_load_from_file(path: &Path) -> std::io::Result<Option<Self>> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let timing: Self = serde_json::from_reader(BufReader::new(file))?;
+        if timing
+            .stats
+            .values()
+            .any(|stats| stats.failures > stats.total_calls)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "failure count exceeds total calls",
+            ));
         }
+        Ok(Some(timing))
+    }
 
-        match File::open(path) {
-            Ok(file) => {
-                let reader = BufReader::new(file);
-                match serde_json::from_reader(reader) {
-                    Ok(timing) => {
-                        debug!("Loaded command timing from {:?}", path);
-                        Some(timing)
-                    }
-                    Err(e) => {
-                        warn!("Failed to parse timing file: {}", e);
-                        None
-                    }
-                }
-            }
-            Err(e) => {
-                warn!("Failed to open timing file: {}", e);
-                None
-            }
-        }
+    pub fn load_from_file(path: &PathBuf) -> Option<Self> {
+        Self::try_load_from_file(path).unwrap_or_else(|err| {
+            warn!("Failed to load command timing from {path:?}: {err}");
+            None
+        })
     }
 
     /// Save timing data to a file
@@ -209,7 +236,9 @@ impl CommandTiming {
 /// Get the path to the timing data file
 pub fn get_timing_file_path() -> Option<PathBuf> {
     let xdg_dir = xdg::BaseDirectories::with_prefix("dogesh");
-    xdg_dir.place_data_file("timing.json").ok()
+    // Only writes create directories. An inaccessible parent must reach
+    // the reader as an I/O error so the REPL disables automatic saves.
+    xdg_dir.get_data_file("timing.json")
 }
 
 /// Format duration in human-readable form
@@ -243,7 +272,11 @@ pub fn description() -> &'static str {
 ///   timing --frequent     - Show top 10 most frequent commands
 ///   timing --failures     - Show recently failed commands
 ///   timing --clear        - Clear all timing statistics
-pub fn command(ctx: &Context, argv: Vec<String>, _proxy: &mut dyn ShellProxy) -> ExitStatus {
+pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
+    if proxy.private_mode() {
+        let _ = ctx.write_stderr("timing: unavailable in private mode");
+        return ExitStatus::ExitedWith(1);
+    }
     // Load existing timing data
     let timing_file = match get_timing_file_path() {
         Some(path) => path,
@@ -253,8 +286,10 @@ pub fn command(ctx: &Context, argv: Vec<String>, _proxy: &mut dyn ShellProxy) ->
         }
     };
 
-    let mut timing = CommandTiming::load_from_file(&timing_file).unwrap_or_default();
+    command_for_file(ctx, &argv, timing_file)
+}
 
+fn command_for_file(ctx: &Context, argv: &[String], timing_file: PathBuf) -> ExitStatus {
     // Parse arguments
     let json_output = argv.iter().any(|arg| arg == "--json");
     let args: Vec<&str> = argv
@@ -264,8 +299,37 @@ pub fn command(ctx: &Context, argv: Vec<String>, _proxy: &mut dyn ShellProxy) ->
         .filter(|arg| *arg != "--json")
         .collect();
 
+    if args.contains(&"--clear") && args.len() != 1 {
+        let _ = ctx.write_stderr("timing: use --clear alone to clear all statistics");
+        return ExitStatus::ExitedWith(1);
+    }
+
+    let mode = args.first().copied();
+    if mode == Some("--clear") {
+        if json_output {
+            let _ = ctx.write_stderr("timing: --clear cannot be combined with --json");
+            return ExitStatus::ExitedWith(1);
+        }
+        // An explicit reset remains available to recover a damaged file.
+        if let Err(e) = CommandTiming::new().save_to_file(&timing_file) {
+            let _ = ctx.write_stderr(&format!("Error saving timing data: {}", e));
+            return ExitStatus::ExitedWith(1);
+        }
+        let _ = ctx.write_stdout("Command timing statistics cleared.");
+        return ExitStatus::ExitedWith(0);
+    }
+    if !json_output && matches!(mode, Some("--help" | "-h")) {
+        return crate::text::output_status(ctx, "timing", ctx.write_stdout(&help_text()));
+    }
+    let timing = match CommandTiming::try_load_from_file(&timing_file) {
+        Ok(timing) => timing.unwrap_or_default(),
+        Err(err) => {
+            let _ = ctx.write_stderr(&format!("timing: failed to read {timing_file:?}: {err}"));
+            return ExitStatus::ExitedWith(1);
+        }
+    };
     if json_output {
-        let value = match args.first().copied() {
+        let value = match mode {
             Some("--slow") => serde_json::json!({"mode": "slow", "stats": timing.top_slowest(10)}),
             Some("--frequent") => {
                 serde_json::json!({"mode": "frequent", "stats": timing.top_frequent(10)})
@@ -273,57 +337,20 @@ pub fn command(ctx: &Context, argv: Vec<String>, _proxy: &mut dyn ShellProxy) ->
             Some("--failures") => {
                 serde_json::json!({"mode": "failures", "stats": timing.recent_failures(24)})
             }
-            Some("--clear") => {
-                let _ = ctx.write_stderr("timing: --clear cannot be combined with --json");
-                return ExitStatus::ExitedWith(1);
-            }
             Some(command) => serde_json::json!({"mode": "command", "stats": timing.get(command)}),
             None => serde_json::json!({"mode": "summary", "timing": timing}),
         };
-        match serde_json::to_string(&value) {
-            Ok(output) => {
-                let _ = ctx.write_stdout(&output);
-                return ExitStatus::ExitedWith(0);
-            }
-            Err(err) => {
-                let _ = ctx.write_stderr(&format!("timing: JSON serialization failed: {err}"));
-                return ExitStatus::ExitedWith(1);
-            }
-        }
+        return crate::text::output_status(ctx, "timing", ctx.write_stdout(&value.to_string()));
     }
 
-    match args.first() {
-        None => {
-            // Show summary
-            let _ = ctx.write_stdout(&summary_text(&timing));
-        }
-        Some(&"--slow") => {
-            let _ = ctx.write_stdout(&slowest_text(&timing));
-        }
-        Some(&"--frequent") => {
-            let _ = ctx.write_stdout(&frequent_text(&timing));
-        }
-        Some(&"--failures") => {
-            let _ = ctx.write_stdout(&failures_text(&timing));
-        }
-        Some(&"--clear") => {
-            timing.clear();
-            if let Err(e) = timing.save_to_file(&timing_file) {
-                let _ = ctx.write_stderr(&format!("Error saving timing data: {}", e));
-                return ExitStatus::ExitedWith(1);
-            }
-            let _ = ctx.write_stdout("Command timing statistics cleared.");
-        }
-        Some(&"--help") | Some(&"-h") => {
-            let _ = ctx.write_stdout(&help_text());
-        }
-        Some(cmd) => {
-            // Show statistics for a specific command
-            let _ = ctx.write_stdout(&command_stats_text(&timing, cmd));
-        }
-    }
-
-    ExitStatus::ExitedWith(0)
+    let report = match mode {
+        None => summary_text(&timing),
+        Some("--slow") => slowest_text(&timing),
+        Some("--frequent") => frequent_text(&timing),
+        Some("--failures") => failures_text(&timing),
+        Some(cmd) => command_stats_text(&timing, cmd),
+    };
+    crate::text::output_status(ctx, "timing", ctx.write_stdout(&report))
 }
 
 fn summary_text(timing: &CommandTiming) -> String {
@@ -348,8 +375,12 @@ fn summary_text(timing: &CommandTiming) -> String {
     }
 
     let total_commands = timing.stats.len();
-    let total_calls: u64 = timing.stats.values().map(|s| s.total_calls).sum();
-    let total_failures: u64 = timing.stats.values().map(|s| s.failures).sum();
+    let total_calls: u128 = timing
+        .stats
+        .values()
+        .map(|s| u128::from(s.total_calls))
+        .sum();
+    let total_failures: u128 = timing.stats.values().map(|s| u128::from(s.failures)).sum();
 
     lines.push(format!("  Unique commands tracked: {}", total_commands));
     lines.push(format!("  Total executions: {}", total_calls));
@@ -527,7 +558,7 @@ fn help_text() -> String {
         "  --slow       Show top 10 slowest commands by average execution time",
         "  --frequent   Show top 10 most frequently executed commands",
         "  --failures   Show commands that failed in the last 24 hours",
-        "  --clear      Clear all timing statistics",
+        "  --clear      Clear all timing statistics (use alone)",
         "  -h, --help   Show this help message",
         "",
         "Examples:",
@@ -601,6 +632,106 @@ mod tests {
         assert!(path.is_some());
         let path = path.expect("path should be some");
         assert!(path.to_string_lossy().contains("timing.json"));
+    }
+
+    #[test]
+    fn timing_reports_reject_inconsistent_counts_and_sum_large_totals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timing.json");
+        let mut timing = CommandTiming::new();
+        let mut stats = CommandStats {
+            command: "demo".into(),
+            total_calls: 1,
+            total_duration_ms: 1,
+            max_duration_ms: 1,
+            min_duration_ms: 1,
+            failures: 2,
+            last_executed: Utc::now(),
+        };
+        timing.stats.insert("demo".into(), stats.clone());
+        fs::write(&path, serde_json::to_vec(&timing).unwrap()).unwrap();
+        let (ctx, observer) = observed_context();
+        let args = ["timing".into(), "--json".into()];
+        assert_eq!(
+            command_for_file(&ctx, &args, path.clone()),
+            ExitStatus::ExitedWith(1)
+        );
+        assert!(observer.lock().unwrap().snapshot().stdout.is_empty());
+
+        stats.total_calls = u64::MAX;
+        timing.stats.insert("demo".into(), stats.clone());
+        stats.command = "other".into();
+        timing.stats.insert("other".into(), stats);
+        assert!(
+            summary_text(&timing)
+                .contains(&format!("Total executions: {}", 2 * u128::from(u64::MAX)))
+        );
+    }
+
+    #[test]
+    fn clear_requires_a_standalone_flag_and_preserves_data_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timing.json");
+        let mut timing = CommandTiming::new();
+        for name in ["demo", "control"] {
+            timing.stats.insert(
+                name.to_string(),
+                CommandStats {
+                    command: name.to_string(),
+                    total_calls: 1,
+                    total_duration_ms: 1,
+                    max_duration_ms: 1,
+                    min_duration_ms: 1,
+                    failures: 0,
+                    last_executed: Utc::now(),
+                },
+            );
+        }
+        let before = serde_json::to_vec(&timing).unwrap();
+        fs::write(&path, &before).unwrap();
+        let epoch = timing_reset_epoch(&path);
+        for line in [
+            "timing --clear demo",
+            "timing demo --clear",
+            "timing --clear --clear",
+            "timing --clear --json",
+            "timing --json --clear",
+            "timing --slow --clear",
+        ] {
+            let (ctx, observer) = observed_context();
+            let argv = line
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                command_for_file(&ctx, &argv, path.clone()),
+                ExitStatus::ExitedWith(1),
+                "{line}"
+            );
+            assert!(
+                observer
+                    .lock()
+                    .unwrap()
+                    .snapshot()
+                    .stderr
+                    .contains("--clear")
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(timing_reset_epoch(&path), epoch);
+        }
+        let (ctx, _) = observed_context();
+        let argv = ["timing".into(), "--clear".into()];
+        assert_eq!(
+            command_for_file(&ctx, &argv, path.clone()),
+            ExitStatus::ExitedWith(0)
+        );
+        assert_ne!(timing_reset_epoch(&path), epoch);
+        assert!(
+            CommandTiming::load_from_file(&path)
+                .unwrap()
+                .stats
+                .is_empty()
+        );
     }
 
     #[test]

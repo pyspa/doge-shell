@@ -106,7 +106,7 @@ pub(super) fn show(ctx: &Context, store: &SqliteCronStore, args: &[String]) -> R
     let rest = without_flags(args, &["--json"]);
     let name = rest.first().context("expected a job name")?;
     let job = store.get(name)?;
-    let notepad_path = store.notepad_path(&job.name);
+    let notepad_path = store.notepad_path(job.id);
     if has_flag(args, "--json") {
         let value = job_detail_json(&job, &notepad_path);
         ctx.write_stdout(&serde_json::to_string_pretty(&value)?)?;
@@ -155,8 +155,7 @@ pub(super) fn remove(ctx: &Context, store: &SqliteCronStore, args: &[String]) ->
     if args.is_empty() {
         bail!("expected at least one job name");
     }
-    for selector in args {
-        let name = store.delete(selector)?;
+    for name in store.delete_jobs(args)? {
         ctx.write_stdout(&format!("cron: removed {name}"))?;
     }
     Ok(())
@@ -174,11 +173,28 @@ pub(super) fn set_paused(
         ctx.write_stdout(&format!("cron: {count} job(s) {verb}"))?;
         return Ok(());
     }
-    for selector in args {
-        let name = store.set_paused(selector, paused, now())?;
+    for name in store.set_jobs_paused(args, paused, now())? {
         ctx.write_stdout(&format!("cron: {name} {verb}"))?;
     }
     Ok(())
+}
+
+/// One job and at most one switch, in either order. After `--` even
+/// a switch spelling denotes a literal job name.
+fn job_with_flag<'a>(args: &'a [String], flag: &str) -> Result<(&'a str, bool)> {
+    let mut present = false;
+    let mut name = None;
+    let mut options = true;
+    for arg in args {
+        match arg.as_str() {
+            "--" if options => options = false,
+            option if options && option == flag && !present => present = true,
+            option if options && option.starts_with('-') => bail!("unexpected option: {option}"),
+            job if name.is_none() => name = Some(job),
+            extra => bail!("unexpected argument: {extra}"),
+        }
+    }
+    Ok((name.context("expected a job name")?, present))
 }
 
 pub(super) fn run(
@@ -187,9 +203,7 @@ pub(super) fn run(
     store: &SqliteCronStore,
     args: &[String],
 ) -> Result<()> {
-    let foreground = has_flag(args, "--now");
-    let rest = without_flags(args, &["--now"]);
-    let name = rest.first().context("expected a job name")?;
+    let (name, foreground) = job_with_flag(args, "--now")?;
 
     if !foreground {
         let name = store.trigger(name, now())?;
@@ -309,11 +323,10 @@ pub(super) fn history(ctx: &Context, store: &SqliteCronStore, args: &[String]) -
 }
 
 pub(super) fn ack_incident(ctx: &Context, store: &SqliteCronStore, args: &[String]) -> Result<()> {
-    let id: i64 = args
-        .first()
-        .context("expected an incident id (see `cron incidents`)")?
-        .parse()
-        .context("incident id must be a number")?;
+    let [id] = args else {
+        bail!("expected exactly one incident id (see `cron incidents`)");
+    };
+    let id: i64 = id.parse().context("incident id must be a number")?;
     let incident = store.ack_incident(id, now())?;
     ctx.write_stdout(&format!(
         "cron: incident {} acknowledged ({})",
@@ -343,9 +356,7 @@ pub(super) fn incidents(ctx: &Context, store: &SqliteCronStore, args: &[String])
 }
 
 pub(super) fn notepad(ctx: &Context, store: &SqliteCronStore, args: &[String]) -> Result<()> {
-    let clear = has_flag(args, "--clear");
-    let rest = without_flags(args, &["--clear"]);
-    let name = rest.first().context("expected a job name")?;
+    let (name, clear) = job_with_flag(args, "--clear")?;
     if clear {
         store.set_notepad(name, "")?;
         ctx.write_stdout(&format!("cron: {name}'s notepad cleared"))?;
@@ -418,26 +429,55 @@ pub(super) fn status(ctx: &Context, store: &SqliteCronStore, args: &[String]) ->
     Ok(())
 }
 
+struct TickArgs {
+    json: bool,
+    verbose: bool,
+    dry_run: bool,
+    max: usize,
+}
+
+fn parse_tick_args(args: &[String]) -> Result<TickArgs> {
+    let mut options = TickArgs {
+        json: false,
+        verbose: false,
+        dry_run: false,
+        max: tick::MAX_PER_TICK,
+    };
+    let mut max = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" => options.json = true,
+            "--verbose" => options.verbose = true,
+            "--dry-run" => options.dry_run = true,
+            "--max" => {
+                let value = args.next().context("--max requires a value")?;
+                let limit: usize = value
+                    .parse()
+                    .context("--max requires a nonnegative integer")?;
+                i64::try_from(limit).context("--max exceeds the SQLite limit")?;
+                if max.replace(limit).is_some() {
+                    bail!("--max may only be supplied once");
+                }
+            }
+            _ => bail!("unexpected argument to cron tick: {arg}"),
+        }
+    }
+    options.max = max.unwrap_or(tick::MAX_PER_TICK);
+    Ok(options)
+}
+
 pub(super) fn tick_cmd(ctx: &Context, store: &SqliteCronStore, args: &[String]) -> Result<()> {
-    let json_output = has_flag(args, "--json");
-    let verbose = has_flag(args, "--verbose");
-    let dry_run = has_flag(args, "--dry-run");
-    let rest = without_flags(args, &["--json", "--verbose", "--dry-run"]);
-    let max = rest
-        .iter()
-        .position(|a| *a == "--max")
-        .and_then(|i| rest.get(i + 1))
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(tick::MAX_PER_TICK);
+    let TickArgs {
+        json: json_output,
+        verbose,
+        dry_run,
+        max,
+    } = parse_tick_args(args)?;
     let at = now();
 
     if dry_run {
-        let due: Vec<_> = store
-            .list()?
-            .into_iter()
-            .filter(|job| !job.paused && !job.blocked && job.next_run_at.is_some_and(|n| n <= at))
-            .map(|job| job.name)
-            .collect();
+        let due = store.preview_due_jobs(at, max)?;
         if json_output {
             ctx.write_stdout(&serde_json::to_string_pretty(&json!({"would_run": due}))?)?;
         } else if verbose {
@@ -541,6 +581,24 @@ mod tests {
         assert!(parse_history_args(&args(&["--limit", "many"])).is_err());
     }
 
+    #[test]
+    fn tick_rejects_typos_and_invalid_limits_before_claiming() {
+        for invalid in [
+            vec!["--dryrun"],
+            vec!["ignored"],
+            vec!["--max"],
+            vec!["--max", "-1"],
+            vec!["--max", "many"],
+            vec!["--max", "0", "--max", "2"],
+            vec!["--max", "18446744073709551615"],
+        ] {
+            assert!(parse_tick_args(&args(&invalid)).is_err(), "{invalid:?}");
+        }
+        let options = parse_tick_args(&args(&["--json", "--max", "0", "--dry-run"])).unwrap();
+        assert_eq!(options.max, 0);
+        assert!(options.json && options.dry_run);
+    }
+
     /// `store.get()` has always loaded `job.last`; before this, `show` and
     /// `cron_manage(action=show)` both silently dropped it on the floor.
     #[test]
@@ -556,7 +614,7 @@ mod tests {
             .unwrap();
 
         let job = store.get(&spec.name).unwrap();
-        let notepad_path = store.notepad_path(&job.name);
+        let notepad_path = store.notepad_path(job.id);
         assert!(
             job_detail_json(&job, &notepad_path)["last"].is_null(),
             "a job that has never run has no `last`"

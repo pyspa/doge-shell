@@ -135,6 +135,25 @@ where
     !sensitive_ranges(text, is_key_sensitive).is_empty()
 }
 
+/// Mask entire lines touched by a sensitive span, preserving display indices
+/// even for multiline values. Run before selecting individual excerpts.
+pub fn mask_sensitive_lines(lines: &mut [String]) {
+    let mut ranges = sensitive_ranges(&lines.join("\n"), is_sensitive_key);
+    ranges.sort_unstable_by_key(|r| r.start);
+    let mut ranges = ranges.into_iter().peekable();
+    let mut start = 0;
+    for line in lines {
+        let end = start + line.len();
+        while ranges.peek().is_some_and(|r| r.end <= start) {
+            ranges.next();
+        }
+        if ranges.peek().is_some_and(|r| r.start < end) {
+            *line = "***".into();
+        }
+        start = end + 1;
+    }
+}
+
 pub fn redact_sensitive_text(text: &str) -> String {
     redact_sensitive_text_with(text, is_sensitive_key)
 }

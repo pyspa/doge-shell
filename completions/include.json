@@ -1,0 +1,24 @@
+{
+  "command": "include",
+  "description": "Execute a bash script and import its environment variables",
+  "global_options": [],
+  "arguments": [
+    {
+      "name": "script-file",
+      "description": "Bash script to source",
+      "required": true,
+      "type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "name": "args",
+      "description": "Arguments passed to the script",
+      "multiple": true,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

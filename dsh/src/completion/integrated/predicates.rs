@@ -112,27 +112,39 @@ pub(super) fn dynamic_candidates_are_exclusive(parsed_command_line: &ParsedComma
     )
 }
 
+/// A start point explicitly selected by the cursor context is revision-only.
+/// Plain diff/log revisions from the JSON definition can still be paths.
+pub(super) fn git_revision_only(parsed: &ParsedCommandLine) -> bool {
+    parsed.command == "git"
+        && matches!(
+            &parsed.completion_context,
+            parser::CompletionContext::Argument {
+                arg_type: Some(ArgumentType::Dynamic { provider, .. }), ..
+            } if provider == "git.revision"
+        )
+}
+
 /// Whether the current `git` subcommand accepts working-tree paths as an
-/// argument (in addition to any refs). `git checkout` and `git restore` are
-/// dual-purpose (switch branch OR restore a file), so file/directory candidates
-/// must be offered alongside branch candidates.
+/// argument in addition to references.
 pub(super) fn git_subcommand_accepts_paths(parsed_command_line: &ParsedCommandLine) -> bool {
-    if parsed_command_line.command != "git" {
+    if parsed_command_line.command != "git" || git_revision_only(parsed_command_line) {
         return false;
     }
 
-    if !matches!(
-        parsed_command_line.completion_context,
-        parser::CompletionContext::Argument { .. }
-    ) {
+    let parser::CompletionContext::Argument { arg_type, .. } =
+        &parsed_command_line.completion_context
+    else {
         return false;
+    };
+    match parsed_command_line
+        .subcommand_path
+        .first()
+        .map(String::as_str)
+    {
+        // Checkout owns paths even after --, when the dynamic source is exclusive.
+        Some("checkout" | "restore") => true,
+        // Explicit file slots are already handled by the JSON generator.
+        Some("diff" | "log" | "reset" | "show") => arg_type.is_none(),
+        _ => false,
     }
-
-    matches!(
-        parsed_command_line
-            .subcommand_path
-            .first()
-            .map(String::as_str),
-        Some("checkout") | Some("restore")
-    )
 }

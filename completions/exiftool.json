@@ -1,0 +1,177 @@
+{
+  "command": "exiftool",
+  "description": "Read and write meta information in files",
+  "global_options": [
+    {
+      "short": "-j",
+      "long": "-json",
+      "description": "Export/import tags in JSON format"
+    },
+    {
+      "short": "-csv",
+      "description": "Export/import tags in CSV format"
+    },
+    {
+      "short": "-xml",
+      "description": "Export tags in XML format"
+    },
+    {
+      "short": "-s",
+      "description": "Show tag names only (short group names)"
+    },
+    {
+      "short": "-S",
+      "description": "Show information in short format"
+    },
+    {
+      "short": "-G",
+      "description": "Print group name for each tag"
+    },
+    {
+      "short": "-g",
+      "description": "Organize output by tag group"
+    },
+    {
+      "short": "-H",
+      "long": "-hex",
+      "description": "Show tag ID numbers in hexadecimal"
+    },
+    {
+      "short": "-h",
+      "long": "-htmlFormat",
+      "description": "Use HTML formatting for output (note: -h is not help here)"
+    },
+    {
+      "short": "-l",
+      "long": "-long",
+      "description": "Use long tag names and values"
+    },
+    {
+      "short": "-m",
+      "long": "-ignoreMinorErrors",
+      "description": "Ignore minor errors and warnings"
+    },
+    {
+      "short": "-o",
+      "long": "-out",
+      "description": "Set output file or directory name",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "long": "-overwrite_original",
+      "description": "Overwrite original by renaming the tmp file"
+    },
+    {
+      "long": "-overwrite_original_in_place",
+      "description": "Overwrite original in place"
+    },
+    {
+      "short": "-P",
+      "long": "-preserve",
+      "description": "Preserve file modification date/time"
+    },
+    {
+      "short": "-q",
+      "long": "-quiet",
+      "description": "Quiet processing"
+    },
+    {
+      "short": "-r",
+      "long": "-recurse",
+      "description": "Recurse into subdirectories"
+    },
+    {
+      "short": "-a",
+      "description": "Allow duplicate tags in the output"
+    },
+    {
+      "short": "-f",
+      "long": "-forcePrint",
+      "description": "Force printing of all specified tags"
+    },
+    {
+      "long": "-ext",
+      "description": "Process only files with the given extension",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "-TagsFromFile",
+      "description": "Copy tags from another file",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "long": "-srcfile",
+      "description": "Copy tags from file named by the -srcfile format",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-d",
+      "long": "-dateFormat",
+      "description": "Set date/time format for output tags",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "-ver",
+      "description": "Print the ExifTool version"
+    },
+    {
+      "long": "-progress",
+      "description": "Show progress count"
+    },
+    {
+      "long": "-password",
+      "description": "Password for processing protected files",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "-api",
+      "description": "API options (e.g. -api TimeZone=UTC)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "-config",
+      "description": "Read config file",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    }
+  ],
+  "arguments": [
+    {
+      "name": "file",
+      "description": "File or directory to process",
+      "required": true,
+      "multiple": true,
+      "type": {
+        "type": "File",
+        "data": {}
+      }
+    }
+  ]
+}

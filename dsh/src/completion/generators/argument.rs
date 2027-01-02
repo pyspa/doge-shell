@@ -3,7 +3,7 @@
 //! generators while runtime shell state remains explicitly injected.
 
 use crate::completion::command::{
-    Argument, ArgumentType, CommandCompletionDatabase, CompletionCandidate, SubCommand,
+    Argument, ArgumentType, CommandCompletionDatabase, CompletionCandidate,
 };
 use crate::completion::context::ContextCorrector;
 use crate::completion::dynamic::CompletionRuntime;
@@ -110,18 +110,12 @@ impl<'a> ArgumentGenerator<'a> {
             if let Some(command_completion) = self.database.get_command(&parsed.command)
                 && let CompletionContext::Argument { arg_index, .. } = parsed.completion_context
             {
-                let mut current_arguments = &command_completion.arguments;
-                let mut current_subcommands = &command_completion.subcommands;
-
-                for sub_name in &parsed.subcommand_path {
-                    if let Some(sub) = Self::find_matching_subcommand(current_subcommands, sub_name)
-                    {
-                        current_arguments = &sub.arguments;
-                        current_subcommands = &sub.subcommands;
-                    } else {
-                        break;
-                    }
-                }
+                let current_arguments =
+                    command_completion.arguments_for_path(&parsed.subcommand_path);
+                candidates = super::subcommand::SubCommandGenerator::argument_fallback(
+                    command_completion,
+                    parsed,
+                );
 
                 if let Some(arg_def) =
                     Self::resolve_argument_definition(current_arguments, arg_index)
@@ -176,22 +170,7 @@ impl<'a> ArgumentGenerator<'a> {
                 ref option_name, ..
             } = parsed.completion_context
         {
-            let mut options = Vec::new();
-            options.extend(&command_completion.global_options);
-
-            // Find current subcommand to get its options
-            let mut current_subcommands = &command_completion.subcommands;
-            for subcommand_name in &parsed.subcommand_path {
-                if let Some(sc) =
-                    Self::find_matching_subcommand(current_subcommands, subcommand_name)
-                {
-                    options.extend(&sc.options);
-                    current_subcommands = &sc.subcommands;
-                } else {
-                    break;
-                }
-            }
-
+            let options = command_completion.options_for_path(&parsed.subcommand_path);
             if let Some(opt) = options.iter().find(|o| o.matches_name(option_name))
                 && let Some(arg_type) = opt.value_type()
             {
@@ -293,6 +272,37 @@ impl<'a> ArgumentGenerator<'a> {
             .unwrap_or_default())
     }
 
+    fn generate_executable_candidates(
+        &self,
+        parsed: &ParsedCommandLine,
+    ) -> Result<Vec<CompletionCandidate>> {
+        let query = parsed.completion_query();
+        let Some(filesystem) = self.filesystem.filter(|_| query.contains('/')) else {
+            return self.generate_system_command_candidates(&query);
+        };
+        let raw = &parsed.current_token;
+        let mut candidates = FileSystemGenerator::file_candidates(raw, None, Some(filesystem))?;
+        candidates.retain(|candidate| {
+            matches!(
+                candidate.completion_type,
+                crate::completion::command::CompletionType::Directory
+                    | crate::completion::command::CompletionType::HomeDirectory
+            ) || crate::environment::is_executable_file(
+                &filesystem.lookup_directory(&candidate.text, raw.starts_with("~/")),
+            )
+        });
+        // The filesystem generator renders "." paths as bare names. In an
+        // executable slot "./" explicitly bypasses PATH, so keep that spelling.
+        if query.starts_with("./") {
+            for candidate in &mut candidates {
+                if !candidate.text.starts_with("./") {
+                    candidate.text.insert_str(0, "./");
+                }
+            }
+        }
+        Ok(candidates)
+    }
+
     /// Generate completion candidates based on type
     pub fn generate_candidates_for_type(
         &self,
@@ -309,12 +319,23 @@ impl<'a> ArgumentGenerator<'a> {
             ArgumentType::Directory => {
                 FileSystemGenerator::directory_candidates(&parsed.current_token, self.filesystem)
             }
-            ArgumentType::Choice(choices) => Ok(choices
-                .iter()
-                .filter(|choice| fuzzy_match_score(choice, &query).is_some())
-                .map(|choice| CompletionCandidate::argument(choice.clone(), None))
-                .collect()),
-            ArgumentType::Command => self.generate_system_command_candidates(&query),
+            ArgumentType::Choice(choices) => {
+                let has_prefix = choices.iter().any(|choice| choice.starts_with(&query));
+                Ok(choices
+                    .iter()
+                    .filter(|choice| {
+                        if has_prefix {
+                            choice.starts_with(&query)
+                        } else {
+                            fuzzy_match_score(choice, &query).is_some()
+                        }
+                    })
+                    .map(|choice| CompletionCandidate::argument(choice.clone(), None))
+                    .collect())
+            }
+            ArgumentType::Command | ArgumentType::CommandWithArgs => {
+                self.generate_executable_candidates(parsed)
+            }
             ArgumentType::Environment => {
                 let mut candidates = Vec::with_capacity(32);
                 for key in self.environment_names {
@@ -329,7 +350,6 @@ impl<'a> ArgumentGenerator<'a> {
             }
             ArgumentType::Dynamic { .. } => Ok(Vec::new()),
             ArgumentType::Process => ProcessGenerator::new().generate_candidates(&query),
-            ArgumentType::CommandWithArgs => self.generate_system_command_candidates(&query),
             ArgumentType::User => UserGenerator::new().generate_candidates(&query),
             ArgumentType::Group => GroupGenerator::new().generate_candidates(&query),
             ArgumentType::Signal => SignalGenerator::new().generate_candidates(&query),
@@ -343,15 +363,6 @@ impl<'a> ArgumentGenerator<'a> {
             arguments
                 .last()
                 .filter(|argument| argument.multiple && !arguments.is_empty())
-        })
-    }
-
-    fn find_matching_subcommand<'b>(
-        subcommands: &'b [SubCommand],
-        name: &str,
-    ) -> Option<&'b SubCommand> {
-        subcommands.iter().find(|subcommand| {
-            subcommand.name == name || subcommand.aliases.iter().any(|alias| alias == name)
         })
     }
 }
@@ -385,6 +396,7 @@ mod tests {
     fn db_with_argument_type(arg_type: Option<ArgumentType>) -> CommandCompletionDatabase {
         let mut db = CommandCompletionDatabase::new();
         db.add_command(CommandCompletion {
+            short_option_clusters: None,
             command: "cmd".to_string(),
             description: None,
             global_options: vec![],
@@ -393,6 +405,7 @@ mod tests {
                 name: "value".to_string(),
                 description: None,
                 multiple: false,
+                stop_after: false,
                 arg_type,
             }],
         });

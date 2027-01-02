@@ -1,5 +1,9 @@
 //! Legacy selection contracts and raw/preformatted insertion regressions.
+use super::current::*;
 use super::*;
+use crate::completion::cache::CompletionCache;
+use std::path::Path;
+use std::time::Duration;
 
 #[test]
 fn legacy_public_selection_changes_with_working_directory() {
@@ -15,7 +19,6 @@ fn legacy_public_selection_changes_with_working_directory() {
         let root = tempfile::tempdir().unwrap();
         let mut shell = crate::shell::Shell::new(crate::environment::Environment::new_synthetic());
         let repl = Repl::new(&mut shell);
-        let input = Input::new(crate::input::InputConfig::default());
         for name in ["apple", "banana"] {
             let dir = root.path().join(name);
             std::fs::create_dir(&dir).unwrap();
@@ -23,8 +26,9 @@ fn legacy_public_selection_changes_with_working_directory() {
             std::fs::write(dir.join(&filename), "").unwrap();
             std::env::set_current_dir(&dir).unwrap();
             let result = completion_from_current_with_prompt(
-                &input,
                 &repl,
+                LegacyCompletionSnapshot::capture(&repl, &std::env::current_dir().unwrap(), false),
+                Some("legacy_public_scope_"),
                 Some("legacy_public_scope_"),
                 "",
                 "",
@@ -137,25 +141,25 @@ fn test_fuzzy_file_completion_with_temp_dir() {
     File::create(dir.path().join("notes.txt")).unwrap();
 
     // Test fuzzy match "cmp" -> should find completion.rs
-    let results = super::get_file_completions_with_filter_sync(dir_path, "", Some("cmp"));
+    let results = get_file_completions_with_filter_sync(dir_path, "", Some("cmp"));
     assert!(!results.is_empty());
     assert!(
-        results
-            .iter()
-            .any(|c| matches!(c, Candidate::Item(name, _) if name.contains("completion.rs")))
+        results.iter().any(
+            |c| matches!(c, Candidate::File {path: name, ..} if name.contains("completion.rs"))
+        )
     );
 
     // Test fuzzy match "cc" -> should find cache.rs (and maybe command.rs / completion.rs depending on score, but definitely cache.rs)
-    let results_cc = super::get_file_completions_with_filter_sync(dir_path, "", Some("cc"));
+    let results_cc = get_file_completions_with_filter_sync(dir_path, "", Some("cc"));
     assert!(!results_cc.is_empty());
     assert!(
         results_cc
             .iter()
-            .any(|c| matches!(c, Candidate::Item(name, _) if name.contains("cache.rs")))
+            .any(|c| matches!(c, Candidate::File {path: name, ..} if name.contains("cache.rs")))
     );
 
     // Test no match
-    let results_none = super::get_file_completions_with_filter_sync(dir_path, "", Some("xyz"));
+    let results_none = get_file_completions_with_filter_sync(dir_path, "", Some("xyz"));
     assert!(results_none.is_empty());
 }
 
@@ -187,7 +191,7 @@ fn test_get_file_completions_nonexistent_dir() {
 }
 
 #[test]
-fn test_get_file_completions_directories_labeled() {
+fn test_get_file_completions_preserves_file_kind() {
     use tempfile::tempdir;
 
     let dir = tempdir().unwrap();
@@ -204,10 +208,10 @@ fn test_get_file_completions_directories_labeled() {
     // Check labeling
     let has_dir_label = results
         .iter()
-        .any(|c| matches!(c, Candidate::Item(_, desc) if desc == "(directory)"));
+        .any(|c| matches!(c, Candidate::File { is_dir: true, .. }));
     let has_file_label = results
         .iter()
-        .any(|c| matches!(c, Candidate::Item(_, desc) if desc == "(file)"));
+        .any(|c| matches!(c, Candidate::File { is_dir: false, .. }));
     assert!(has_dir_label, "Directory should be labeled (directory)");
     assert!(has_file_label, "File should be labeled (file)");
 }
@@ -306,7 +310,7 @@ async fn legacy_cache_separates_paths_across_environments_with_equal_generations
         environment
             .write()
             .set_shell_var("HOME".into(), root.path().display().to_string());
-        let snapshot = legacy_test_snapshot(&environment.read(), root.path());
+        let snapshot = legacy_test_snapshot(&environment.read(), root.path()).for_command(true);
         generations.push(snapshot.path_generation);
         let data = cached_current_context_candidates(&snapshot, "legacy_command_", &cache)
             .await
@@ -317,7 +321,9 @@ async fn legacy_cache_separates_paths_across_environments_with_equal_generations
             .write()
             .set_shell_var("PATH".into(), bin.display().to_string());
         assert_ne!(
-            legacy_test_snapshot(&environment.read(), root.path()).cache_scope(),
+            legacy_test_snapshot(&environment.read(), root.path())
+                .for_command(true)
+                .cache_scope(),
             previous_scope
         );
     }
@@ -338,7 +344,7 @@ async fn legacy_relative_and_empty_path_entries_use_the_snapshot_cwd() {
     environment
         .write()
         .set_shell_var("PATH".into(), ":bin".into());
-    let snapshot = legacy_test_snapshot(&environment.read(), root.path());
+    let snapshot = legacy_test_snapshot(&environment.read(), root.path()).for_command(true);
     let data = collect_current_context_candidates(&snapshot, "legacy_")
         .await
         .unwrap();
@@ -346,6 +352,28 @@ async fn legacy_relative_and_empty_path_entries_use_the_snapshot_cwd() {
         assert!(data.items.iter().any(|candidate| {
             matches!(candidate, Candidate::Item(value, description) if value == name && description == "(command)")
         }));
+    }
+}
+
+#[tokio::test]
+async fn command_cache_can_cross_from_a_directory_name_into_an_executable_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("zzdir");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::create_dir(directory.join("subdir")).unwrap();
+    let executable = directory.join("zzrun");
+    std::fs::write(&executable, "").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let environment = crate::environment::Environment::new_synthetic();
+    let snapshot = legacy_test_snapshot(&environment.read(), root.path()).for_command(true);
+    let cache = CompletionCache::new(Duration::from_secs(3));
+    for (query, expected) in [("zzdir", "zzdir/subdir"), ("zzdir/zzr", "zzdir/zzrun")] {
+        let candidates = cached_current_context_candidates(&snapshot, query, &cache)
+            .await
+            .unwrap();
+        assert_eq!(legacy_candidate_names(candidates), vec![expected]);
     }
 }
 
@@ -409,10 +437,10 @@ async fn legacy_lisp_command_uses_the_logical_exported_environment() {
 }
 
 #[test]
-fn cold_legacy_tab_keeps_files_and_refreshes_after_shared_scan() {
+fn cold_command_tab_keeps_directories_and_refreshes_after_shared_scan() {
     if crate::completion::isolation_tests::run_isolated(
         module_path!(),
-        "cold_legacy_tab_keeps_files_and_refreshes_after_shared_scan",
+        "cold_command_tab_keeps_directories_and_refreshes_after_shared_scan",
     ) {
         return;
     }
@@ -420,6 +448,8 @@ fn cold_legacy_tab_keeps_files_and_refreshes_after_shared_scan() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
+    std::fs::create_dir(dir.path().join("zz-cold-dir")).unwrap();
+    std::fs::create_dir_all(dir.path().join("zz-cold-name/child")).unwrap();
     std::fs::write(dir.path().join("zz-cold-file"), "").unwrap();
     let env = crate::environment::Environment::new_synthetic();
     {
@@ -428,6 +458,10 @@ fn cold_legacy_tab_keeps_files_and_refreshes_after_shared_scan() {
         environment.isolated_projection = false;
         environment.invocation.interactive = true;
     }
+    use std::os::unix::fs::PermissionsExt;
+    let competing = bin.join("zz-cold-name-long");
+    std::fs::write(&competing, "").unwrap();
+    std::fs::set_permissions(&competing, std::fs::Permissions::from_mode(0o755)).unwrap();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let worker = env
@@ -435,7 +469,7 @@ fn cold_legacy_tab_keeps_files_and_refreshes_after_shared_scan() {
         .start_path_ghost_scan(move |_| {
             started_tx.send(()).unwrap();
             release_rx.recv().unwrap();
-            Ok(vec!["zz-cold-command".into()])
+            Ok(vec!["zz-cold-command".into(), "zz-cold-name-long".into()])
         })
         .unwrap();
     started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -444,7 +478,8 @@ fn cold_legacy_tab_keeps_files_and_refreshes_after_shared_scan() {
         &env.read().variable_state.paths,
         &filesystem,
     );
-    let mut snapshot = LegacyCompletionSnapshot::from_environment(&env.read(), dir.path().into());
+    let mut snapshot = LegacyCompletionSnapshot::from_environment(&env.read(), dir.path().into())
+        .for_command(true);
     snapshot.system = Some((
         ticket,
         Arc::new(super::super::dynamic::CompletionRuntime::new()),
@@ -464,14 +499,42 @@ fn cold_legacy_tab_keeps_files_and_refreshes_after_shared_scan() {
             &snapshot, "zz-cold-", &cache,
         ))
         .unwrap();
+    snapshot.session_prefix = true;
+    let pending_collision = runtime.block_on(cached_current_context_candidates(
+        &snapshot,
+        "zz-cold-name",
+        &cache,
+    ));
     release_tx.send(()).unwrap();
     worker.join().unwrap();
+    assert!(
+        pending_collision.is_none(),
+        "an alias alone cannot settle the list"
+    );
+    let collision = runtime
+        .block_on(cached_current_context_candidates(
+            &snapshot,
+            "zz-cold-name",
+            &cache,
+        ))
+        .unwrap();
+    assert_eq!(
+        legacy_candidate_names(collision),
+        ["zz-cold-name-long", "zz-cold-name/"]
+    );
+    snapshot.session_prefix = false;
     for result in [first, second] {
+        assert!(
+            !result
+                .items
+                .iter()
+                .any(|item| item.output() == "zz-cold-file")
+        );
         assert!(
             result
                 .items
                 .iter()
-                .any(|item| item.output() == "zz-cold-file")
+                .any(|item| item.output() == "zz-cold-dir")
         );
         assert!(
             !result
@@ -495,6 +558,244 @@ fn cold_legacy_tab_keeps_files_and_refreshes_after_shared_scan() {
         ready
             .items
             .iter()
-            .any(|item| item.output() == "zz-cold-file")
+            .any(|item| item.output() == "zz-cold-dir")
     );
+}
+
+#[tokio::test]
+async fn legacy_triggers_follow_the_argument_at_the_cursor() {
+    use crate::{completion::AutoComplete, environment::Environment, shell::Shell};
+    let environment = Environment::new_synthetic();
+    environment.write().variable_state.paths.clear();
+    environment.write().dir_stack = vec!["zero".into(), "one".into()];
+    let mut shell = Shell::new(environment);
+    let repl = Repl::new(&mut shell);
+    let callbacks = repl
+        .shell
+        .lisp_engine
+        .borrow()
+        .env
+        .borrow()
+        .autocompletion
+        .clone();
+    for (target, value) in [("probe", "xyz-general"), ("probe_sub", "xyz-specific")] {
+        callbacks.borrow_mut().push(AutoComplete {
+            target: target.into(),
+            candidates: Some(vec![value.into()]),
+            cmd: None,
+            func: None,
+        });
+    }
+    for (marked, query, expected) in [
+        ("probe-extra xyz§", "xyz", None),
+        ("probe_xyz xyz§", "xyz", None),
+        ("probe xyz; other xyz§", "xyz", None),
+        ("probe > xyz§", "xyz", None),
+        ("prob§e sub xyz", "prob", None),
+        ("界 && probe xyz§; other", "xyz", Some("xyz-general")),
+        ("A=1 probe >out sub xyz§", "xyz", Some("xyz-specific")),
+        ("probe xyz§ sub", "xyz", Some("xyz-general")),
+        ("probe sub xyz§", "xyz", Some("xyz-specific")),
+        ("popd +1; other +1§", "+1", None),
+        ("popd +1 +1§", "+1", None),
+        ("popd > +1§", "+1", None),
+        ("echo 'a;b' | popd >out +1§", "+1", Some("+1")),
+    ] {
+        let mut input = Input::new(crate::input::InputConfig::default());
+        input.reset(marked.replace('§', ""));
+        input.move_to(marked[..marked.find('§').unwrap()].chars().count());
+        let result =
+            input_completion(&input, &repl, Some(query), Some(query), "", input.as_str()).await;
+        if let Some(value) = expected {
+            assert_eq!(
+                result,
+                CompletionSelection::Selected(value.into()),
+                "{marked}"
+            );
+        } else {
+            assert!(
+                !matches!(&result, CompletionSelection::Selected(s) if ["xyz-general", "xyz-specific", "+1"].contains(&s.as_str())),
+                "{marked}: {result:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn bare_command_collision_offers_both_executable_names_and_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    let cwd = root.path().join("cwd");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::create_dir_all(cwd.join("zzcollision/zzchild")).unwrap();
+    for name in ["zzcollision", "zzcollision-long"] {
+        let executable = bin.join(name);
+        std::fs::write(&executable, "").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::os::unix::fs::symlink("missing", bin.join("zzcollision-invalid")).unwrap();
+    let environment = crate::environment::Environment::new_synthetic();
+    environment.write().variable_state.paths = vec![bin.to_str().unwrap().to_owned()];
+    let snapshot = legacy_test_snapshot(&environment.read(), &cwd).for_command(true);
+    let cache = CompletionCache::new(Duration::from_secs(3));
+    for _ in 0..2 {
+        let data = cached_current_context_candidates(&snapshot, "zzcollision", &cache)
+            .await
+            .unwrap();
+        let mut names = legacy_candidate_names(data);
+        names.sort();
+        assert_eq!(names, ["zzcollision", "zzcollision-long", "zzcollision/"]);
+    }
+}
+
+#[tokio::test]
+async fn partial_command_name_offers_the_same_named_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let exe = bin.join("zzcollision");
+    std::fs::write(&exe, "").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir(dir.path().join("zzcollision")).unwrap();
+    let env = crate::environment::Environment::new_synthetic();
+    env.write().variable_state.paths = vec![bin.display().to_string()];
+    let mut shell = crate::shell::Shell::new(env);
+    let repl = Repl::new(&mut shell);
+    let selected = completion_from_current_with_prompt(
+        &repl,
+        LegacyCompletionSnapshot::capture(&repl, dir.path(), true),
+        Some("zzcolli"),
+        Some("zzcolli"),
+        "",
+        "zzcolli",
+        CompletionFrameworkKind::Skim,
+    )
+    .await;
+    let CompletionSelection::Interactive(items, _) = selected else {
+        panic!("the two distinct choices must open a selector, got {selected:?}");
+    };
+    let mut choices: Vec<_> = items
+        .iter()
+        .map(|item| (item.get_display_name(), item.output()))
+        .collect();
+    choices.sort();
+    assert_eq!(
+        choices,
+        [
+            ("zzcollision", "zzcollision".into()),
+            ("zzcollision/", "zzcollision/".into())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn partial_scoped_collision_preserves_non_utf8_cwd() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join(std::ffi::OsStr::from_bytes(b"cwd-\xff"));
+    match std::fs::create_dir(&cwd) {
+        Ok(()) => {}
+        Err(error) if error.raw_os_error() == Some(nix::libc::EILSEQ) => return,
+        Err(error) => panic!("create non-UTF-8 cwd: {error}"),
+    }
+    std::fs::create_dir(cwd.join("zzcollision")).unwrap();
+    let mut shell = crate::shell::Shell::new(crate::environment::Environment::new_synthetic());
+    let repl = Repl::new(&mut shell);
+    let selected = completion_from_current_with_prompt(
+        &repl,
+        LegacyCompletionSnapshot::scoped(
+            &repl,
+            &cwd,
+            (&["zzcollision".into()], true),
+            "zzcolli",
+            Some("zzcolli"),
+        ),
+        Some("zzcolli"),
+        Some("zzcolli"),
+        "",
+        "zzcolli",
+        CompletionFrameworkKind::Skim,
+    )
+    .await;
+    let CompletionSelection::Interactive(items, _) = selected else {
+        panic!("expected a directory and a command, got {selected:?}");
+    };
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().any(|item| item.output() == "zzcollision/"));
+}
+
+#[test]
+fn accuracy_single_fuzzy_match_requires_confirmation() {
+    for (query, name, automatic) in [
+        ("--on", "--version", false),
+        ("bld", "build", false),
+        ("--ver", "--version", true),
+        ("build", "build", true),
+        ("", "build", true),
+    ] {
+        let selection = select_word_completion(
+            vec![Candidate::Basic(name.into())],
+            query,
+            "",
+            "",
+            CompletionFrameworkKind::Skim,
+        );
+        if automatic {
+            assert!(
+                matches!(selection, CompletionSelection::Selected(_)),
+                "{query}"
+            );
+        } else {
+            assert!(
+                matches!(selection, CompletionSelection::Interactive(..)),
+                "{query}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn accuracy_legacy_command_paths_and_implicit_cd_require_a_prefix() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("prepare-commit-msg");
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir(root.path().join("xx-directory")).unwrap();
+    std::fs::create_dir(root.path().join("-zzdir-only")).unwrap();
+    let env = crate::environment::Environment::new_synthetic();
+    env.write().variable_state.paths.clear();
+    let mut shell = crate::shell::Shell::new(env);
+    let repl = Repl::new(&mut shell);
+    for (query, automatic) in [
+        ("./prpcm", false),
+        ("./prepa", true),
+        ("xxdrc", false),
+        ("zzdir", false),
+        ("xx-dir", true),
+    ] {
+        let result = completion_from_current_with_prompt(
+            &repl,
+            LegacyCompletionSnapshot::capture(&repl, root.path(), true),
+            Some(query),
+            Some(query),
+            "",
+            query,
+            CompletionFrameworkKind::Skim,
+        )
+        .await;
+        if automatic {
+            assert!(
+                matches!(result, CompletionSelection::Selected(_)),
+                "{query}: {result:?}"
+            );
+        } else {
+            assert!(
+                matches!(&result, CompletionSelection::Interactive(items, _) if items.len() == 1),
+                "{query}: {result:?}"
+            );
+        }
+    }
 }

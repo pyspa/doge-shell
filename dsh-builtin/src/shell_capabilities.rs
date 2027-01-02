@@ -1,8 +1,8 @@
-//! Narrow capability boundaries for builtin implementations.
-//!
-//! [`crate::ShellProxy`] remains the public compatibility facade. Every proxy
-//! automatically implements these traits, while new builtin helpers and tests
-//! can depend on only the operations they actually need.
+//! Narrow builtin capabilities behind the [`crate::ShellProxy`] compatibility facade.
+
+mod command_lookup;
+pub use crate::effective_config::EffectiveConfigCapability;
+pub use command_lookup::{CommandLookup, CommandMatch};
 
 use crate::chatgpt::McpManager;
 use crate::{CoreShellAction, ProxyFuture, ShellProxy};
@@ -239,6 +239,48 @@ impl<T: ShellProxy + ?Sized> ShellEnvironment for T {
     }
 }
 
+/// Read and remove saved entries without conflating database errors with absence.
+pub trait SavedEntryCapability {
+    fn try_list_snippets(&self) -> Result<Vec<Snippet>>;
+    fn try_get_snippet(&self, name: &str) -> Result<Option<Snippet>>;
+    fn try_remove_snippet(&mut self, name: &str) -> Result<bool>;
+    fn try_list_bookmarks(&self) -> Result<Vec<(String, String, i64)>>;
+    fn try_get_bookmark(&self, name: &str) -> Result<Option<(String, i64)>>;
+    fn try_remove_bookmark(&mut self, name: &str) -> Result<bool>;
+    fn try_list_dir_aliases(&self) -> Result<Vec<(String, String)>>;
+    fn try_get_dir_alias(&self, name: &str) -> Result<Option<String>>;
+    fn try_remove_dir_alias(&mut self, name: &str) -> Result<bool>;
+}
+
+/// Lightweight session metadata. No captured output crosses this boundary.
+pub struct CommandActivity {
+    pub cwd: String,
+    pub command: String,
+    pub exit_code: i32,
+    pub worktree: dsh_types::command_block::WorktreeIdentity,
+}
+
+impl CommandActivity {
+    pub fn from_block(block: &CommandBlock) -> Option<Self> {
+        Some(Self {
+            cwd: block.cwd.clone()?,
+            command: block.command.clone(),
+            exit_code: block.exit_code,
+            worktree: block.worktree?,
+        })
+    }
+}
+
+/// Select blocks from the same newest-first session snapshot.
+pub trait CommandBlockPairCapability {
+    fn verification_book(&self) -> crate::task::verification::Session;
+    fn command_block_activity(&self) -> Vec<CommandActivity>;
+    fn command_block_pair(
+        &self,
+        selection: crate::block_diff::Selection,
+    ) -> Result<crate::block_diff::Pair, String>;
+}
+
 /// Output history, command blocks, snippets, bookmarks, and session history.
 pub trait ShellSessionData {
     fn save_output_history(&mut self, entry: OutputEntry);
@@ -431,13 +473,6 @@ pub trait JobControlCapability {
     fn wait_for_jobs(&mut self, ctx: &Context, argv: Vec<String>) -> Result<i32>;
     /// Status-bearing `fg` core (not `CoreShellAction`'s `Result<()>` shape).
     fn foreground_job(&mut self, ctx: &Context, argv: Vec<String>) -> Result<i32>;
-}
-
-/// Read-only finite runtime configuration; explicit implementations must report
-/// unavailable state as `None` rather than fabricate defaults.
-/// A supertrait bound keeps the frozen facade method count unchanged.
-pub trait EffectiveConfigCapability {
-    fn effective_config(&self) -> Option<crate::effective_config::EffectiveConfig>;
 }
 
 /// POSIX `set -o` / `set +o` option state owned by the shell core.

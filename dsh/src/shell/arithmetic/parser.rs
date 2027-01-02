@@ -400,6 +400,14 @@ fn parse_unary(cursor: &mut Cursor) -> Result<ArithmeticExpr, ArithmeticExpansio
         }
         Some(Token::Op(op)) if op == "-" => {
             cursor.next();
+            // Only MIN has no positive i64 magnitude. Keep the usual unary
+            // node for every other operand, including a second negation.
+            if let Some(Token::Integer(text)) = cursor.peek()
+                && parse_integer_literal(&format!("-{text}")) == Ok(i64::MIN)
+            {
+                cursor.next();
+                return Ok(ArithmeticExpr::Integer(i64::MIN));
+            }
             Ok(ArithmeticExpr::Unary {
                 op: UnaryOp::Minus,
                 expr: Box::new(parse_unary(cursor)?),
@@ -454,8 +462,8 @@ fn parse_primary(cursor: &mut Cursor) -> Result<ArithmeticExpr, ArithmeticExpans
 /// Leading `0` selects octal (digits `8`/`9` are an error); `0x`/`0X`
 /// selects hexadecimal. Overflow is an error, never wrapping.
 pub(crate) fn parse_integer_literal(text: &str) -> Result<i64, String> {
-    // Signs belong to unary AST nodes for source literals, but variable values
-    // arrive here as signed text. Detect the radix after that optional sign.
+    // Variable values and the minimum signed literal can include a sign.
+    // Detect the radix after that optional sign.
     let (sign, unsigned) = if let Some(digits) = text.strip_prefix('-') {
         ("-", digits)
     } else if let Some(digits) = text.strip_prefix('+') {
@@ -496,6 +504,26 @@ mod tests {
 
     fn parse_err(body: &str) -> String {
         parse_arithmetic(body, body).expect_err("must fail").message
+    }
+
+    #[test]
+    fn signed_literal_limits() {
+        for body in [
+            "-9223372036854775808",
+            "- 0x8000000000000000",
+            "-01000000000000000000000",
+        ] {
+            assert_eq!(parse_ok(body), ArithmeticExpr::Integer(i64::MIN));
+        }
+        for body in [
+            "9223372036854775808",
+            "+0x8000000000000000",
+            "-9223372036854775809",
+            "-0x8000000000000001",
+            "-01000000000000000000001",
+        ] {
+            assert!(parse_err(body).contains("out of range"), "{body}");
+        }
     }
 
     #[test]

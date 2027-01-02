@@ -50,4 +50,22 @@ fn effective_config_reads_defaults_then_live_runtime_changes() {
         shell.effective_config().unwrap().command_ledger_mode,
         CommandLedgerMode::Output
     );
+
+    {
+        let mut env = environment.write();
+        env.invocation.private = true;
+        env.set_suggestion_ai_enabled(true);
+        env.set_ai_explanation_enabled(true);
+        env.set_auto_fix_enabled(true);
+        env.set_auto_notify_enabled(true);
+        assert!(!env.input_preferences().ai_backfill);
+        assert!(!env.suggestion_ai_enabled());
+        assert!(!env.ai_explanation_enabled());
+        assert!(!env.input_preferences().auto_fix);
+    }
+    assert!(shell.private_mode());
+    let private = shell.effective_config().unwrap();
+    assert!(!private.auto_notify_enabled);
+    assert_eq!(private.command_ledger_mode, CommandLedgerMode::Off);
+    assert!(private.auto_pair);
 }

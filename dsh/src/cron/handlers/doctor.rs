@@ -56,7 +56,14 @@ pub(in crate::cron) fn doctor_report(
             warn_count += 1;
         }
 
-        if !std::path::Path::new(&job.cwd).is_dir() {
+        let cwd = std::path::Path::new(&job.cwd);
+        if cwd.is_relative() {
+            lines.push(format!(
+                "warn {} cwd-relative {} depends on the runner directory. Set an absolute path with cron edit --cwd",
+                job.name, job.cwd
+            ));
+            warn_count += 1;
+        } else if !cwd.is_dir() {
             lines.push(format!(
                 "warn {} cwd-missing {} no longer exists",
                 job.name, job.cwd
@@ -177,6 +184,25 @@ pub(in crate::cron) fn doctor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_relative_cwd_is_reported_even_if_it_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteCronStore::open(&dir.path().join("cron")).unwrap();
+        let mut shell = crate::shell::Shell::new(crate::environment::Environment::new());
+        let parsed = parse_add(&["@manual".into(), "true".into()]).unwrap();
+        let spec = build_spec(parsed, ".".into()).unwrap();
+        store
+            .create(&spec, &Default::default(), 100, false)
+            .unwrap();
+        let report = doctor_report(&mut shell, &store, 100).unwrap();
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.contains("cwd-relative"))
+        );
+    }
 
     /// The bug this guards against: `doctor_report`'s "still-running" line
     /// used to read `job.last.started_at` - which `list()` populates only

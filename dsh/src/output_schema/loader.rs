@@ -32,6 +32,11 @@ pub fn database() -> Arc<OutputSchemaDatabase> {
         .clone()
 }
 
+/// Never initialize the schema store from an editor key handler.
+pub(crate) fn cached_database() -> Option<&'static OutputSchemaDatabase> {
+    SCHEMA_DATABASE_CACHE.get().map(Arc::as_ref)
+}
+
 /// Find the spec for a command line (`argv[0]` is the command). Returns a
 /// clone so callers hold nothing across the pipeline run.
 pub fn lookup(argv: &[String]) -> Option<OutputSpec> {

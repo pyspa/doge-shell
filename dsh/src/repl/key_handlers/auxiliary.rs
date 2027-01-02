@@ -1,4 +1,4 @@
-use crate::command_palette::CommandPalette;
+use crate::command_palette::{CommandPalette, PaletteOutcome};
 use crate::completion::display::Candidate;
 use crate::process::job::Job;
 use crate::repl::Repl;
@@ -18,23 +18,22 @@ use std::sync::Arc;
 
 /// Handle opening the command palette.
 pub(crate) async fn handle_open_command_palette(repl: &mut Repl<'_>) -> Result<ReplControlFlow> {
-    // Disable raw mode so Skim can handle terminal state correctly
-    disable_raw_mode().ok();
-
-    if let Some(replacement) = CommandPalette::run(repl.shell, repl.input.as_str()).await? {
-        repl.input.reset(replacement);
-        repl.input.completion = None;
-        repl.input.color_ranges = None;
+    let raw_mode_pause = crate::repl::terminal_state::RawModePause::new();
+    let draft = repl.state.logical_input(repl.input.as_str());
+    let outcome = CommandPalette::run(repl.shell, &draft).await;
+    drop(raw_mode_pause);
+    match outcome? {
+        Some(PaletteOutcome::ReplaceInput(replacement)) => {
+            repl.replace_logical_input(replacement);
+            repl.input.color_ranges = None;
+            repl.discard_edited_history_draft();
+        }
+        Some(PaletteOutcome::SearchHistory) => return repl.select_history(),
+        None => {}
     }
-
-    // Re-enable raw mode for the shell
-    enable_raw_mode().ok();
 
     let mut renderer = TerminalRenderer::new();
     repl.print_prompt(&mut renderer);
-    // Actions that hand a command back (Search History, Block Browser) put it in
-    // the buffer; without this it stays invisible until the next keystroke and
-    // the palette looks like it did nothing.
     repl.print_input(&mut renderer, true, false);
     renderer.flush().ok();
     Ok(ReplControlFlow::Continue)
@@ -46,13 +45,20 @@ pub(crate) async fn handle_open_command_palette(repl: &mut Repl<'_>) -> Result<R
 /// boundary into the `RunInteractive` closure without dragging `Environment`
 /// (which is `!Send`) along.
 pub(crate) fn handle_open_block_browser(repl: &mut Repl<'_>) -> Result<ReplControlFlow> {
-    let blocks = repl
-        .shell
-        .environment
-        .read()
-        .session_output_state
-        .command_blocks
-        .get_all_blocks();
+    let (blocks, aliases, editor_env) = {
+        let env = repl.shell.environment.read();
+        (
+            env.session_output_state.command_blocks.get_all_blocks(),
+            env.variable_state.alias.keys().cloned().collect(),
+            std::env::current_dir().ok().map(|cwd| {
+                (
+                    env.command_runtime_snapshot(cwd),
+                    env.get_var("VISUAL"),
+                    env.get_var("EDITOR"),
+                )
+            }),
+        )
+    };
     if blocks.is_empty() {
         let mut renderer = TerminalRenderer::new();
         renderer.write_all(b"\r\ndsh: no command blocks recorded yet\r\n")?;
@@ -62,15 +68,43 @@ pub(crate) fn handle_open_block_browser(repl: &mut Repl<'_>) -> Result<ReplContr
         return Ok(ReplControlFlow::Continue);
     }
 
+    let expected_input = repl.input.as_str().to_owned();
+    let expected_cursor = repl.input.cursor();
+    let draft = repl.state.logical_input(&expected_input).into_owned();
+    let cursor = repl.state.multiline_buffer.chars().count() + expected_cursor;
     Ok(ReplControlFlow::RunInteractive(Box::new(move || {
         use crate::blocks_ui::{BlockBrowser, BrowserOutcome, run};
         use crate::repl::state::InteractiveAction;
 
-        Ok(match run(BlockBrowser::new(blocks))? {
-            BrowserOutcome::Insert(text) => Some(InteractiveAction::ReplaceAll { text }),
-            BrowserOutcome::Run(text) => Some(InteractiveAction::ReplaceAllAndExecute { text }),
-            BrowserOutcome::Quit => None,
-        })
+        Ok(
+            match run(BlockBrowser::new(blocks).with_draft(draft, cursor, aliases))? {
+                BrowserOutcome::OpenSource(path, line, col) => {
+                    let Some((snapshot, visual, editor)) = editor_env else {
+                        anyhow::bail!("Cannot resolve editor cwd")
+                    };
+                    crate::utils::editor::launch_editor_at(
+                        &snapshot,
+                        visual.as_deref(),
+                        editor.as_deref(),
+                        &path,
+                        Some((line, col)),
+                    )?;
+                    None
+                }
+                BrowserOutcome::InsertArgument(text) => Some(InteractiveAction::ReplaceRange {
+                    expected_input,
+                    expected_cursor,
+                    start: expected_cursor,
+                    end: expected_cursor,
+                    text,
+                }),
+                BrowserOutcome::Insert(text) => {
+                    Some(InteractiveAction::ReplaceLogicalInput { text })
+                }
+                BrowserOutcome::Run(text) => Some(InteractiveAction::ReplaceAllAndExecute { text }),
+                BrowserOutcome::Quit => None,
+            },
+        )
     })))
 }
 
@@ -78,10 +112,11 @@ pub(crate) fn handle_open_block_browser(repl: &mut Repl<'_>) -> Result<ReplContr
 pub(crate) fn handle_clear_screen(repl: &mut Repl<'_>) -> Result<ReplControlFlow> {
     let mut renderer = TerminalRenderer::new();
     queue!(renderer, Clear(ClearType::All), cursor::MoveTo(0, 0)).ok();
-    repl.print_prompt(&mut renderer);
+    // The explanation is drawn below the draft and was erased too.
+    repl.ai_ui.last_explanation = None;
+    crate::repl::render::redraw_prompt(repl, &mut renderer);
+    repl.print_input(&mut renderer, false, false);
     renderer.flush().ok();
-    repl.input.clear();
-    repl.ai_ui.suggestion_manager.clear();
     // `Clear(All)` wipes the status line's reserved row as well — the scroll
     // region does not protect against erasure — so force a repaint.
     repl.terminal_ui.status_line.borrow_mut().invalidate();

@@ -11,12 +11,11 @@ compile_error!("doge-shell supports Linux and macOS only");
 
 use anyhow::Result;
 use dsh_types::{
-    Context, ExitStatus, command_block::CommandBlock, mcp::McpServerConfig,
-    output_history::OutputEntry, safety_policy::SafetyLevel,
+    Context, command_block::CommandBlock, mcp::McpServerConfig, output_history::OutputEntry,
+    safety_policy::SafetyLevel,
 };
 use std::future::Future;
 use std::pin::Pin;
-use tracing::debug;
 
 // Builtin command modules
 mod abbr;
@@ -25,10 +24,14 @@ mod ai_watch;
 
 pub mod agent;
 mod alias;
+mod discovery;
+pub use discovery::command_prefix_len;
 mod background;
 mod bg;
 mod blocks;
+pub use blocks::diff as block_diff;
 pub mod cd;
+pub mod cdf;
 mod chat_auth;
 mod chat_task;
 mod chatgpt;
@@ -37,16 +40,21 @@ pub mod cron;
 mod dashboard;
 pub(crate) mod diff;
 mod doctor;
+mod ed;
+pub mod ef;
 mod eproject;
 mod eview;
+mod exit;
 mod export;
 mod include;
 mod interactive_input;
 mod magit;
 mod markdown;
+pub mod resume;
 mod safe_run;
 mod safety_policy;
 mod skill;
+mod up;
 pub use background::{BackgroundBuiltinMode, background_builtin_mode};
 pub use chatgpt::background::{BackgroundToolRunner, validate_background_configuration};
 pub use chatgpt::chat_status_detailed;
@@ -76,11 +84,15 @@ mod dmv;
 pub mod effective_config;
 mod fg;
 pub mod ga;
+mod gcd;
 mod gco;
 pub mod gh_notify;
+mod git_sync;
 mod github_client;
 mod glog;
 mod gpr;
+mod gstatus;
+mod gtoday;
 mod gwt;
 mod help;
 mod history;
@@ -96,6 +108,7 @@ pub mod project_context;
 mod read;
 mod registry;
 mod removed_sched;
+mod repository_picker;
 mod runbook;
 pub mod shell_capabilities;
 #[cfg(test)]
@@ -105,6 +118,7 @@ mod reload;
 pub mod runtime_spawn;
 pub mod serve;
 mod set;
+pub use set::validate_set_options;
 mod skim_runner;
 mod snippet;
 pub mod task;
@@ -125,6 +139,8 @@ pub enum CoreShellAction {
     ChatTask,
     ChatStatus,
     Cron,
+    EditFile,
+    Resume,
     Exit,
     History,
     Reload,
@@ -137,7 +153,10 @@ pub enum CoreShellAction {
     Lisp,
     LispRun,
     Var,
+    Unalias,
     AbbrCommand,
+    AbbrList,
+    AbbrEraseScoped,
 }
 
 impl CoreShellAction {
@@ -146,6 +165,8 @@ impl CoreShellAction {
             Self::ChatTask => "chat_task",
             Self::ChatStatus => "chat_status",
             Self::Cron => "cron",
+            Self::EditFile => "ef",
+            Self::Resume => "resume",
             Self::Exit => "exit",
             Self::History => "history",
             Self::Reload => "reload",
@@ -158,6 +179,9 @@ impl CoreShellAction {
             Self::Lisp => "lisp",
             Self::LispRun => "lisp-run",
             Self::Var => "var",
+            Self::Unalias => "unalias",
+            Self::AbbrList => "abbr-list",
+            Self::AbbrEraseScoped => "abbr-erase-scoped",
             Self::AbbrCommand => "abbr-command",
         }
     }
@@ -167,6 +191,8 @@ impl CoreShellAction {
             "chat_task" => Self::ChatTask,
             "chat_status" => Self::ChatStatus,
             "cron" => Self::Cron,
+            "ef" => Self::EditFile,
+            "resume" => Self::Resume,
             "exit" => Self::Exit,
             "history" => Self::History,
             "reload" => Self::Reload,
@@ -179,6 +205,9 @@ impl CoreShellAction {
             "lisp" => Self::Lisp,
             "lisp-run" => Self::LispRun,
             "var" => Self::Var,
+            "unalias" => Self::Unalias,
+            "abbr-list" => Self::AbbrList,
+            "abbr-erase-scoped" => Self::AbbrEraseScoped,
             "abbr-command" => Self::AbbrCommand,
             _ => return None,
         })
@@ -216,7 +245,10 @@ pub trait ShellProxy:
     + shell_capabilities::EffectiveConfigCapability
     + shell_capabilities::ShellOptionCapability
     + shell_capabilities::ReadCapability
+    + shell_capabilities::CommandBlockPairCapability
+    + shell_capabilities::SavedEntryCapability
     + shell_capabilities::ProcessEnvironmentCapability
+    + shell_capabilities::CommandLookup
 {
     /// Initiates shell exit process
     fn exit_shell(&mut self);
@@ -432,26 +464,30 @@ pub trait ShellProxy:
 
 pub type ProxyFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + 'a>>;
 
+/// Run shell source with the system interpreter. PATH belongs to the commands
+/// in the script. A completed child has a status even when it failed.
 pub(crate) fn dispatch_shell_command<P: shell_capabilities::ShellExecution + ?Sized>(
     ctx: &Context,
     proxy: &mut P,
     command: String,
-) -> Result<()> {
-    proxy.dispatch(ctx, "sh", vec!["-c".to_string(), command])
+) -> Result<dsh_types::ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
+
+    let code = match proxy.dispatch(ctx, "/bin/sh", vec!["-c".to_string(), command]) {
+        Ok(()) => 0,
+        Err(err) => {
+            let Some(task::ChildExit(status)) = err.downcast_ref::<task::ChildExit>() else {
+                return Err(err);
+            };
+            status
+                .code()
+                .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+        }
+    };
+    Ok(dsh_types::ExitStatus::ExitedWith(code))
 }
 
-/// Built-in exit command description
-pub fn exit_description() -> &'static str {
-    "Exit the shell"
-}
-
-/// Built-in exit command implementation
-/// Initiates graceful shell termination
-pub fn exit(_ctx: &Context, _argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    debug!("Exit command called - initiating normal shell exit");
-    proxy.exit_shell();
-    ExitStatus::ExitedWith(0)
-}
+pub use exit::{exit, exit_description};
 
 #[cfg(test)]
 mod shell_proxy_tests {
@@ -484,6 +520,8 @@ mod shell_proxy_tests {
         let actions = [
             CoreShellAction::ChatStatus,
             CoreShellAction::Cron,
+            CoreShellAction::EditFile,
+            CoreShellAction::Resume,
             CoreShellAction::Exit,
             CoreShellAction::History,
             CoreShellAction::Reload,
@@ -496,7 +534,10 @@ mod shell_proxy_tests {
             CoreShellAction::Lisp,
             CoreShellAction::LispRun,
             CoreShellAction::Var,
+            CoreShellAction::Unalias,
             CoreShellAction::AbbrCommand,
+            CoreShellAction::AbbrList,
+            CoreShellAction::AbbrEraseScoped,
         ];
 
         for action in actions {

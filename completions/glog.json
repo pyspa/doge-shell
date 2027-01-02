@@ -1,0 +1,30 @@
+{
+  "command": "glog",
+  "description": "Show git log with graph",
+  "global_options": [
+    { "long": "--show", "description": "Show the selected commit without checking it out" },
+    { "short": "-h", "long": "--help", "description": "Show usage" },
+    {
+      "short": "-n",
+      "long": "--number",
+      "description": "Limit number of commits",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "long": "--no-graph",
+      "description": "Disable graph output"
+    },
+    {
+      "short": "-a",
+      "long": "--all",
+      "description": "Show all branches"
+    },
+    {
+      "long": "--oneline",
+      "description": "One-line format"
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "command": "serve",
+  "description": "Serve files over HTTP",
+  "global_options": [
+    {
+      "short": "-p",
+      "long": "--port",
+      "description": "Port to bind to (default: 8000)",
+      "takes_value": true,
+      "value_type": {
+        "type": "Number"
+      }
+    },
+    {
+      "short": "-v",
+      "long": "--verbose",
+      "description": "Enable verbose request logging"
+    },
+    {
+      "long": "--cors",
+      "description": "Enable CORS headers for cross-origin requests"
+    },
+    {
+      "long": "--no-index",
+      "description": "Disable index.html serving, always show directory listing"
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "directory",
+      "description": "Directory to serve",
+      "required": false,
+      "type": {
+        "type": "Directory"
+      }
+    }
+  ]
+}

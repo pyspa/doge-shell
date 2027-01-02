@@ -1,0 +1,5 @@
+{
+  "command": "procs",
+  "description": "Interactive process viewer and manager",
+  "global_options": []
+}

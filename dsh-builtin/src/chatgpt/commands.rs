@@ -213,6 +213,16 @@ pub fn chat_reset(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) 
     // model would have polled go with it.
     let cancelled = jobs::cancel_all();
 
+    let cleared = match cleared {
+        Ok(cleared) => cleared,
+        Err(err) => {
+            let _ = ctx.write_stderr(&format!(
+                "chat_reset: could not remove saved conversation: {err}. \
+                 This process will ignore it, but other processes or a restart may still load it."
+            ));
+            return ExitStatus::ExitedWith(1);
+        }
+    };
     let mut message = match (cleared, detail) {
         (true, Some(detail)) => format!("chat session cleared ({detail})"),
         (true, None) => "chat session cleared".to_string(),
@@ -311,13 +321,19 @@ pub(super) fn status_report(proxy: &mut dyn ChatToolHost) -> StatusReport {
     };
     let scope = conversation_scope(proxy.get_current_dir().ok().as_deref());
 
-    let status = match session::check(ttl, &identity, scope.as_deref()) {
-        session::Continuity::Continued {
+    let status = match session::check(ttl, &identity, scope.as_deref(), |manager| {
+        let config = load_openai_config(proxy);
+        let client = ChatGptClient::try_from_config(&config)
+            .map_err(|_| "Check the AI provider configuration with doctor ai.".to_string())?;
+        manager.compatible_provider_scope(&client).map(|_| ())
+    }) {
+        Err(reason) => reason,
+        Ok(session::Continuity::Continued {
             id,
             messages,
             age,
             scope,
-        } => {
+        }) => {
             let left = ttl
                 .and_then(|ttl| ttl.checked_sub(age))
                 .map(|left| format!(", idle for {}s more", left.as_secs()))
@@ -330,7 +346,7 @@ pub(super) fn status_report(proxy: &mut dyn ChatToolHost) -> StatusReport {
                 age.as_secs()
             )
         }
-        session::Continuity::Fresh { stored, reasons } => {
+        Ok(session::Continuity::Fresh { stored, reasons }) => {
             if ttl.is_none() {
                 format!(
                     "no chat session ({} is 0, so `!` turns do not share a conversation)",
@@ -355,14 +371,14 @@ pub(super) fn status_report(proxy: &mut dyn ChatToolHost) -> StatusReport {
 
 /// Note appended to `chat_model` output when a carried conversation exists.
 ///
-/// A model change does not end the conversation - the history is
-/// model-agnostic text - so say so while the cause is still obvious, rather
-/// than leaving the next `!`'s continuation a surprise. Pure text built from
-/// the same age-only description `chat_reset` prints; `chat_status` remains
-/// the arbiter for whether identity or scope would still break it.
+/// Only the age is known here. The detailed status checks provider compatibility.
 pub(super) fn carried_model_note(proxy: &mut dyn ShellProxy) -> String {
     session::session_description(resolve_session_ttl(proxy))
-        .map(|detail| format!(" (carried conversation continues with the new model: {detail})"))
+        .map(|detail| {
+            format!(
+                " (stored conversation: {detail}; use chat_status to check whether it can continue)"
+            )
+        })
         .unwrap_or_default()
 }
 
@@ -454,12 +470,18 @@ mod tests {
         let manager = proxy.agent_mcp_manager();
         let identity = assemble_system_prompt("", None, None, &manager.read(), McpToolMode::Eager);
         let scope = conversation_scope(Some(&proxy.current_dir));
+        proxy
+            .vars
+            .insert("AI_CHAT_API_KEY".into(), "session-key".into());
+        let client = ChatGptClient::try_from_config(&load_openai_config(proxy)).unwrap();
+        let mut conversation = ConversationManager::new(
+            serde_json::json!({"role": "system", "content": "sys"}),
+            serde_json::json!({"role": "user", "content": "goal"}),
+        );
+        conversation.bind_provider(&client).unwrap();
         session::store(
             resolve_session_ttl(proxy),
-            ConversationManager::new(
-                serde_json::json!({"role": "system", "content": "sys"}),
-                serde_json::json!({"role": "user", "content": "goal"}),
-            ),
+            conversation,
             id,
             &identity,
             scope,
@@ -468,10 +490,62 @@ mod tests {
     }
 
     #[test]
+    fn stability_chat_reset_reports_disk_errors() {
+        let _guard = session::tests::TEST_LOCK.lock().unwrap();
+        let _state = session::tests::isolated_state_home();
+        session::session_reset().unwrap();
+        let mut proxy = TestShellProxy::default();
+        let mut ctx = test_ctx();
+        let observer = dsh_types::observed_output::ObservedOutput::shared(4096);
+        ctx.output_observer = Some(observer.clone());
+        let path = crate::config_paths::chat_session_file();
+        std::fs::create_dir_all(&path).unwrap();
+        assert_eq!(
+            chat_reset(&ctx, vec![], &mut proxy),
+            ExitStatus::ExitedWith(1)
+        );
+        let snapshot = observer.lock().unwrap().snapshot();
+        assert!(snapshot.stdout.is_empty());
+        assert!(
+            snapshot
+                .stderr
+                .contains("could not remove saved conversation")
+        );
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(
+            chat_reset(&ctx, vec![], &mut proxy),
+            ExitStatus::ExitedWith(0)
+        );
+        seed_session(&mut proxy, "new");
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        jobs::start(
+            command,
+            "sleep 30",
+            None,
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+        assert_eq!(
+            chat_reset(&ctx, vec![], &mut proxy),
+            ExitStatus::ExitedWith(0)
+        );
+        let snapshot = observer.lock().unwrap().snapshot();
+        assert!(
+            snapshot
+                .stdout
+                .starts_with("no chat session to clear\nchat session cleared")
+        );
+        assert!(snapshot.stdout.contains("1 job(s) cancelled"));
+        assert_eq!(jobs::running_count(), 0);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn status_report_continues_a_matching_session() {
         let _guard = session::tests::TEST_LOCK.lock().unwrap();
         let _state = session::tests::isolated_state_home();
-        session::session_reset();
+        session::session_reset().unwrap();
         let mut proxy = TestShellProxy::default();
         seed_session(&mut proxy, "s1");
 
@@ -485,10 +559,32 @@ mod tests {
     }
 
     #[test]
+    fn status_report_preserves_the_session_after_a_provider_mismatch() {
+        let _guard = session::tests::TEST_LOCK.lock().unwrap();
+        let _state = session::tests::isolated_state_home();
+        session::session_reset().unwrap();
+        let mut proxy = TestShellProxy::default();
+        seed_session(&mut proxy, "retained");
+        proxy
+            .vars
+            .insert("AI_CHAT_API_KEY".into(), "different-key".into());
+
+        let blocked = status_report(&mut proxy).status;
+        assert!(
+            blocked.contains("retained") && blocked.contains("Restore the original settings"),
+            "{blocked}"
+        );
+        proxy
+            .vars
+            .insert("AI_CHAT_API_KEY".into(), "session-key".into());
+        assert!(status_report(&mut proxy).status.contains("continues this"));
+    }
+
+    #[test]
     fn status_report_names_a_prompt_change_instead_of_claiming_continuity() {
         let _guard = session::tests::TEST_LOCK.lock().unwrap();
         let _state = session::tests::isolated_state_home();
-        session::session_reset();
+        session::session_reset().unwrap();
         let mut proxy = TestShellProxy::default();
         seed_session(&mut proxy, "s1");
         proxy
@@ -508,7 +604,7 @@ mod tests {
     fn status_report_honors_a_disabled_ttl() {
         let _guard = session::tests::TEST_LOCK.lock().unwrap();
         let _state = session::tests::isolated_state_home();
-        session::session_reset();
+        session::session_reset().unwrap();
         let mut proxy = TestShellProxy::default();
         seed_session(&mut proxy, "s1");
         proxy
@@ -523,14 +619,14 @@ mod tests {
     fn carried_model_note_names_the_session_only_when_one_is_carried() {
         let _guard = session::tests::TEST_LOCK.lock().unwrap();
         let _state = session::tests::isolated_state_home();
-        session::session_reset();
+        session::session_reset().unwrap();
         let mut proxy = TestShellProxy::default();
         assert_eq!(carried_model_note(&mut proxy), "");
 
         seed_session(&mut proxy, "s1");
         let note = carried_model_note(&mut proxy);
         assert!(note.contains("s1"), "{note}");
-        assert!(note.contains("continues with the new model"), "{note}");
+        assert!(note.contains("chat_status"), "{note}");
     }
 
     #[test]

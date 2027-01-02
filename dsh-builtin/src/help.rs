@@ -1,3 +1,5 @@
+//! Builtin descriptions, detailed topics, and keyword search for the help command.
+
 use super::{ShellProxy, get_all_commands};
 use dsh_types::{Context, ExitStatus};
 
@@ -16,14 +18,231 @@ struct HelpTopic {
     related: &'static [&'static str],
 }
 
+const SYNTAX: &str = "syntax
+  dogesh --check [FILE]  Check a script or stdin without running it.
+  dogesh --check -c 'echo ok && pwd'
+  dogesh --no-config -c 'command -v git'  Skip config.lisp and MCP startup.
+  dogesh --private  Keep command and directory history in memory only.
+  Explicit saves, AI requests and external tools can still record data.
+  Use ; or a newline between commands, && and || for conditional execution.
+  Use | for text, |: for structured data, < for input and > or >> for output.
+  Select a column interactively with ps aux |: pick pid [--query TEXT] [--multi].
+  Use $(...) for command substitution and standalone (...) for an isolated group.
+  See help compatibility for differences from Bash.";
+
+const COMPATIBILITY: &str = "compatibility
+  NAME=(...) looks like an array. Use NAME=$(...) for command substitution.
+  Run indexed array assignments such as items[0]=value with bash.
+  Use test or [ ... ] for simple conditions. Run [[ ... ]] with bash.
+  command -v NAME reports the first match. type -a NAME lists all matches.
+  command NAME skips aliases, Lisp functions and automatic directory changes.
+  Use set -o pipefail for pipeline status. set -e and set -u are unsupported.
+  Use printf with a pipe or redirect a file instead of << or <<<.
+  Leading ! starts chat, not negation. Use --allow-chat before -c to opt in.
+  Use bash for Bash control statements and functions. See help syntax.";
+
+const KEY_SHORTCUTS: &str = concat!(
+    "Default keyboard shortcuts\n\n",
+    "  Ctrl+R              Search history\n",
+    "  Ctrl+_ / Alt+/      Undo / redo\n",
+    "  Ctrl+x r            Resume work from history without executing the command\n",
+    "  Ctrl+T              Insert a file path at an argument boundary\n",
+    "  Ctrl+x p / g / d    Insert a PID, local Git branch or running container name\n",
+    "  Ctrl+x f            Find and edit a file (ef)\n",
+    "  Alt+o               Change to a file’s directory (cdf)\n",
+    "  Alt+;               Insert a snippet\n",
+    "  Alt+n / Alt+p       Next / previous snippet field\n",
+    "  Ctrl+x Ctrl+e       Edit the complete command in an external editor\n\n",
+    "Configured bindings:  lisp \"(print (list-bindings))\"\n",
+    "Bindable actions:     lisp \"(print (list-bind-actions))\"\n",
+);
+
 const HELP_TOPICS: &[HelpTopic] = &[
+    HelpTopic {
+        name: "unset",
+        category: "shell",
+        summary: "Remove variables and their export attributes. Missing names are ignored.",
+        usage: "unset [-v] [--] NAME...",
+        examples: &["unset DEBUG", "unset -v FOO BAR"],
+        related: &["set", "export", "var"],
+    },
+    HelpTopic {
+        name: "unalias",
+        category: "shell",
+        summary: "Remove named aliases or use -a to remove all aliases.",
+        usage: "unalias [--] NAME... | unalias -a",
+        examples: &["unalias ll", "unalias -a"],
+        related: &["alias", "abbr"],
+    },
+    HelpTopic {
+        name: "abbr",
+        category: "editing",
+        summary: "Define abbreviations that expand as you type.",
+        usage: crate::abbr::ABBR_USAGE,
+        examples: &["abbr -a g git", "abbr --add --command git co checkout"],
+        related: &["alias"],
+    },
+    HelpTopic {
+        name: "cd",
+        category: "navigation",
+        summary: "Change directory. With no operand, use HOME. A bare - uses OLDPWD.",
+        usage: crate::cd::CD_USAGE,
+        examples: &["cd \"work tree\"", "cd -", "cd -- -work", "cd -2"],
+        related: &["dirs", "pushd", "popd"],
+    },
+    HelpTopic {
+        name: "up",
+        category: "navigation",
+        summary: "Move up by count, ancestor name, or to the Git worktree root.",
+        usage: crate::up::USAGE,
+        examples: &["up", "up 3", "up src", "up --root"],
+        related: &["cd", "gcd"],
+    },
+    HelpTopic {
+        name: "resume",
+        category: "navigation",
+        summary: "Return to a recent directory and recall its last command for editing.",
+        usage: crate::resume::USAGE,
+        examples: &["resume", "resume doge", "resume --list", "resume --cd"],
+        related: &["history", "cd", "z"],
+    },
+    HelpTopic {
+        name: "ef",
+        category: "editing",
+        summary: "Choose a file to open in an editor.",
+        usage: crate::ef::USAGE,
+        examples: &[
+            "ef main.rs",
+            "ef --grep TODO",
+            "ef --changed",
+            "ef --new notes.md",
+        ],
+        related: &["cdf", "ed"],
+    },
+    HelpTopic {
+        name: "gpr",
+        category: "git",
+        summary: "Check out, create or inspect GitHub pull requests.",
+        usage: crate::gpr::USAGE,
+        examples: &[
+            "gpr",
+            "gpr -c",
+            "gpr --checks",
+            "gpr --watch 42",
+            "gpr --failed",
+        ],
+        related: &["gpush", "gco"],
+    },
+    HelpTopic {
+        name: "gpush",
+        category: "git",
+        summary: "Push HEAD to a selected remote branch.",
+        usage: crate::git_sync::PUSH_USAGE,
+        examples: &["gpush", "gpush feature"],
+        related: &["gpull", "gcd"],
+    },
+    HelpTopic {
+        name: "gpull",
+        category: "git",
+        summary: "Fast-forward from a selected remote branch.",
+        usage: crate::git_sync::PULL_USAGE,
+        examples: &["gpull", "gpull --ff-only main"],
+        related: &["gpush", "gcd"],
+    },
+    HelpTopic {
+        name: "gco",
+        category: "git",
+        summary: "Choose a Git branch to check out.",
+        usage: crate::gco::USAGE,
+        examples: &["gco", "gco feature"],
+        related: &["glog", "gwt"],
+    },
+    HelpTopic {
+        name: "glog",
+        category: "git",
+        summary: "Select a commit to view or check out.",
+        usage: crate::glog::USAGE,
+        examples: &["glog --show", "glog -n 20"],
+        related: &["gco"],
+    },
+    HelpTopic {
+        name: "ed",
+        category: "editing",
+        summary: "Open a local repository in a new Emacs frame with emacsclient.",
+        usage: crate::ed::USAGE,
+        examples: &["ed", "ed doge", "ed --list"],
+        related: &["gcd", "eproject"],
+    },
+    HelpTopic {
+        name: "cdf",
+        category: "navigation",
+        summary: "Choose a file listed by fd and change to its parent directory.",
+        usage: crate::cdf::USAGE,
+        examples: &["cdf", "cdf main.rs"],
+        related: &["cd", "gcd"],
+    },
+    HelpTopic {
+        name: "gtoday",
+        category: "git",
+        summary: "Count today's commits and changed lines by repository.",
+        usage: crate::gtoday::USAGE,
+        examples: &["gtoday", "gtoday --all", "gtoday --all --json"],
+        related: &["gstatus", "gcd"],
+    },
+    HelpTopic {
+        name: "gstatus",
+        category: "git",
+        summary: "Show local Git changes and upstream counts for paths from rrc list.",
+        usage: crate::gstatus::USAGE,
+        examples: &["gstatus", "gstatus --json"],
+        related: &["gcd", "ga", "gwt"],
+    },
+    HelpTopic {
+        name: "gcd",
+        category: "navigation",
+        summary: "Choose a local repository from rrc list and change directory.",
+        usage: crate::gcd::USAGE,
+        examples: &[
+            "gcd",
+            "gcd doge",
+            "gcd --dirty",
+            "gcd --ahead",
+            "gcd --list",
+        ],
+        related: &["cd", "z", "gwt"],
+    },
+    HelpTopic {
+        name: "pushd",
+        category: "navigation",
+        summary: "Push a directory or rotate the stack to a numbered entry.",
+        usage: crate::dirstack::PUSHD_USAGE,
+        examples: &["pushd \"work tree\"", "pushd +1"],
+        related: &["dirs", "popd", "cd"],
+    },
+    HelpTopic {
+        name: "popd",
+        category: "navigation",
+        summary: "Remove the current or a numbered entry from the directory stack.",
+        usage: crate::dirstack::POPD_USAGE,
+        examples: &["popd", "popd +1"],
+        related: &["dirs", "pushd", "cd"],
+    },
+    HelpTopic {
+        name: "dirs",
+        category: "navigation",
+        summary: "Show the directory stack. Use -v to display the indexes used by cd, pushd and popd.",
+        usage: crate::dirstack::DIRS_USAGE,
+        examples: &["dirs -v", "dirs -l"],
+        related: &["cd", "pushd", "popd"],
+    },
     HelpTopic {
         name: "doctor",
         category: "setup",
-        summary: "Diagnose shell setup, AI, hooks, MCP, project, runtime, skills, safety, and validation state.",
-        usage: "doctor [config|ai|hooks|mcp|project|runtime|performance|skills|safety|setup|fix|dev|validate]",
+        summary: "Diagnose shell setup, display, AI, hooks, MCP, project, runtime, skills, safety, and validation state.",
+        usage: "doctor [config|display|ai|hooks|mcp|project|runtime|performance|skills|safety|setup|fix|dev|validate]",
         examples: &[
             "doctor setup",
+            "doctor display",
             "doctor safety",
             "doctor fix",
             "doctor validate",
@@ -207,12 +426,14 @@ const HELP_TOPICS: &[HelpTopic] = &[
     HelpTopic {
         name: "chat_task",
         category: "ai",
-        summary: "Run one background AI task while continuing shell work.",
-        usage: "chat_task start --profile <read-only|workspace-edit> [--env NAME] -- <prompt> | status | output | cancel | approve <task-id> <request-id> | deny <task-id> <request-id> | restrict read-only",
+        summary: "Run one background AI task and review the last 10 completed results in this shell.",
+        usage: "chat_task start --profile <read-only|workspace-edit> [--env NAME] -- <prompt> | status | history | output [<full-task-id>] | cancel | approve <task-id> <request-id> | deny <task-id> <request-id> | restrict read-only",
         examples: &[
             "chat_task start --profile read-only -- explain this project",
             "chat_task status",
             "chat_task output",
+            "chat_task history",
+            "chat_task output chat-12345678-1234-1234-1234-123456789abc",
         ],
         related: &["chat_status", "chat_reset"],
     },
@@ -303,11 +524,19 @@ fn help_output(args: &[String]) -> Result<String, String> {
         [flag] if flag == "-s" || flag == "--search" => {
             Err("--search requires a keyword".to_string())
         }
+        [query] if query == "syntax" => Ok(SYNTAX.into()),
+        [query] if query == "compatibility" => Ok(COMPATIBILITY.into()),
+        [query] if query == "keys" => Ok(KEY_SHORTCUTS.to_string()),
         [query] => {
             if should_search_category(query) {
                 Ok(search_output(query))
             } else if let Some(topic) = find_topic(query) {
                 Ok(topic_output(topic))
+            } else if let Some((name, description)) = visible_commands()
+                .into_iter()
+                .find(|(name, _)| name == query)
+            {
+                Ok(format!("{name}\n{description}\n"))
             } else {
                 Ok(search_output(query))
             }
@@ -324,7 +553,7 @@ fn command_list_output() -> String {
     for (cmd, description) in commands {
         output.push_str(&format!("{:<16} {}\n", cmd, description));
     }
-    output.push_str("\nUse `help <command>` for details or `help --search <keyword>` to search.\n");
+    output.push_str("\nUse `help syntax` or `help compatibility` for shell syntax, `help <command>` for details, `help keys` for keyboard shortcuts, or `help --search <keyword>` to search.\n");
     output
 }
 
@@ -333,7 +562,8 @@ fn topic_output(topic: HelpTopic) -> String {
     output.push_str(&format!("{}\n", topic.name));
     output.push_str(&format!("Category: {}\n", topic.category));
     output.push_str(&format!("Summary: {}\n", topic.summary));
-    output.push_str(&format!("Usage: {}\n", topic.usage));
+    let usage = topic.usage.strip_prefix("Usage: ").unwrap_or(topic.usage);
+    output.push_str(&format!("Usage: {usage}\n"));
 
     if !topic.examples.is_empty() {
         output.push_str("\nExamples:\n");
@@ -363,6 +593,11 @@ fn search_output(query: &str) -> String {
             let category = topic.map(|topic| topic.category).unwrap_or("general");
             matches.push((name, category, description));
         }
+    }
+
+    let keys_description = "Default keyboard shortcuts and custom key bindings";
+    if command_matches(query, "help keys", keys_description, None) {
+        matches.push(("help keys", "editing", keys_description));
     }
 
     matches.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(b.0)));
@@ -420,6 +655,9 @@ fn help_usage() -> &'static str {
         "\n",
         "Examples:\n",
         "  help doctor\n",
+        "  help keys\n",
+        "  help syntax\n",
+        "  help compatibility\n",
         "  help project\n",
         "  help --search ai\n",
     )
@@ -430,6 +668,27 @@ mod tests {
     use super::{get_all_commands, help_output};
 
     #[test]
+    fn help_for_an_exact_command_does_not_send_the_reader_back_to_itself() {
+        for (name, _) in get_all_commands() {
+            if name.starts_with("__") || name == "project" {
+                continue;
+            }
+            let output = help_output(&[name.to_string()]).unwrap();
+            assert_eq!(output.lines().next(), Some(name));
+        }
+        for (name, example) in [
+            ("cd", "cd -"),
+            ("pushd", "pushd \"work tree\""),
+            ("popd", "popd +1"),
+            ("dirs", "dirs -v"),
+        ] {
+            let output = help_output(&[name.to_string()]).unwrap();
+            assert!(output.contains(&format!("Usage: {name}")));
+            assert!(output.lines().any(|line| line.trim() == example));
+        }
+    }
+
+    #[test]
     fn help_registry_includes_updated_history_and_doctor_entries() {
         let commands = get_all_commands();
         assert!(commands.iter().any(|(name, desc)| {
@@ -438,7 +697,7 @@ mod tests {
         assert!(commands.iter().any(|(name, desc)| {
             *name == "doctor"
                 && *desc
-                    == "Diagnose config, AI, MCP, project, runtime, skills, safety, setup, and dev validation state"
+                    == "Diagnose config, display, AI, hooks, MCP, project, runtime, skills, safety, setup, and dev validation state"
         }));
         assert!(commands.iter().any(|(name, desc)| {
             *name == "safe-run"
@@ -465,6 +724,29 @@ mod tests {
 
         let output = help_output(&["chat_status".to_string()]).unwrap();
         assert!(output.contains("Show the carried AI chat conversation."));
+    }
+
+    #[test]
+    fn keyboard_shortcuts_are_discoverable_as_a_help_topic() {
+        let details = help_output(&["keys".into()]).unwrap();
+        for label in [
+            "Default",
+            "Ctrl+R",
+            "Ctrl+_",
+            "Alt+n",
+            "Ctrl+x Ctrl+e",
+            "list-bindings",
+            "list-bind-actions",
+        ] {
+            assert!(details.contains(label), "{label}");
+        }
+        assert!(help_output(&[]).unwrap().contains("help keys"));
+        assert!(
+            help_output(&["--search".into(), "shortcut".into()])
+                .unwrap()
+                .contains("help keys")
+        );
+        assert!(!get_all_commands().iter().any(|(name, _)| *name == "keys"));
     }
 
     #[test]

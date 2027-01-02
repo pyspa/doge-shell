@@ -1,0 +1,45 @@
+{
+  "command": "dmv",
+  "description": "Batch rename files using glob captures",
+  "global_options": [
+    {
+      "short": "-n",
+      "long": "--dry-run",
+      "description": "Show what would be renamed without actually doing it"
+    },
+    {
+      "short": "-v",
+      "long": "--verbose",
+      "description": "Show detailed output"
+    },
+    {
+      "short": "-f",
+      "long": "--force",
+      "description": "Overwrite existing files except sources and their hard links"
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "pattern",
+      "description": "Glob with optional capture groups, e.g. '(*).txt'",
+      "required": true,
+      "type": {
+        "type": "String"
+      }
+    },
+    {
+      "name": "replacement",
+      "description": "New name using $0 for the match or $1, $2, ... for captures, e.g. '$1.bak'",
+      "required": true,
+      "stop_after": true,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

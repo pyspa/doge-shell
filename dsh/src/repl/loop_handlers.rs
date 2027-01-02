@@ -4,6 +4,7 @@ use super::*;
 impl<'a> Repl<'a> {
     pub async fn run_interactive(&mut self) -> Result<()> {
         self.setup();
+        self.start_cron_runner(&dsh_builtin::config_paths::cron_state_dir());
 
         debug!(
             "shell setpgid pid:{:?} pgid:{:?}",
@@ -49,6 +50,24 @@ impl<'a> Repl<'a> {
         Ok(())
     }
 
+    fn start_cron_runner(&mut self, state_dir: &std::path::Path) {
+        // A caller can resume the same REPL after cancelling the event loop.
+        // Keep its original driver owned until Repl::drop aborts it.
+        if self.background_tasks.cron_task.is_some() {
+            return;
+        }
+        match crate::cron::store::SqliteCronStore::open(state_dir) {
+            Ok(store) => {
+                self.background_tasks.cron_task =
+                    Some(tokio::spawn(crate::cron::runner::cron_runner_task(
+                        Arc::new(store),
+                        self.shell.environment.read().cron_health.clone(),
+                    )));
+            }
+            Err(error) => warn!("cron: session driver disabled, could not open its store: {error}"),
+        }
+    }
+
     async fn handle_loop_event(&mut self, event: event_loop::LoopEvent) -> Result<bool> {
         match event {
             event_loop::LoopEvent::BackgroundTick => self.handle_background_tick().await?,
@@ -67,10 +86,7 @@ impl<'a> Repl<'a> {
             event_loop::LoopEvent::TerminalInput(event) => {
                 return self.handle_terminal_input(event).await;
             }
-            event_loop::LoopEvent::TerminalError(error) => {
-                self.shell.print_error(format!("Error: {error:?}\r"));
-                return Ok(false);
-            }
+            event_loop::LoopEvent::TerminalError(error) => return Err(error.into()),
             event_loop::LoopEvent::TerminalClosed => return Ok(false),
         }
         Ok(true)
@@ -80,12 +96,12 @@ impl<'a> Repl<'a> {
         let mut need_redraw = false;
         if self.ai_ui.input_preferences.ai_backfill
             && self.input.completion.is_none()
-            && self.refresh_inline_suggestion()
+            && self.refresh_inline_suggestion(true)
         {
             need_redraw = true;
         }
 
-        if self.ai_ui.suggestion_manager.engine.ai_pending() != self.ai_ui.ai_pending_shown {
+        if self.inline_ai_pending() != self.ai_ui.ai_pending_shown {
             need_redraw = true;
         }
 
@@ -98,8 +114,12 @@ impl<'a> Repl<'a> {
 
     fn handle_explanation_idle(&mut self) {
         if self.ai_ui.input_preferences.ai_explanation
+            && self.restored_input_revision != Some(self.input.edit_revision())
             && self.ai_service().is_some()
             && !self.input.is_empty()
+            && super::completion::automatic_shell_region(
+                &self.state.logical_input(self.input.as_str()),
+            )
             && self.ai_ui.pending_ai_explanation_input.as_deref() != Some(self.input.as_str())
             && self.ai_ui.current_ai_explanation.is_none()
         {
@@ -136,17 +156,8 @@ impl<'a> Repl<'a> {
 
     async fn handle_terminal_input(&mut self, event: crossterm::event::Event) -> Result<bool> {
         let old_last_time = self.state.last_command_time;
-        let control_flow = match self.handle_event(ShellEvent::Input(event)).await {
-            Ok(control_flow) => control_flow,
-            Err(error) => {
-                self.shell.print_error(format!("Error: {error:?}\r"));
-                return Ok(false);
-            }
-        };
-
-        if !self.apply_repl_control_flow(control_flow).await {
-            return Ok(false);
-        }
+        let control_flow = self.handle_event(ShellEvent::Input(event)).await?;
+        self.apply_repl_control_flow(control_flow).await?;
 
         self.after_terminal_input(old_last_time);
         if self.ai_ui.input_preferences.ai_explanation {
@@ -155,19 +166,29 @@ impl<'a> Repl<'a> {
         Ok(true)
     }
 
-    async fn apply_repl_control_flow(&mut self, mut control_flow: ReplControlFlow) -> bool {
-        while let ReplControlFlow::ReplayInput(event) = control_flow {
-            control_flow = match self.handle_event(ShellEvent::Input(event)).await {
-                Ok(flow) => flow,
-                Err(error) => {
-                    self.shell.print_error(format!("Error: {error:?}\r"));
-                    return false;
+    async fn apply_repl_control_flow(&mut self, mut control_flow: ReplControlFlow) -> Result<()> {
+        loop {
+            control_flow = match control_flow {
+                ReplControlFlow::ReplayInput(event) => {
+                    self.handle_event(ShellEvent::Input(event)).await?
                 }
+                ReplControlFlow::OpenCommandPalette => {
+                    self.event_loop.pause_input();
+                    let status_pause =
+                        status_line::StatusLinePause::new(self.terminal_ui.status_line.clone());
+                    let result = key_handlers::auxiliary::handle_open_command_palette(self).await;
+                    drop(status_pause);
+                    self.event_loop.resume_input();
+                    result?
+                }
+                _ => break,
             };
         }
         match control_flow {
-            ReplControlFlow::ReplayInput(_) => unreachable!("replayed above"),
-            ReplControlFlow::Continue => true,
+            ReplControlFlow::ReplayInput(_) | ReplControlFlow::OpenCommandPalette => {
+                unreachable!("handled above")
+            }
+            ReplControlFlow::Continue => {}
             ReplControlFlow::ExecuteCurrentInput => {
                 self.event_loop.pause_input();
                 let status_pause =
@@ -175,39 +196,16 @@ impl<'a> Repl<'a> {
                 let result = key_handlers::execution::handle_execute(self).await;
                 drop(status_pause);
 
-                match result {
-                    Ok(()) => {
-                        self.event_loop.resume_input();
-                        true
-                    }
-                    Err(error) => {
-                        self.shell.print_error(format!("Error: {error:?}\r"));
-                        false
-                    }
-                }
-            }
-            ReplControlFlow::OpenCommandPalette => {
-                self.event_loop.pause_input();
-                let status_pause =
-                    status_line::StatusLinePause::new(self.terminal_ui.status_line.clone());
-                let result = key_handlers::auxiliary::handle_open_command_palette(self).await;
-                drop(status_pause);
-
-                match result {
-                    Ok(_) => {
-                        self.event_loop.resume_input();
-                        true
-                    }
-                    Err(error) => {
-                        self.shell.print_error(format!("Error: {error:?}\r"));
-                        false
-                    }
-                }
+                result?;
+                self.event_loop.resume_input();
             }
             ReplControlFlow::RunInteractive(closure) => {
                 self.event_loop.pause_input();
 
                 let mut execute_after = false;
+                let mut renderer = TerminalRenderer::new();
+                render::erase_prompt(self, &mut renderer);
+                renderer.flush().ok();
                 let raw_mode_pause = terminal_state::RawModePause::new();
                 let status_pause =
                     status_line::StatusLinePause::new(self.terminal_ui.status_line.clone());
@@ -215,6 +213,30 @@ impl<'a> Repl<'a> {
                     Ok(Some(action)) => {
                         use crate::repl::state::InteractiveAction;
                         match action {
+                            InteractiveAction::FileOpened(path) => self.shell.remember_file(path),
+                            InteractiveAction::ChangeDirectory { path, draft } => {
+                                use dsh_builtin::ShellProxy;
+                                let previous = self.shell.get_current_dir().ok();
+                                if let Some(command) = draft {
+                                    match crate::proxy::resume::enter(self.shell, &path) {
+                                        Ok(()) => self.replace_logical_input(command),
+                                        Err(err) => {
+                                            self.shell.print_error(format!("resume: {err}\r\n"))
+                                        }
+                                    }
+                                } else if let Err(err) = self.shell.changepwd(&path) {
+                                    self.shell.print_error(format!("cdf: {err}\r\n"));
+                                }
+                                // A hook may fail after chdir. Report the actual destination.
+                                if let Ok(cwd) = self.shell.get_current_dir()
+                                    && previous.as_ref() != Some(&cwd)
+                                    && let Some(path) = cwd.to_str()
+                                {
+                                    renderer
+                                        .write_all(&super::shell_integration::cwd_changed(path))
+                                        .ok();
+                                }
+                            }
                             InteractiveAction::Patch {
                                 backspace_count,
                                 text,
@@ -240,14 +262,17 @@ impl<'a> Repl<'a> {
                                     &text,
                                 );
                             }
-                            InteractiveAction::ReplaceAll { text } => self.input.reset(text),
+                            InteractiveAction::ReplaceLogicalInput { text } => {
+                                self.replace_logical_input(text);
+                            }
                             InteractiveAction::ReplaceAllAndExecute { text } => {
-                                self.input.reset(text);
+                                self.replace_logical_input(text);
                                 execute_after = true;
                             }
                         }
                         self.input.completion = None;
                         self.input.color_ranges = None;
+                        self.discard_edited_history_draft();
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -256,33 +281,48 @@ impl<'a> Repl<'a> {
                     }
                 }
                 drop(raw_mode_pause);
+                // Restore the scroll region before painting a draft that may
+                // reach the bottom row reserved for the status line.
+                drop(status_pause);
 
+                render::redraw_prompt(self, &mut renderer);
+                self.print_input(&mut renderer, true, !execute_after);
+                renderer.flush().ok();
                 if execute_after {
-                    let result = key_handlers::execution::handle_execute(self).await;
-                    drop(status_pause);
-                    if let Err(error) = result {
-                        self.shell.print_error(format!("Error: {error:?}\r"));
-                        return false;
-                    }
-                } else {
-                    drop(status_pause);
-                    let mut renderer = TerminalRenderer::new();
-                    self.print_prompt(&mut renderer);
-                    self.print_input(&mut renderer, true, true);
-                    renderer.flush().ok();
+                    let _pause =
+                        status_line::StatusLinePause::new(self.terminal_ui.status_line.clone());
+                    key_handlers::execution::handle_execute(self).await?;
                 }
 
                 self.event_loop.resume_input();
-                true
             }
         }
+        Ok(())
+    }
+
+    /// A whole-command selection replaces the continuation prefix too. Keep the
+    /// previous logical draft together so a single undo can restore it.
+    pub(super) fn replace_logical_input(&mut self, text: String) {
+        self.state.placeholders = None;
+        if !self.state.multiline_buffer.is_empty() {
+            self.input
+                .prepend_continuation(&self.state.multiline_buffer);
+            self.state.multiline_buffer.clear();
+        }
+        self.input.reset(text);
+        self.input.completion = None;
+        self.ai_ui.last_input_change_time = Instant::now();
+        self.ai_ui.current_ai_explanation = None;
     }
 
     fn after_terminal_input(&mut self, old_last_time: Option<Instant>) {
         let current_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
         if current_cwd != self.state.last_cwd {
             self.state.last_cwd = current_cwd;
-            if self.ai_ui.input_preferences.ai_backfill {
+            self.sync_input_preferences();
+            if self.ai_ui.input_preferences.ai_backfill
+                && self.ai_ui.input_preferences.suggestion_mode.is_enabled()
+            {
                 debug!(
                     "CWD changed to {:?}, triggering AI prefetch",
                     self.state.last_cwd
@@ -371,7 +411,7 @@ impl<'a> Repl<'a> {
     }
 
     pub(crate) fn schedule_command_timing_save(&mut self) {
-        let Some(path) = command_timing::get_timing_file_path() else {
+        let Some(path) = self.services.command_timing.read().storage_path() else {
             return;
         };
         self.background_tasks
@@ -537,7 +577,6 @@ impl<'a> Repl<'a> {
         // A ready PATH (including empty) changes analysis even without a keystroke.
         // Recompute from current text/history; never accept a stale worker's input.
         self.ai_ui.last_analyzed_input.clear();
-        self.ai_ui.last_analysis_result = None;
         let mut renderer = TerminalRenderer::new();
         self.print_input(&mut renderer, false, true);
         renderer.flush().ok();
@@ -579,34 +618,99 @@ mod completion_replay_tests {
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
     #[tokio::test]
+    async fn resuming_the_repl_keeps_its_original_cron_runner() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("cron");
+        let mut shell = Shell::new(crate::environment::Environment::new());
+        let mut repl = Repl::new(&mut shell);
+        repl.start_cron_runner(&state_dir);
+        let runner = repl
+            .background_tasks
+            .cron_task
+            .as_ref()
+            .unwrap()
+            .abort_handle();
+
+        repl.start_cron_runner(&state_dir);
+        assert_eq!(
+            repl.background_tasks.cron_task.as_ref().unwrap().id(),
+            runner.id()
+        );
+        drop(repl);
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while !runner.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("dropping the REPL stops its original driver");
+    }
+
+    #[tokio::test]
+    async fn terminal_errors_reach_the_shell_but_closed_input_ends_normally() {
+        let mut shell = Shell::new(crate::environment::Environment::new());
+        let mut repl = Repl::new(&mut shell);
+        let error = std::io::Error::other("terminal read failed");
+        let result = repl
+            .handle_loop_event(event_loop::LoopEvent::TerminalError(error))
+            .await;
+        assert!(result.unwrap_err().is::<std::io::Error>());
+        assert!(
+            !repl
+                .handle_loop_event(event_loop::LoopEvent::TerminalClosed)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn replayed_paste_keeps_snippet_fields_in_character_coordinates() {
+        let mut shell = Shell::new(crate::environment::Environment::new_synthetic());
+        let mut repl = Repl::new(&mut shell);
+        let (text, spans) = placeholder::expand("echo {{one}} / {{two}} / {{three}}");
+        repl.input.reset(text);
+        repl.state.placeholders = placeholder::PlaceholderState::new(&spans, 0);
+        repl.input.move_to(spans[0].start);
+        for text in ["日\r\n", "本", ""] {
+            repl.apply_repl_control_flow(ReplControlFlow::ReplayInput(Event::Paste(text.into())))
+                .await
+                .unwrap();
+        }
+        repl.handle_key_event(&KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT))
+            .await
+            .unwrap();
+        repl.input.insert('Z');
+        assert_eq!(repl.input.as_str(), "echo 日\n本 / Z / ");
+        repl.handle_key_event(&KeyEvent::new(KeyCode::Char('p'), KeyModifiers::ALT))
+            .await
+            .unwrap();
+        assert_eq!(repl.input.cursor(), spans[0].start);
+    }
+
+    #[tokio::test]
     async fn chooser_replays_paste_and_edit_keys_through_normal_editor() {
         let mut shell = Shell::new(crate::environment::Environment::new());
         let mut repl = Repl::new(&mut shell);
         repl.input.reset("cat al".into());
-        assert!(
-            repl.apply_repl_control_flow(
-                ReplControlFlow::ReplayInput(Event::Paste("pine".into()),)
-            )
+        repl.apply_repl_control_flow(ReplControlFlow::ReplayInput(Event::Paste("pine".into())))
             .await
-        );
+            .unwrap();
         assert_eq!(repl.input.as_str(), "cat alpine");
-        assert!(
-            repl.apply_repl_control_flow(ReplControlFlow::ReplayInput(Event::Key(KeyEvent::new(
-                KeyCode::Char('a'),
-                KeyModifiers::CONTROL
-            )),))
-                .await
-        );
+        repl.apply_repl_control_flow(ReplControlFlow::ReplayInput(Event::Key(KeyEvent::new(
+            KeyCode::Char('a'),
+            KeyModifiers::CONTROL,
+        ))))
+        .await
+        .unwrap();
         assert_eq!(repl.input.as_str(), "cat alpine");
         assert_eq!(repl.input.cursor(), 0);
         repl.input.move_to_end();
-        assert!(
-            repl.apply_repl_control_flow(ReplControlFlow::ReplayInput(Event::Key(KeyEvent::new(
-                KeyCode::Backspace,
-                KeyModifiers::NONE
-            )),))
-                .await
-        );
+        repl.apply_repl_control_flow(ReplControlFlow::ReplayInput(Event::Key(KeyEvent::new(
+            KeyCode::Backspace,
+            KeyModifiers::NONE,
+        ))))
+        .await
+        .unwrap();
         assert_eq!(repl.input.as_str(), "cat alpin");
     }
 }

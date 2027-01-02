@@ -1,10 +1,11 @@
+//! Interactive shell state and the entry points for input, rendering, and lifecycle management.
+
 use crate::ai_features::{AgentPolicyHandles, AiService, LiveAiService};
 use crate::command_timing;
 use crate::completion::integrated::IntegratedCompletionEngine;
 use crate::completion::{self as completion_lib, Completion};
 
 use crate::environment::Environment;
-use crate::history::FrecencyHistory;
 
 use crate::input::{ColorType, Input, InputConfig, display_width};
 use crate::lisp::{Symbol, Value};
@@ -20,12 +21,9 @@ use anyhow::Result;
 use crossterm::event::{EnableBracketedPaste, KeyEvent};
 use crossterm::queue;
 use crossterm::terminal::{self, disable_raw_mode, enable_raw_mode};
-#[cfg(test)]
-use futures::StreamExt;
 
 use nix::sys::termios::{Termios, tcgetattr};
 use nix::unistd::tcsetpgrp;
-use parking_lot::Mutex as ParkingMutex;
 use parking_lot::RwLock;
 
 use pest::iterators::Pairs;
@@ -34,8 +32,6 @@ use std::os::fd::BorrowedFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-#[cfg(test)]
-use tokio::time::{Instant as TokioInstant, MissedTickBehavior, interval_at};
 use tracing::{debug, warn};
 
 /// Cap on captured command output forwarded by `|>` to the chat runtime.
@@ -47,7 +43,7 @@ const GIT_STATUS_THROTTLE_MS: u64 = 200;
 mod state;
 use state::*;
 mod cache;
-use cache::*;
+use cache::FileContextCache;
 mod abbreviation;
 pub(crate) mod ai_watch;
 pub(crate) mod background_io;
@@ -58,6 +54,7 @@ mod handler;
 mod history_nav;
 mod init;
 use init::*;
+mod executable_ghost;
 pub(crate) mod job_notify;
 pub mod key_action;
 mod key_handlers;
@@ -75,13 +72,14 @@ pub(crate) mod status_line;
 mod suggestion_manager;
 pub(crate) mod terminal_state;
 
+mod ai_pipe;
 pub mod completion;
 mod input_analysis;
 pub mod macro_utils;
 mod repl_ai; // Extracted AI logic
 
 use background_io::{BackgroundIoCoordinator, BackgroundIoEvent};
-pub(crate) use input_analysis::{CachedInputAnalysis, InputAnalysis};
+pub(crate) use input_analysis::InputAnalysis;
 use services::ReplServices;
 
 /// Format directory entries for AI context
@@ -136,14 +134,19 @@ pub(crate) struct TerminalUiState {
     pub(crate) last_preprompt_plain: Option<String>,
     /// Optional bottom-row status line. Disabled by default.
     pub(crate) status_line: status_line::SharedStatusLine,
+    /// `setup` turned on bracketed paste, so `Drop` must turn it off. Pipe
+    /// mode never runs `setup`, and its stdout must stay free of escapes.
+    pub(crate) bracketed_paste_enabled: bool,
 }
 
 pub(crate) struct CompletionUiState {
     pub(crate) start_completion: bool,
     pub(crate) path_feedback: path_feedback::PathFeedback,
+    executable_ghost: executable_ghost::ExecutableGhost,
     pub(crate) completion: Completion,
     pub(crate) integrated_completion: IntegratedCompletionEngine,
-    pub(crate) cache: HistoryCache,
+    pub(crate) dismissed_suggestion_revision: Option<u64>,
+    pub(crate) history_prediction: bool,
 }
 
 pub(crate) struct AiUiState {
@@ -158,7 +161,7 @@ pub(crate) struct AiUiState {
     pub(crate) ai_tx: tokio::sync::mpsc::UnboundedSender<AiEvent>,
     pub(crate) explanation_dirty: bool,
     pub(crate) last_analyzed_input: String,
-    pub(crate) last_analysis_result: Option<CachedInputAnalysis>,
+    pub(crate) forced_suggestion_revision: Option<u64>,
 }
 
 pub(crate) struct BackgroundTasks {
@@ -176,7 +179,10 @@ pub(crate) struct BackgroundTasks {
 pub struct Repl<'a> {
     pub shell: &'a mut Shell,
     pub(crate) input: Input,
-    pub(crate) history_search: Option<String>,
+    history_draft: Option<history_nav::HistoryDraft>,
+    input_stash: Option<Box<Input>>,
+    /// Suppress idle AI explanations until the restored text is edited.
+    restored_input_revision: Option<u64>,
     /// Strokes collected so far for a multi-key binding such as
     /// `Ctrl-x Ctrl-e`. Empty when no chord is in progress.
     pub(crate) pending_chord: crate::repl::keybind::chord::Chord,
@@ -211,7 +217,9 @@ impl<'a> Drop for Repl<'a> {
                 .status_line
                 .borrow_mut()
                 .disarm(&mut renderer);
-            queue!(renderer, crossterm::event::DisableBracketedPaste).ok();
+            if self.terminal_ui.bracketed_paste_enabled {
+                queue!(renderer, crossterm::event::DisableBracketedPaste).ok();
+            }
             renderer.flush().ok();
 
             disable_raw_mode().ok();
@@ -220,10 +228,11 @@ impl<'a> Drop for Repl<'a> {
         // writer may be slow, but raw mode and DECSTBM must never outlive the
         // interactive event loop.
         self.background_tasks.io.shutdown();
-        self.save_history();
+        self.shell.save_directory_history();
         // Save command timing statistics
-        if let Some(path) = command_timing::get_timing_file_path()
-            && let Err(e) = self.services.command_timing.write().save_to_file(&path)
+        let mut timing = self.services.command_timing.write();
+        if let Some(path) = timing.storage_path()
+            && let Err(e) = timing.save_to_file(&path)
         {
             warn!("Failed to save command timing: {}", e);
         }
@@ -320,6 +329,7 @@ impl<'a> Repl<'a> {
         let mut renderer = TerminalRenderer::new();
         queue!(renderer, EnableBracketedPaste).ok();
         renderer.flush().ok();
+        self.terminal_ui.bracketed_paste_enabled = true;
     }
 
     pub(crate) async fn check_background_jobs(&mut self, output: bool) -> Result<()> {
@@ -402,12 +412,12 @@ impl<'a> Repl<'a> {
 
     /// Move cursor relatively on the input line given previous and new display positions
     pub(crate) fn move_cursor_relative(
-        &self,
+        &mut self,
         out: &mut impl Write,
         prev_pos: (usize, usize),
-        new_pos: (usize, usize),
+        previous_cursor: usize,
     ) {
-        render::move_cursor_relative(self, out, prev_pos, new_pos)
+        render::move_cursor_relative(self, out, prev_pos, previous_cursor)
     }
 
     pub(crate) fn print_prompt(&mut self, out: &mut impl Write) {
@@ -432,39 +442,84 @@ impl<'a> Repl<'a> {
         render::compute_color_ranges_from_pairs(self, pairs, input)
     }
 
+    pub(crate) fn automatic_suggestion_allowed(&self) -> bool {
+        self.input.cursor_at_end()
+            && self.ai_ui.input_preferences.suggestion_mode.is_enabled()
+            && self.completion_ui.dismissed_suggestion_revision != Some(self.input.edit_revision())
+    }
+
+    fn has_forced_inline_suggestion(&self) -> bool {
+        self.input.cursor_at_end()
+            && self.ai_ui.forced_suggestion_revision == Some(self.input.edit_revision())
+            && self.ai_ui.suggestion_manager.active.is_some()
+    }
+
+    pub(crate) fn completion_suffix(&self) -> Option<&str> {
+        if !self.automatic_suggestion_allowed() {
+            return None;
+        }
+        self.input
+            .completion
+            .as_deref()?
+            .strip_prefix(self.input.as_str())
+            .filter(|suffix| !suffix.is_empty())
+    }
+
+    pub(crate) fn inline_suggestion_suffix(&self) -> Option<&str> {
+        self.completion_suffix().or_else(|| {
+            if self.has_forced_inline_suggestion() {
+                self.ai_ui
+                    .suggestion_manager
+                    .suffix("", self.input.as_str())
+            } else if self.automatic_suggestion_allowed() {
+                self.ai_ui
+                    .suggestion_manager
+                    .suffix(&self.state.multiline_buffer, self.input.as_str())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn acceptable_suffix(&self) -> Option<&str> {
+        let logical_input = self.state.logical_input(self.input.as_str());
+        if !self.has_forced_inline_suggestion()
+            && !completion::automatic_shell_region(&logical_input)
+            && !(self.input.completion.is_some()
+                && logical_input == self.input.as_str()
+                && self.input.completion == completion::mcp_form_suggestion(&logical_input))
+        {
+            return None;
+        }
+        self.inline_suggestion_suffix()
+    }
+
     pub(crate) fn accept_active_suggestion(&mut self) -> bool {
         self.accept_suggestion(SuggestionAcceptMode::Full)
     }
 
     pub(crate) fn accept_suggestion(&mut self, mode: SuggestionAcceptMode) -> bool {
-        let suggestion = match self.ai_ui.suggestion_manager.active.clone() {
-            Some(state) => state,
-            None => return false,
+        self.sync_input_preferences();
+        let Some(suffix) = self.acceptable_suffix() else {
+            return false;
         };
-
-        let current = self.input.as_str().to_string();
-        if !suggestion.full.starts_with(&current) || suggestion.full.len() <= current.len() {
-            return false;
-        }
-
-        let suffix = &suggestion.full[current.len()..];
-        if suffix.is_empty() {
-            return false;
-        }
-
+        let logical_input = self.state.logical_input(self.input.as_str());
         let insert_chunk = match mode {
             SuggestionAcceptMode::Full => suffix.to_string(),
-            SuggestionAcceptMode::Word => match completion::next_word_chunk(suffix) {
+            SuggestionAcceptMode::Word => match completion::next_word_chunk(&logical_input, suffix)
+            {
                 Some(chunk) => chunk,
                 None => return false,
             },
         };
 
-        let inserted_all = insert_chunk.len() == suffix.len();
+        let partial_forced =
+            self.has_forced_inline_suggestion() && insert_chunk.len() < suffix.len();
         self.input.insert_str(&insert_chunk);
-
-        if matches!(mode, SuggestionAcceptMode::Full) && inserted_all {
-            self.learn_suggestion(&suggestion.full);
+        self.input.completion = None;
+        if partial_forced {
+            self.ai_ui.forced_suggestion_revision = Some(self.input.edit_revision());
+        } else {
             self.ai_ui.suggestion_manager.clear();
         }
 

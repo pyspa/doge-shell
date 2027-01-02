@@ -19,6 +19,34 @@ exists = true
 content_exact = ""
 
 [[case]]
+id = "redirection.quoted-default-keeps-backslash-in-target"
+class = "bash"
+mode = "command"
+script = '''echo keep > reporttxt; echo new > "${DSH_R1:-${DSH_R2:-report\txt}}"; cat reporttxt 'report\txt''''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n"
+stderr_exact = ""
+
+[[case]]
+id = "redirection.quoted-default-keeps-apostrophes-in-target"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > report.txt
+echo new > "${DSH_REPORT:-'report.txt'}"
+'''
+
+[case.expect]
+status = 0
+stderr_exact = ""
+files = [
+  { path = "report.txt", content_exact = "keep\n" },
+  { path = "'report.txt'", content_exact = "new\n" },
+]
+
+[[case]]
 id = "redirection.truncate-then-write"
 class = "posix"
 mode = "command"
@@ -59,6 +87,32 @@ script = "echo hi 2>&1; echo MERGE:$?"
 status = 0
 stdout_contains = ["hi", "MERGE:0"]
 stderr_exact = ""
+
+[[case]]
+id = "redirection.adjacent-process-substitution-keeps-literal-two"
+class = "bash"
+mode = "command"
+script = "echo keep > report.txt; echo 2>(echo report.txt) > args.txt"
+
+[case.expect]
+status = 0
+stderr_exact = ""
+files = [
+  { path = "report.txt", content_exact = "keep\n" },
+  { path = "args.txt", content_contains = ["2/dev/fd/"] },
+]
+
+[[case]]
+id = "redirection.spaced-subshell-remains-stderr-target"
+class = "dogesh"
+mode = "command"
+script = "echo first 2> (echo errors.txt) >&2; echo second 2>>errors.txt >&2"
+
+[case.expect]
+status = 0
+stdout_exact = ""
+stderr_exact = ""
+files = [{ path = "errors.txt", content_exact = "first\nsecond\n" }]
 
 [[case]]
 id = "redirection.both-to-file"
@@ -478,3 +532,500 @@ status = 0
 stdout_contains = ["AFTER:1", "missing-directory/out"]
 stdout_not_contains = ["NEVER"]
 stderr_exact = ""
+
+# An ambiguous redirect target fails only that command (status 1).
+[[case]]
+id = "redirection.ambiguous-glob-target-continues-list"
+class = "posix"
+mode = "command"
+script = "touch oa ob; echo x > o*; echo AFTER:$?"
+
+[case.expect]
+status = 0
+stdout_contains = ["AFTER:1"]
+stderr_contains = ["ambiguous redirect"]
+
+[[case]]
+id = "redirection.ambiguous-target-activates-or"
+class = "posix"
+mode = "command"
+script = "touch oa ob; echo x > o* || echo RECOVERED"
+
+[case.expect]
+status = 0
+stdout_contains = ["RECOVERED"]
+stderr_contains = ["ambiguous redirect"]
+
+[[case]]
+id = "redirection.unmatched-opener-does-not-hide-ambiguous-braces"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > 'log-{date-{a,b}.txt'
+echo changed > log-{date-{a,b}.txt || echo BLOCKED:$?
+echo literal > 'log-{date-{a,b}.quoted'
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "BLOCKED:1\n"
+stderr_contains = ["ambiguous redirect"]
+files = [
+  { path = "log-{date-{a,b}.txt", content_exact = "keep\n" },
+  { path = "log-{date-a.txt", exists = false },
+  { path = "log-{date-b.txt", exists = false },
+  { path = "log-{date-{a,b}.quoted", content_exact = "literal\n" },
+]
+
+[[case]]
+id = "redirection.brace-list-with-quoted-choice"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > report-a
+echo changed > report-{a,"b,c"} || echo BLOCKED:$?
+echo one > report-{a","b}
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "BLOCKED:1\n"
+stderr_contains = ["ambiguous redirect"]
+files = [
+  { path = "report-a", content_exact = "keep\n" },
+  { path = "report-b,c", exists = false },
+  { path = "report-{a,b}", content_exact = "one\n" },
+]
+
+# `> ""` is an open failure on the empty path, not an ambiguous redirect.
+[[case]]
+id = "redirection.empty-quoted-target-is-open-failure"
+class = "posix"
+mode = "command"
+script = "echo x > \"\" || echo RECOVERED"
+
+[case.expect]
+status = 0
+stdout_contains = ["RECOVERED"]
+stderr_not_contains = ["ambiguous"]
+
+# An explicit fd number on a file redirect names the slot; it is never an
+# extra argument (`rm x 1>/dev/null` must not also remove a file named `1`).
+
+[[case]]
+id = "redirection.numbered-stdout-write-and-append"
+class = "posix"
+mode = "command"
+script = "echo a 1>out.txt; echo b 1>>out.txt; cat out.txt"
+
+[case.expect]
+status = 0
+stdout_exact = "a\nb\n"
+
+[[case]]
+id = "redirection.numbered-stdin"
+class = "posix"
+mode = "command"
+script = "echo payload > in.txt; cat 0<in.txt"
+
+[case.expect]
+status = 0
+stdout_exact = "payload\n"
+
+[[case]]
+id = "redirection.numbered-unsupported-slot-fails-closed"
+class = "dogesh"
+mode = "command"
+script = "echo a 3>out.txt; echo STATUS:$?"
+
+[case.expect]
+status = 0
+stdout_contains = ["STATUS:1"]
+stderr_contains = ["file descriptor 3 is not supported"]
+
+[[case]]
+id = "redirection.bookmark-replay-honors-all-streams"
+class = "dogesh"
+mode = "command"
+script = """bookmark add replay 'cat; echo warn >&2' > setup; echo input > data; bookmark run replay < data > out 2> err"""
+
+[case.expect]
+status = 0
+stdout_exact = ""
+stderr_exact = ""
+
+[[case.expect.files]]
+path = "out"
+content_exact = "▶ Running: cat; echo warn >&2\ninput\n"
+
+[[case.expect.files]]
+path = "err"
+content_exact = "warn\n"
+
+[[case]]
+id = "redirection.literal-star-directory-does-not-hide-other-targets"
+class = "bash"
+mode = "command"
+script = "mkdir '*' data; echo keep > '*/x'; echo two > data/x; echo changed > */x; echo STATUS:$?; cat '*/x' data/x"
+
+[case.expect]
+status = 0
+stdout_exact = "STATUS:1\nkeep\ntwo\n"
+stderr_contains = ["ambiguous redirect"]
+
+[[case]]
+id = "redirection.multibyte-name-counts-towards-ambiguity"
+class = "dogesh"
+mode = "command"
+script = "echo keep > a.txt; echo two > あ.txt; echo changed > ?.txt; echo STATUS:$?; cat a.txt あ.txt"
+
+[case.expect]
+status = 0
+stdout_exact = "STATUS:1\nkeep\ntwo\n"
+stderr_contains = ["ambiguous redirect"]
+
+[[case]]
+id = "redirection.escaped-dot-does-not-hide-other-targets"
+class = "bash"
+mode = "command"
+script = '''echo keep > 'data.*'; echo two > data.txt; echo changed > \./"data".*; echo STATUS:$?; cat 'data.*' data.txt'''
+
+[case.expect]
+status = 0
+stdout_exact = "STATUS:1\nkeep\ntwo\n"
+stderr_contains = ["ambiguous redirect"]
+
+[[case]]
+id = "redirection.hyphen-after-range-keeps-the-right-target"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > A.txt
+echo old > -.txt
+echo new > [0-9-_].txt
+echo digit > 7.txt
+echo blocked > [[:digit:]-_].txt || echo AMBIGUOUS
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "AMBIGUOUS\n"
+stderr_contains = ["ambiguous redirect"]
+files = [
+  { path = "A.txt", content_exact = "keep\n" },
+  { path = "-.txt", content_exact = "new\n" },
+  { path = "7.txt", content_exact = "digit\n" },
+]
+
+[[case]]
+id = "redirection.hyphen-between-ranges-does-not-create-a-literal-file"
+class = "bash"
+mode = "command"
+script = "echo one > A.txt; echo two > b.txt; echo blocked > [a-z-A-Z].txt; echo STATUS:$?"
+
+[case.expect]
+status = 0
+stdout_exact = "STATUS:1\n"
+stderr_contains = ["ambiguous redirect"]
+files = [
+  { path = "A.txt", content_exact = "one\n" },
+  { path = "b.txt", content_exact = "two\n" },
+  { path = "[a-z-A-Z].txt", exists = false },
+]
+
+[[case]]
+id = "redirection.quoted-class-members-never-select-unrelated-files"
+class = "bash"
+mode = "command"
+script = '''echo keep > b.txt; echo one > [a'-'z].txt; echo two > [a\-z].txt; echo three > ['!'a].txt; cat b.txt '[a-z].txt' '[!a].txt' '''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\ntwo\nthree\n"
+stderr_exact = ""
+
+[[case]]
+id = "redirection.quoted-colon-does-not-start-posix-class"
+class = "bash"
+mode = "command"
+script = '''echo keep > 1.txt; echo new > [[':'digit:]].txt; cat 1.txt '[[:digit:]].txt'; echo [[:digit':']].txt [[:\digit:]].txt'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n1.txt 1.txt\n"
+stderr_exact = ""
+
+[[case]]
+id = "redirection.multibyte-prefix-with-hyphen-range"
+class = "dogesh"
+mode = "command"
+script = "echo keep > 日1; echo two > 日9; echo changed > 日[--9]; echo STATUS:$?; cat 日1 日9"
+
+[case.expect]
+status = 0
+stdout_exact = "STATUS:1\nkeep\ntwo\n"
+stderr_contains = ["ambiguous redirect"]
+
+[[case]]
+id = "redirection.unmatched-pattern-drops-source-escape"
+class = "bash"
+mode = "command"
+script = '''echo keep > 'a\ b*'; echo new > a\ b*; cat 'a\ b*' 'a b*''''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n"
+stderr_exact = ""
+
+[[case]]
+id = "redirection.posix-class-before-literal-brace"
+class = "dogesh"
+mode = "command"
+script = '''echo keep > \\; echo new > [[:digit:]{]; cat \\; touch 1 '{'; printf '[%s]\n' [[:digit:]{]'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\n[1]\n[{]\n"
+stderr_exact = ""
+
+[[case]]
+id = "redirection.unknown-posix-class-before-literal-brace"
+class = "dogesh"
+mode = "command"
+script = '''echo keep > \\; echo new > [[:word:]{]; cat \\'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\n"
+stderr_exact = ""
+
+[[case]]
+id = "redirection.named-alpha-class-selects-unicode-target"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > '[[:alpha:]]'
+echo old > あ
+echo new > [[:alpha:]]
+cat '[[:alpha:]]' あ
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n"
+stderr_exact = ""
+files = [
+  { path = "[[:alpha:]]", content_exact = "keep\n" },
+  { path = "あ", content_exact = "new\n" },
+]
+
+[[case]]
+id = "redirection.named-lower-class-selects-unicode-target"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > '[[:lower:]]'
+echo old > é
+echo new > [[:lower:]]
+cat '[[:lower:]]' é
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n"
+stderr_exact = ""
+files = [
+  { path = "[[:lower:]]", content_exact = "keep\n" },
+  { path = "é", content_exact = "new\n" },
+]
+
+[[case]]
+id = "redirection.tilde-with-quoted-suffix"
+class = "bash"
+mode = "command"
+script = '''
+HOME=vic; echo keep > victim; echo old > '~tim'
+echo new > ~"tim"; cat victim '~tim'
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "keep\nnew\n"
+stderr_exact = ""
+
+# A successful open does not imply a successful write. Make stdout read-only
+# without relying on a particular platform's disk-full device.
+[[case]]
+id = "redirection.out-write-error-prevents-history-clear"
+class = "dogesh"
+mode = "command"
+script = '''
+echo payload |>
+out 1</dev/null && out --clear || echo SHOW:$?
+out --list 1</dev/null || echo LIST:$?
+out --list > saved && echo SAVED
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["SHOW:1", "LIST:1", "SAVED"]
+stdout_not_contains = ["Cleared"]
+stderr_contains = ["out: write error"]
+files = [{ path = "saved", content_contains = ["payload"] }]
+
+[[case]]
+id = "redirection.blocks-write-error-gates-clear"
+class = "dogesh"
+mode = "command"
+script = "blocks list --json 1</dev/null && blocks clear || echo BLOCKS:$?; blocks list --json"
+
+[case.expect]
+status = 0
+stdout_exact = "BLOCKS:1\n[]\n"
+stderr_contains = ["blocks: write error"]
+
+[[case]]
+id = "redirection.dirs-write-error-preserves-stack"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir sub && pushd sub > /dev/null
+dirs -v 1</dev/null && dirs -c || echo VERBOSE:$?
+dirs -p 1</dev/null || echo LINES:$?
+dirs 1</dev/null 2>&1 || echo SINGLE:$?
+popd > /dev/null && echo RESTORED
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "VERBOSE:1\nLINES:1\nSINGLE:1\nRESTORED\n"
+stderr_contains = ["dirs: write error"]
+
+[[case]]
+id = "redirection.json-report-write-errors-stop-followup"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir .git
+task --json --source npm 1</dev/null && echo unexpected || echo EMPTY:$?
+echo '{"scripts":{"test":"unused"}}' > package.json
+task --json --source npm 1</dev/null && echo unexpected || echo TASK:$?
+pm status --json 1</dev/null && echo unexpected || echo PM:$?
+doctor display --json 1</dev/null && echo unexpected || echo DOCTOR:$?
+timing --json 1</dev/null && timing --clear || echo TIMING:$?
+timing --slow 1</dev/null 2>&1 || echo TEXT:$?
+task --json --source npm > tasks && echo SAVED
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "EMPTY:1\nTASK:1\nPM:1\nDOCTOR:1\nTIMING:1\nTEXT:1\nSAVED\n"
+stderr_contains = ["task: write error", "pm status error:", "doctor: write error", "timing: write error"]
+files = [{ path = "tasks", content_contains = ["npm:test"] }]
+
+[[case]]
+id = "redirection.timing-failed-read-preserves-original"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir -p "$XDG_DATA_HOME/dogesh"
+echo broken > "$XDG_DATA_HOME/dogesh/timing.json"
+timing --json > backup && timing --clear || echo READ:$?
+cat "$XDG_DATA_HOME/dogesh/timing.json"
+doctor performance > diagnosis
+timing --clear > /dev/null && timing --json > reset && echo RESET
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "READ:1\nbroken\nRESET\n"
+stderr_contains = ["timing: failed to read"]
+files = [
+    { path = "backup", content_exact = "" },
+    { path = "diagnosis", content_contains = ["warn timing unreadable"], content_not_contains = ["timing missing"] },
+    { path = "reset", content_contains = ["summary"] }
+]
+
+[[case]]
+id = "redirection.timing-inaccessible-parent-is-not-missing"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir -p "$XDG_DATA_HOME/dogesh"
+mv "$XDG_DATA_HOME/dogesh" "$XDG_DATA_HOME/previous"
+echo blocked > "$XDG_DATA_HOME/dogesh"
+timing --json > backup || echo READ:$?
+doctor performance > diagnosis
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "READ:1\n"
+stderr_contains = ["timing: failed to read"]
+files = [
+    { path = "backup", content_exact = "" },
+    { path = "diagnosis", content_contains = ["warn timing unreadable"], content_not_contains = ["timing missing"] }
+]
+
+[[case]]
+id = "redirection.dmv-failed-preview-stops-real-rename"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > a.txt
+dmv -n '(*).txt' '$1.bak' 1</dev/null && dmv '(*).txt' '$1.bak' || echo PREVIEW:$?
+dmv -n '(*).missing' '$1.bak' 1</dev/null || echo EMPTY:$?
+dmv -v '(*).txt' '$1.bak' 1</dev/null || echo VERBOSE:$?
+dmv -n '(*).txt' '$1.bak' > preview && echo SAVED
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "PREVIEW:1\nEMPTY:1\nVERBOSE:1\nSAVED\n"
+stderr_contains = ["dmv: write error"]
+files = [
+  { path = "a.txt", content_exact = "keep\n" },
+  { path = "a.bak", exists = false },
+  { path = "preview", content_contains = ["a.txt", "a.bak", "Would rename 1 files"] },
+]
+
+[[case]]
+id = "redirection.saved-command-write-errors-prevent-removal"
+class = "dogesh"
+mode = "command"
+script = '''
+bookmark list 1</dev/null || echo EMPTY_B:$?
+snippet list 1</dev/null || echo EMPTY_S:$?
+bookmark add b 'echo hello' > /dev/null
+snippet add s 'echo world' > /dev/null
+bookmark list 1</dev/null || echo LIST_B:$?
+snippet list 1</dev/null || echo LIST_S:$?
+bookmark b 1</dev/null && bookmark remove b || echo SHOW_B:$?
+snippet s 1</dev/null && snippet remove s || echo SHOW_S:$?
+bookmark b > saved_b && snippet s > saved_s
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "EMPTY_B:1\nEMPTY_S:1\nLIST_B:1\nLIST_S:1\nSHOW_B:1\nSHOW_S:1\n"
+stderr_contains = ["bookmark: write error", "snippet: write error"]
+files = [
+  { path = "saved_b", content_contains = ["Name: b", "Command: echo hello", "Uses: 0"] },
+  { path = "saved_s", content_contains = ["Name: s", "Command: echo world", "Uses: 0"] },
+]
+
+[[case]]
+id = "redirection.set-options-failed-save-keeps-pipefail"
+class = "dogesh"
+mode = "command"
+script = '''
+set -o pipefail
+set +o 1</dev/null && set +o pipefail || echo SAVE:$?
+set -o 1</dev/null || echo LIST:$?
+set +o
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "SAVE:1\nLIST:1\nset -o pipefail\n"
+stderr_contains = ["set: write error"]

@@ -13,15 +13,30 @@ use anyhow::Result;
 use chrono::Local;
 use parking_lot::Mutex as ParkingMutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, OnceLock};
 use std::thread;
+
+pub(crate) const COMMAND_HISTORY_NAME: &str = "dsh_cmd_history";
+
+fn history_command_filter(has_disposition: bool) -> &'static str {
+    if has_disposition {
+        "COALESCE(is_command, dogesh_history_command(command))"
+    } else {
+        "dogesh_history_command(command)"
+    }
+}
 
 const LEDGER_RETENTION_SECONDS: i64 = 90 * 24 * 60 * 60;
 const LEDGER_MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const LEDGER_MAX_EVENTS: i64 = 10_000;
 
+mod batch;
+mod writer_snapshot;
+use writer_snapshot::WriterSnapshot;
+mod fish_import;
+mod merge;
 mod navigation;
 mod persist;
 mod picker_metadata;
@@ -159,21 +174,22 @@ pub struct CommandEvent {
 
 /// Message types for background history writer.
 enum HistoryMsg {
+    /// Wait for previously submitted messages.
+    Flush(Sender<()>),
     WriteBatch {
-        entries: Vec<(String, i64)>,
+        entries: Arc<[(String, i64)]>,
         context: Option<String>,
-        persistence_id: u64,
-        commands: Vec<String>,
+        ack: Arc<HistoryPersistAck>,
     },
     RecordOutcome {
         command: String,
         context: Option<String>,
         metadata: HistoryMetadata,
-        persistence_id: u64,
+        ack: Arc<HistoryPersistAck>,
     },
     Reload {
         base_revision: u64,
-        pending_entries: Vec<Entry>,
+        pending_entries: Vec<PendingHistoryEntry>,
         complete: CommandHistoryReloadCallback,
     },
 }
@@ -182,7 +198,14 @@ enum HistoryMsg {
 struct HistoryPersistAck {
     persistence_id: u64,
     commands: Vec<String>,
-    result: Result<(), String>,
+    entries: Option<Arc<[(String, i64)]>>,
+    result: OnceLock<Result<(), String>>,
+}
+
+#[derive(Debug, Clone)]
+struct FailedOccurrences {
+    count: i64,
+    latest: (i64, u64, usize),
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +214,9 @@ struct PendingHistoryEntry {
     first_persistence_id: u64,
     // One obligation per command occurrence sent to persistence, not per snapshot.
     unconfirmed_operations: usize,
+    // Most recent occurrence in (timestamp, batch, input position) order.
+    // Metadata-only outcomes and imports of older rows do not promote a command.
+    last_occurrence: Option<(i64, u64, usize)>,
     entry: Entry,
 }
 
@@ -247,6 +273,9 @@ pub struct HistoryQuery {
     pub text: Option<String>,
     pub scope: HistoryScope,
     pub status: HistoryStatusFilter,
+    /// Inclusive Unix seconds, resolved once when the search starts.
+    pub time_range: Option<std::ops::RangeInclusive<i64>>,
+    pub exit_code: Option<i32>,
     pub min_duration_ms: Option<u64>,
     pub limit: Option<usize>,
     pub current_cwd: Option<String>,
@@ -267,6 +296,7 @@ pub struct EntryMatcher<'q> {
 struct MatchFields<'a> {
     command: &'a str,
     normalized: Option<&'a str>,
+    when: i64,
     exit_code: Option<i32>,
     duration_ms: Option<u64>,
     cwd: Option<&'a str>,
@@ -288,6 +318,7 @@ impl<'q> EntryMatcher<'q> {
         self.matches_fields(MatchFields {
             command: &entry.entry,
             normalized: normalized_entry,
+            when: entry.when,
             exit_code: entry.exit_code,
             duration_ms: entry.duration_ms,
             cwd: entry.cwd.as_deref(),
@@ -300,6 +331,7 @@ impl<'q> EntryMatcher<'q> {
         self.matches_fields(MatchFields {
             command: &event.command,
             normalized: None,
+            when: event.started_at,
             exit_code: event.exit_code,
             duration_ms: event.duration_ms,
             cwd: event.cwd.as_deref(),
@@ -309,6 +341,17 @@ impl<'q> EntryMatcher<'q> {
     }
 
     fn matches_fields(&self, entry: MatchFields<'_>) -> bool {
+        if let Some(range) = &self.query.time_range
+            && !range.contains(&entry.when)
+        {
+            return false;
+        }
+        if let Some(code) = self.query.exit_code
+            && entry.exit_code != Some(code)
+        {
+            return false;
+        }
+
         if let Some(text) = &self.normalized_text {
             let contains_text = match entry.normalized {
                 Some(normalized) => normalized.contains(text.as_str()),
@@ -363,7 +406,7 @@ impl<'q> EntryMatcher<'q> {
 }
 
 #[derive(Debug, Clone)]
-enum StartupHistoryWrite {
+enum HistoryWrite {
     Batch {
         entries: Vec<(String, i64)>,
         context: Option<String>,
@@ -400,10 +443,16 @@ pub struct History {
     /// Entries whose most recent SQLite write has not been acknowledged yet.
     /// Only this small delta is copied into a background reload request.
     pending_persistence: HashMap<String, PendingHistoryEntry>,
-    persist_ack_rx: Option<Arc<ParkingMutex<Receiver<HistoryPersistAck>>>>,
+    /// Occurrences remaining in memory after a failed transaction.
+    failed_occurrences: HashMap<String, FailedOccurrences>,
+    writer_snapshot: Option<WriterSnapshot>,
+    /// Each clone observes submitted writes independently. A receipt is settled once.
+    pending_receipts: VecDeque<Arc<HistoryPersistAck>>,
     next_persistence_id: u64,
+    /// Receipts for explicitly importing into a memory-only history.
+    memory_fish_imports: HashMap<[u8; 32], i64>,
     /// Ordered writes made before startup attaches the persistence owner.
-    startup_writes: Option<Vec<StartupHistoryWrite>>,
+    startup_writes: Option<Vec<HistoryWrite>>,
 }
 
 impl Default for History {
@@ -426,8 +475,11 @@ impl History {
             normalized_entries: Vec::new(),
             revision: 0,
             pending_persistence: HashMap::new(),
-            persist_ack_rx: None,
+            failed_occurrences: HashMap::new(),
+            pending_receipts: VecDeque::new(),
+            writer_snapshot: None,
             next_persistence_id: 0,
+            memory_fish_imports: HashMap::new(),
             startup_writes: None,
         }
     }
@@ -442,25 +494,33 @@ impl History {
 
     /// Create a history instance from a database file.
     pub fn from_file(name: &str) -> Result<Self> {
-        let file_path = environment::get_data_file(format!("{}.db", name).as_str())?;
-
-        let db = Db::new(file_path)?;
-
-        Ok(History {
-            db: Some(db),
-            histories: Vec::new(),
-            size: 10000,
-            current_index: 0,
-            search_word: None,
-            sender: None,
-            recent_cache: Vec::with_capacity(100),
-            normalized_entries: Vec::new(),
-            revision: 0,
-            pending_persistence: HashMap::new(),
-            persist_ack_rx: None,
-            next_persistence_id: 0,
-            startup_writes: None,
+        let file_path = environment::get_data_file(&format!("{name}.db"))?;
+        Ok(Self {
+            db: Some(Db::new(file_path)?),
+            ..Self::new()
         })
+    }
+
+    /// Open a short-lived snapshot for a one-shot history query.
+    pub(crate) fn open_saved() -> Result<Self> {
+        use anyhow::Context as _;
+
+        let path = xdg::BaseDirectories::with_prefix(crate::shell::APP_NAME)
+            .get_data_home()
+            .context("cannot resolve the history data directory")?
+            .join(format!("{COMMAND_HISTORY_NAME}.db"));
+        match path.symlink_metadata() {
+            Ok(_) => {
+                let db = Db::open_read_only(&path)
+                    .with_context(|| format!("cannot open history database {}", path.display()))?;
+                Ok(Self {
+                    db: Some(db),
+                    ..Self::new()
+                })
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::new()),
+            Err(err) => Err(err).with_context(|| format!("cannot access {}", path.display())),
+        }
     }
 }
 

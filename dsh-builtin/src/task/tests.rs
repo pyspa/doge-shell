@@ -45,6 +45,77 @@ fn test_detect_package_json() {
 }
 
 #[test]
+fn package_script_names_remain_one_argument() {
+    for (marker, manager) in [
+        ("package-lock.json", "npm"),
+        ("yarn.lock", "yarn"),
+        ("pnpm-lock.yaml", "pnpm"),
+        ("bun.lockb", "bun"),
+    ] {
+        let dir = tempdir().unwrap();
+        File::create(dir.path().join(marker)).unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{"scripts":{"build all":"true","team's build":"true","lint:fix":"true"}}"#,
+        )
+        .unwrap();
+        let tasks =
+            list_tasks_in_dir_for_sources(dir.path(), &[manager], &empty_runtime()).unwrap();
+        for (name, quoted) in [
+            ("build all", "'build all'"),
+            ("team's build", r"'team'\''s build'"),
+            ("lint:fix", "lint:fix"),
+        ] {
+            let task = tasks.iter().find(|t| t.name == name).unwrap();
+            assert_eq!(task.id, format!("{manager}:{name}"));
+            assert_eq!(task.command, format!("{manager} run {quoted}"));
+        }
+    }
+}
+
+#[test]
+fn deno_tasks_preserve_comment_markers_in_strings() {
+    for (file, config) in [
+        (
+            "deno.json",
+            r#"{"tasks":{"docs":"echo https://example.com /* literal */"}}"#,
+        ),
+        (
+            "deno.jsonc",
+            r#"{
+                // A real comment
+                "tasks": {
+                    "docs": "echo \"quoted\" https://example.com /* literal */",
+                    /* another comment */
+                },
+            }"#,
+        ),
+    ] {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join(file), config).unwrap();
+        let tasks = list_tasks_in_dir_for_sources(dir.path(), &["deno"], &empty_runtime()).unwrap();
+        assert!(
+            tasks.iter().any(|task| task.id == "deno:docs"),
+            "{file}: docs was not discovered"
+        );
+    }
+}
+
+#[test]
+fn deno_tasks_reject_malformed_jsonc() {
+    for config in [
+        r#"{"tasks":{"bad":"echo x",,}}"#,
+        r#"{"tasks":{"bad":"echo x"}/*comment"#,
+        r#"{"tasks":{"bad":tr/* comment */ue}}"#,
+    ] {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("deno.jsonc"), config).unwrap();
+        let tasks = list_tasks_in_dir_for_sources(dir.path(), &["deno"], &empty_runtime()).unwrap();
+        assert!(tasks.is_empty(), "accepted invalid JSONC: {config}");
+    }
+}
+
+#[test]
 fn test_detect_cargo_toml() {
     let dir = tempdir().unwrap();
     File::create(dir.path().join("Cargo.toml")).unwrap();
@@ -405,6 +476,35 @@ fn filtered_tasks_for_request_supports_known_source_qualifier() {
 }
 
 #[test]
+fn empty_discovery_fails_named_runs_but_allows_listing() {
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let mut proxy = TestShellProxy {
+        current_dir: dir.path().to_owned(),
+        ..TestShellProxy::default()
+    };
+    let pid = nix::unistd::getpid();
+    let ctx = Context::new_safe(pid, pid, false);
+    for (args, code) in [
+        ("task absent", 1),
+        ("task --source cargo absent", 1),
+        ("task cargo:absent", 1),
+        ("task", 0),
+        ("task --list absent", 0),
+        ("task --json", 0),
+        ("task --source cargo --json absent", 0),
+    ] {
+        let argv = args.split_whitespace().map(str::to_string).collect();
+        assert_eq!(
+            command(&ctx, argv, &mut proxy),
+            ExitStatus::ExitedWith(code),
+            "{args}"
+        );
+    }
+    assert!(proxy.dispatched.is_empty());
+}
+
+#[test]
 fn command_dispatches_selected_task_through_shell_without_duplicate_sh() {
     let dir = tempdir().unwrap();
     File::create(dir.path().join("Cargo.toml")).unwrap();
@@ -426,7 +526,7 @@ fn command_dispatches_selected_task_through_shell_without_duplicate_sh() {
     assert_eq!(
         proxy.dispatched,
         vec![(
-            "sh".to_string(),
+            "/bin/sh".to_string(),
             vec![
                 "-c".to_string(),
                 format!(
@@ -441,6 +541,10 @@ fn command_dispatches_selected_task_through_shell_without_duplicate_sh() {
 #[test]
 fn forwards_arguments_after_separator_with_shell_quoting() {
     let task = Task::test("npm", "test", "npm run test");
+    assert_eq!(
+        task_execution_command(&task, &["--".into(), "".into()]),
+        "cd /tmp && npm run test -- ''"
+    );
     assert_eq!(
         task_execution_command(&task, &["--watch".to_string(), "two words".to_string()]),
         "cd /tmp && npm run test -- --watch 'two words'"

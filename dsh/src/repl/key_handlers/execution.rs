@@ -1,3 +1,4 @@
+//! Submit the interactive command, track its outcome, and handle interrupt and EOF.
 use super::super::handler::get_tmode_safe;
 use crate::command_timing;
 use crate::errors::display_user_error;
@@ -28,6 +29,44 @@ fn write_command_boundary(bytes: &[u8]) {
     }
 }
 
+fn needs_continuation(input: &str, foreground: bool) -> bool {
+    if crate::ai_task_input::classify(input).is_some() {
+        return false;
+    }
+    // Only foreground Enter interprets |! as a literal question.
+    let command = if foreground && input.contains("|!") {
+        crate::ai_task_input::output_pipe(input).map_or(input, |(left, _)| left)
+    } else {
+        input
+    };
+    crate::parser::is_incomplete_input(command)
+}
+
+/// Collect another physical line, or promote the complete logical command for submission.
+fn continue_incomplete_input(repl: &mut Repl<'_>, foreground: bool) -> bool {
+    let line = repl.input.as_str();
+    let command = repl.state.logical_input(line);
+    if needs_continuation(&command, foreground) {
+        repl.state.multiline_buffer.push_str(line);
+        repl.state.multiline_buffer.push('\n');
+        repl.input.clear();
+        repl.completion_ui.completion.clear();
+        repl.ai_ui.suggestion_manager.clear();
+
+        write_command_boundary(b"\r\n");
+        let mut renderer = TerminalRenderer::new();
+        repl.print_prompt(&mut renderer);
+        renderer.flush().ok();
+        return true;
+    }
+    if !repl.state.multiline_buffer.is_empty() {
+        repl.input
+            .prepend_continuation(&repl.state.multiline_buffer);
+        repl.state.multiline_buffer.clear();
+    }
+    false
+}
+
 /// Execute the current content of the input buffer.
 pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
     debug!(
@@ -35,34 +74,8 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
         repl.input.as_str()
     );
 
-    // Multiline Check
-    {
-        let current_input = repl.input.as_str().to_string();
-        let combined_input = if !repl.state.multiline_buffer.is_empty() {
-            format!("{}{}", repl.state.multiline_buffer, current_input)
-        } else {
-            current_input.clone()
-        };
-
-        if crate::ai_task_input::classify(&combined_input).is_none()
-            && crate::parser::is_incomplete_input(&combined_input)
-        {
-            repl.state.multiline_buffer.push_str(&current_input);
-            repl.state.multiline_buffer.push('\n');
-            repl.input.clear();
-            repl.completion_ui.completion.clear();
-            repl.ai_ui.suggestion_manager.clear();
-
-            write_command_boundary(b"\r\n");
-            let mut renderer = TerminalRenderer::new();
-            repl.print_prompt(&mut renderer);
-            renderer.flush().ok();
-            return Ok(());
-        } else if !repl.state.multiline_buffer.is_empty() {
-            // Complete!
-            repl.input.reset(combined_input);
-            repl.state.multiline_buffer.clear();
-        }
+    if continue_incomplete_input(repl, true) {
+        return Ok(());
     }
 
     let task_shortcut = crate::ai_task_input::classify(repl.input.as_str()).is_some();
@@ -106,26 +119,8 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
         return Ok(());
     }
 
-    // Handle abbreviation expansion on Enter if cursor is at end of a word
-    if !task_shortcut
-        && ai_watch_request.is_none()
-        && let Some(word) = repl.input.get_current_word_for_abbr()
-    {
-        let expansion = {
-            let environment = repl.shell.environment.read();
-            super::super::abbreviation::resolve(
-                repl.input.as_str(),
-                repl.input.cursor(),
-                &word,
-                &environment.variable_state.abbreviations,
-                &environment.variable_state.command_abbreviations,
-            )
-        };
-        if let Some(expansion) = expansion
-            && repl.input.replace_current_word(&expansion)
-        {
-            debug!("Abbreviation '{}' expanded to '{}'", word, expansion);
-        }
+    if !task_shortcut && ai_watch_request.is_none() {
+        super::super::abbreviation::expand(repl, "");
     }
 
     repl.input.completion.take();
@@ -181,9 +176,18 @@ pub(crate) async fn handle_execute(repl: &mut Repl<'_>) -> Result<()> {
             .set_size(columns, rows);
     }
 
-    // After command execution, show new prompt
+    // Consume only after queued commands finish. A later cd invalidates the draft.
+    let draft = repl
+        .shell
+        .resume_draft
+        .take()
+        .filter(|target| target.is_current());
     let mut renderer = TerminalRenderer::new();
     repl.print_prompt(&mut renderer);
+    if let Some(target) = draft {
+        repl.replace_logical_input(target.command);
+        repl.print_input(&mut renderer, true, false);
+    }
     renderer.flush().ok();
     Ok(())
 }
@@ -204,9 +208,11 @@ async fn execute_shell_command(
         .session_output_state
         .output_history
         .latest_id();
-    let cwd = std::env::current_dir()
-        .ok()
-        .map(|path| path.to_string_lossy().into_owned());
+    let cwd = std::env::current_dir().ok();
+    let worktree = cwd
+        .as_deref()
+        .and_then(crate::git_context::worktree_identity);
+    let cwd = cwd.map(|path| path.to_string_lossy().into_owned());
     let shell_tmode = match get_tmode_safe(&repl.terminal_ui.tmode) {
         Ok(tmode) => tmode,
         Err(e) => {
@@ -227,7 +233,9 @@ async fn execute_shell_command(
         }
     };
     let mut ctx = Context::new(repl.shell.pid, repl.shell.pgid, Some(shell_tmode), true);
-    let output_observer = Some(ObservedOutput::shared(COMMAND_BLOCK_MAX_OBSERVED_BYTES));
+    let is_command = crate::history::is_command_history_input(&input_str);
+    let output_observer =
+        is_command.then(|| ObservedOutput::shared(COMMAND_BLOCK_MAX_OBSERVED_BYTES));
     ctx.output_observer = output_observer.clone();
 
     write_terminal_control(&super::super::shell_integration::command_output_start(
@@ -255,69 +263,74 @@ async fn execute_shell_command(
         exit_code,
     ));
 
-    repl.completion_ui.cache.invalidate();
-
-    // Record command timing statistics
     let elapsed = start_time.elapsed();
-    if let Some(cmd_name) = command_timing::extract_command_name(&input_str) {
-        {
-            let mut timing = repl.services.command_timing.write();
-            timing.record(&cmd_name, exit_code, elapsed);
+    if is_command {
+        if let Some(cmd_name) = command_timing::extract_command_name(&input_str) {
+            {
+                let mut timing = repl.services.command_timing.write();
+                timing.record(&cmd_name, exit_code, elapsed);
+            }
+            repl.schedule_command_timing_save();
         }
-        repl.schedule_command_timing_save();
-    }
 
-    let output_entries = repl
-        .shell
-        .environment
-        .read()
-        .session_output_state
-        .output_history
-        .entries_after_id(output_start_id);
-    let observed_output = output_observer.as_ref().and_then(snapshot_observed_output);
-    let watched_output = observed_output
-        .as_ref()
-        .filter(|output| !output.is_empty())
-        .map(combined_observed_output)
-        .unwrap_or_else(|| combined_output(&output_entries));
+        let output_entries = repl
+            .shell
+            .environment
+            .read()
+            .session_output_state
+            .output_history
+            .entries_after_id(output_start_id);
+        let observed_output = output_observer.as_ref().and_then(snapshot_observed_output);
+        let watched_output = observed_output
+            .as_ref()
+            .filter(|output| !output.is_empty())
+            .map(combined_observed_output)
+            .unwrap_or_else(|| combined_output(&output_entries));
 
-    repl.shell
-        .record_history_outcome(&input_str, exit_code, elapsed, Some(&watched_output));
-
-    let watch_summary = if let Some(request) = ai_watch_request.as_ref() {
-        summarize_ai_watch(
-            repl,
-            request,
+        repl.shell.record_history_outcome_at(
             &input_str,
-            &watched_output,
             exit_code,
             elapsed,
-        )
-        .await
-    } else {
-        None
-    };
+            Some(&watched_output),
+            cwd.clone(),
+        );
 
-    let mut block = CommandBlock::new(
-        input_str.clone(),
-        cwd,
-        exit_code,
-        elapsed.as_millis() as u64,
-        &output_entries,
-        watch_summary,
-    );
-    if let Some(output) = observed_output.as_ref()
-        && !output.is_empty()
-    {
-        apply_observed_output_to_block(&mut block, output);
+        let watch_summary = if let Some(request) = ai_watch_request.as_ref() {
+            summarize_ai_watch(
+                repl,
+                request,
+                &input_str,
+                &watched_output,
+                exit_code,
+                elapsed,
+            )
+            .await
+        } else {
+            None
+        };
+
+        let mut block = CommandBlock::new(
+            input_str.clone(),
+            cwd,
+            exit_code,
+            elapsed.as_millis() as u64,
+            &output_entries,
+            watch_summary,
+        );
+        if let Some(output) = observed_output.as_ref()
+            && !output.is_empty()
+        {
+            apply_observed_output_to_block(&mut block, output);
+        }
+        block.timestamp = command_timestamp;
+        block.worktree = worktree;
+        repl.shell
+            .environment
+            .write()
+            .session_output_state
+            .command_blocks
+            .push(block);
     }
-    block.timestamp = command_timestamp;
-    repl.shell
-        .environment
-        .write()
-        .session_output_state
-        .command_blocks
-        .push(block);
 
     // Auto-Notify logic
     {
@@ -468,6 +481,10 @@ fn apply_observed_output_to_block(block: &mut CommandBlock, output: &ObservedOut
 
 /// Execute the current content of the input buffer in the background.
 pub(crate) async fn handle_execute_background(repl: &mut Repl<'_>) -> Result<()> {
+    if continue_incomplete_input(repl, false) {
+        return Ok(());
+    }
+    super::super::abbreviation::expand(repl, "");
     repl.input.completion.take();
     repl.stop_history_mode();
     print!("\r\n");
@@ -500,6 +517,7 @@ pub(crate) async fn handle_execute_background(repl: &mut Repl<'_>) -> Result<()>
             &input,
         ));
 
+        let cwd = crate::history::current_cwd();
         let exit_code = match repl.shell.eval_str(&mut ctx, input.clone(), true).await {
             Ok(code) => {
                 repl.state.last_status = code;
@@ -516,12 +534,11 @@ pub(crate) async fn handle_execute_background(repl: &mut Repl<'_>) -> Result<()>
             exit_code,
         ));
 
-        repl.completion_ui.cache.invalidate();
         repl.input.clear();
         repl.ai_ui.suggestion_manager.clear();
         let elapsed = start_time.elapsed();
         repl.shell
-            .record_history_outcome(&input, exit_code, elapsed, None);
+            .record_history_outcome_at(&input, exit_code, elapsed, None, cwd);
         repl.state.last_duration = Some(elapsed);
     }
 
@@ -553,6 +570,10 @@ pub(crate) fn handle_eof(repl: &mut Repl<'_>) -> Result<()> {
 ///
 /// Delegates to the `fg` builtin rather than reimplementing tcsetpgrp/SIGCONT.
 pub(crate) fn handle_resume_last_job(repl: &mut Repl<'_>) -> Result<()> {
+    // Named key bindings can invoke this action without the default key guard.
+    if !repl.input.is_empty() || !repl.state.multiline_buffer.is_empty() {
+        return Ok(());
+    }
     let Some(job_id) = repl
         .shell
         .wait_jobs
@@ -622,12 +643,19 @@ pub(crate) fn handle_interrupt(repl: &mut Repl<'_>) -> Result<()> {
         // 130 is the standard exit code for SIGINT
         write_terminal_control(&super::super::shell_integration::command_finished(130));
 
-        repl.print_prompt(&mut renderer);
-        renderer.flush().ok();
         repl.input.clear();
         repl.state.multiline_buffer.clear();
         repl.ai_ui.suggestion_manager.clear();
         repl.stop_history_mode();
+        repl.print_prompt(&mut renderer);
+        renderer.flush().ok();
         Ok(())
     }
+}
+
+#[test]
+fn ai_pipe_question_is_literal_for_continuation() {
+    assert!(!needs_continuation("echo ok |! what's this", true));
+    assert!(needs_continuation("echo 'open |! question", true));
+    assert!(needs_continuation("echo ok |! what's this", false));
 }

@@ -1,6 +1,6 @@
 use crate::completion::display::Candidate;
 use crate::completion::fuzzy::fuzzy_match_score;
-use crate::dirs::is_executable;
+use crate::environment::is_executable_file;
 use std::collections::{HashMap, HashSet};
 use std::fs::read_dir;
 use tracing::debug;
@@ -70,7 +70,7 @@ fn get_executables_into(
                     continue;
                 }
 
-                if is_executable(&entry) {
+                if is_executable_file(&entry.path()) {
                     local_candidates.push(file_name.to_string());
                 }
             }

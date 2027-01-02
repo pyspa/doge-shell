@@ -79,7 +79,13 @@ fn write_runbook(
         descriptions,
         ..Default::default()
     };
-    let markdown = crate::runbook::render_runbook(selected, &options);
+    let markdown = match crate::runbook::render_runbook(selected, &options) {
+        Ok(markdown) => markdown,
+        Err(err) => {
+            let _ = ctx.write_stderr(&format!("blocks: {err}"));
+            return ExitStatus::ExitedWith(1);
+        }
+    };
 
     match output {
         Some(path) => match std::fs::write(path, &markdown) {
@@ -95,10 +101,7 @@ fn write_runbook(
                 ExitStatus::ExitedWith(1)
             }
         },
-        None => {
-            let _ = ctx.write_stdout(&markdown);
-            ExitStatus::ExitedWith(0)
-        }
+        None => write_output(ctx, &markdown),
     }
 }
 pub(super) async fn export_blocks_ai(

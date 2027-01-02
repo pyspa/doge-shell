@@ -47,11 +47,21 @@ async fn check_resume(background: bool) {
         "true".into(),
         vec!["true".into()],
     )));
+    // FullProxy needs a real independent reader even when the test runner
+    // redirects stdin. Keep both ends alive through the entire stop/resume.
+    let scratch = super::Pty::new().unwrap();
+    let input = scratch.slave.try_clone().unwrap();
     STOP.set(true);
-    tokio::time::timeout(Duration::from_secs(3), owner.0.launch(&mut ctx, &mut shell))
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        owner.0.launch_with_input(&mut ctx, &mut shell, move || {
+            use std::os::fd::AsFd;
+            super::async_io::AsyncStdin::open_tty_from_fd(input.as_fd())
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(owner.0.pty_mode, Some(super::pty::PtyMode::FullProxy));
     assert!(matches!(
         owner.0.lifecycle_state(),

@@ -82,15 +82,24 @@ pub(super) fn remove_worktree_interactive(
         return ExitStatus::ExitedWith(0);
     }
 
-    // Single worktree - ask for confirmation
+    // With a single candidate there is no picker to accept or cancel.
+    // Never consume a line of a piped script as confirmation.
     if worktrees.len() == 1 {
         let worktree = &worktrees[0];
-        ctx.write_stdout(&format!(
-            "Remove worktree: {}? (This will delete the directory)",
-            worktree
-        ))
-        .ok();
-        return remove_worktree(ctx, proxy, worktree, force);
+        if !ctx.interactive || !ctx.foreground {
+            let _ = ctx.write_stderr("gwt: removal requires interactive confirmation");
+            return ExitStatus::ExitedWith(1);
+        }
+        let action = if force { "Force remove" } else { "Remove" };
+        let prompt = format!("{action} worktree {worktree}? This will delete the directory.");
+        return match proxy.confirm_action(&prompt) {
+            Ok(true) => remove_worktree(ctx, proxy, worktree, force),
+            Ok(false) => ExitStatus::ExitedWith(130),
+            Err(err) => {
+                let _ = ctx.write_stderr(&format!("gwt: confirmation failed: {err}"));
+                ExitStatus::ExitedWith(1)
+            }
+        };
     }
 
     // Multiple worktrees - use skim for selection
@@ -136,7 +145,7 @@ pub(super) fn remove_worktree_interactive(
 pub(super) fn get_linked_worktrees(proxy: &mut dyn ShellProxy) -> Result<Vec<String>, String> {
     let output = crate::runtime_spawn::runtime_command(proxy, "git")
         .map_err(|e| format!("failed to execute git: {e}"))?
-        .args(["worktree", "list", "--porcelain"])
+        .args(["worktree", "list", "--porcelain", "-z"])
         .output()
         .map_err(|e| format!("failed to execute git: {}", e))?;
 
@@ -145,41 +154,22 @@ pub(super) fn get_linked_worktrees(proxy: &mut dyn ShellProxy) -> Result<Vec<Str
         return Err(stderr.trim().to_string());
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut worktrees = Vec::new();
-    let mut current_worktree: Option<String> = None;
-    let mut is_main = false;
+    parse_linked_worktrees(&output.stdout)
+}
 
-    for line in stdout.lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
-            // Save previous worktree if it wasn't main
-            if let Some(wt) = current_worktree.take()
-                && !is_main
-            {
-                worktrees.push(wt);
-            }
-            current_worktree = Some(path.to_string());
-            is_main = false;
-        } else if line == "bare" {
-            is_main = true;
-        } else if line.starts_with("branch ") {
-            // This is a linked worktree with a branch
-        }
-    }
-
-    // Don't forget the last worktree
-    if let Some(wt) = current_worktree
-        && !is_main
-    {
-        worktrees.push(wt);
-    }
-
-    // Skip the first one (main worktree)
-    if !worktrees.is_empty() {
-        worktrees.remove(0);
-    }
-
-    Ok(worktrees)
+fn parse_linked_worktrees(stdout: &[u8]) -> Result<Vec<String>, String> {
+    // Git lists the main repository first even when it is bare. Skip
+    // that record exactly once and keep each linked path unquoted.
+    stdout
+        .split(|&byte| byte == 0)
+        .filter_map(|field| field.strip_prefix(b"worktree "))
+        .skip(1)
+        .map(|path| {
+            std::str::from_utf8(path)
+                .map(str::to_owned)
+                .map_err(|_| "linked worktree path is not valid UTF-8".to_string())
+        })
+        .collect()
 }
 
 /// Remove a single worktree
@@ -313,5 +303,90 @@ pub(super) fn open_editor(ctx: &Context, proxy: &mut dyn ShellProxy, path: &Path
                 .ok();
             ExitStatus::ExitedWith(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestShellProxy;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn only_the_first_worktree_is_skipped_for_normal_and_bare_repositories() {
+        for main in ["HEAD abc\0branch refs/heads/main", "bare"] {
+            let mut listing = format!("worktree /main\0{main}\0\0").into_bytes();
+            let mut expected = Vec::new();
+            for next in [None, Some("/one tree"), Some("/two\nlines")] {
+                if let Some(path) = next {
+                    listing.extend_from_slice(format!("worktree {path}\0HEAD abc\0").as_bytes());
+                    listing.extend_from_slice(b"branch refs/heads/topic-\xff\0\0");
+                    expected.push(path);
+                }
+                assert_eq!(
+                    parse_linked_worktrees(&listing).unwrap(),
+                    expected,
+                    "{main}"
+                );
+            }
+        }
+        assert!(
+            parse_linked_worktrees(b"worktree /main\0\0worktree /bad-\xff\0\0")
+                .unwrap_err()
+                .contains("UTF-8")
+        );
+    }
+
+    #[test]
+    fn single_worktree_requires_explicit_confirmation_even_with_force() {
+        let root = tempfile::tempdir().unwrap();
+        let git = root.path().join("git");
+        std::fs::write(
+            &git,
+            r#"#!/bin/sh
+case "$1 $2" in
+    "worktree list") [ "$4" = -z ] || exit 1; printf 'worktree /main\000\000worktree /one tree\000\000' ;;
+    "worktree remove") printf '%s\n' "$@" > requests ;;
+    *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let request = root.path().join("requests");
+        let pid = nix::unistd::getpid();
+        let mut ctx = Context::new_safe(pid, pid, true);
+        let mut proxy = TestShellProxy {
+            command_search_paths: vec![root.path().to_owned()],
+            current_dir: root.path().to_owned(),
+            ..Default::default()
+        };
+        ctx.interactive = true;
+        for force in [false, true] {
+            assert_eq!(
+                remove_worktree_interactive(&ctx, &mut proxy, force),
+                ExitStatus::ExitedWith(130)
+            );
+            assert!(!request.exists());
+        }
+        assert_eq!(proxy.confirm_calls, 2);
+        proxy.confirm_result = true;
+        ctx.interactive = false;
+        assert_eq!(
+            remove_worktree_interactive(&ctx, &mut proxy, true),
+            ExitStatus::ExitedWith(1)
+        );
+        assert!(!request.exists());
+        assert_eq!(proxy.confirm_calls, 2);
+        ctx.interactive = true;
+        assert_eq!(
+            remove_worktree_interactive(&ctx, &mut proxy, true),
+            ExitStatus::ExitedWith(0)
+        );
+        assert_eq!(proxy.confirm_calls, 3);
+        assert_eq!(
+            std::fs::read_to_string(request).unwrap(),
+            "worktree\nremove\n--force\n/one tree\n"
+        );
     }
 }

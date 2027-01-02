@@ -51,6 +51,45 @@ fn envrc_parser_only_collects_safe_forms() {
 }
 
 #[test]
+fn invalid_project_arguments_are_rejected_before_mutation() {
+    let _lock = crate::chatgpt::tool::execute::tests::env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let _home = ProcessEnvGuard::set("HOME", dir.path().to_str().unwrap());
+    let registry = get_config_path().unwrap();
+    assert!(registry.starts_with(dir.path()));
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let mut demo = Project::new("demo".into(), dir.path().to_owned());
+    demo.last_accessed = 1;
+    let before = serde_json::to_vec(&[demo]).unwrap();
+    fs::write(&registry, &before).unwrap();
+    let mut proxy = TestProxy::default();
+    for line in [
+        "pm rm demo --typo",
+        "pm remove demo extra",
+        "pm add . new extra",
+        "pm work demo extra",
+        "pm jump demo extra",
+        "pj demo extra",
+        "pm work",
+        "pm rm",
+    ] {
+        let (ctx, output) = observed_context();
+        let argv = line.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(
+            command(&ctx, argv, &mut proxy),
+            ExitStatus::ExitedWith(1),
+            "{line}"
+        );
+        assert!(
+            output.lock().unwrap().snapshot().stderr.contains("Usage:"),
+            "{line}"
+        );
+        assert_eq!(fs::read(&registry).unwrap(), before, "{line}");
+        assert!(proxy.changed_to.is_none());
+    }
+}
+
+#[test]
 fn project_name_from_path_falls_back_to_project() {
     assert_eq!(project_name_from_path(Path::new("/tmp/demo")), "demo");
     assert_eq!(project_name_from_path(Path::new("/")), "project");

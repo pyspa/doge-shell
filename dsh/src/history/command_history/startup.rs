@@ -2,31 +2,53 @@
 //! foreground writes, navigation, or the loaded background persistence owner.
 use super::*;
 
-impl StartupHistoryWrite {
-    fn into_message(self) -> HistoryMsg {
+impl HistoryWrite {
+    pub(super) fn into_message(self) -> (HistoryMsg, Arc<HistoryPersistAck>) {
         match self {
             Self::Batch {
                 entries,
                 context,
                 persistence_id,
                 commands,
-            } => HistoryMsg::WriteBatch {
-                entries,
-                context,
-                persistence_id,
-                commands,
-            },
+            } => {
+                let entries: Arc<[(String, i64)]> = entries.into();
+                let ack = Arc::new(HistoryPersistAck {
+                    persistence_id,
+                    commands,
+                    entries: Some(entries.clone()),
+                    result: OnceLock::new(),
+                });
+                (
+                    HistoryMsg::WriteBatch {
+                        entries,
+                        context,
+                        ack: ack.clone(),
+                    },
+                    ack,
+                )
+            }
             Self::Outcome {
                 command,
                 context,
                 metadata,
                 persistence_id,
-            } => HistoryMsg::RecordOutcome {
-                command,
-                context,
-                metadata,
-                persistence_id,
-            },
+            } => {
+                let ack = Arc::new(HistoryPersistAck {
+                    persistence_id,
+                    commands: vec![command.clone()],
+                    entries: None,
+                    result: OnceLock::new(),
+                });
+                (
+                    HistoryMsg::RecordOutcome {
+                        command,
+                        context,
+                        metadata,
+                        ack: ack.clone(),
+                    },
+                    ack,
+                )
+            }
         }
     }
 }
@@ -34,21 +56,22 @@ impl StartupHistoryWrite {
 impl History {
     /// The loader has already read SQLite and started its canonical writer.
     /// Only in-memory merge work and channel sends happen under the live lock.
-    pub(crate) fn install_startup_history(&mut self, loaded: &History, mut older: Vec<Entry>) {
+    pub(crate) fn install_startup_history(&mut self, loaded: History) {
         debug_assert!(self.db.is_none());
-        self.db = loaded.db.clone();
-        self.sender = loaded.sender.clone();
-        self.persist_ack_rx = loaded.persist_ack_rx.clone();
-        older.extend(loaded.histories.iter().cloned());
-        self.merge_startup_baseline(older);
+        self.db = loaded.db;
+        self.sender = loaded.sender;
+        self.writer_snapshot = loaded.writer_snapshot;
+        self.failed_occurrences = loaded.failed_occurrences;
+        self.pending_receipts = loaded.pending_receipts;
+        self.merge_startup_baseline(loaded.histories);
 
-        if let Some(sender) = &self.sender {
+        if self.sender.is_some() {
             let writes = self.startup_writes.take().unwrap_or_default();
             let mut writes = writes.into_iter();
             while let Some(write) = writes.next() {
                 // Preserve failed handoff state; successful messages belong to
                 // the writer and must never be replayed a second time.
-                if sender.send(write.clone().into_message()).is_err() {
+                if self.send_to_writer(write.clone()).is_err() {
                     self.startup_writes = Some(std::iter::once(write).chain(writes).collect());
                     tracing::warn!("startup history writer disconnected during handoff");
                     break;
@@ -64,41 +87,24 @@ impl History {
         self.startup_writes = None;
     }
 
-    /// Both snapshots predate foreground writes. Existing entries contain the
-    /// local delta, so add the database baseline exactly once, keeping all live
+    /// The snapshot predates foreground writes. Existing entries contain the
+    /// local delta, so add the database baseline exactly once, keeping the newest
     /// metadata. Merge the combined baseline once before any reload can apply.
     fn merge_startup_baseline(&mut self, entries: Vec<Entry>) {
         let selected = self
             .histories
             .get(self.current_index)
             .map(|entry| entry.entry.clone());
-        let mut baseline: HashMap<_, _> = entries
-            .into_iter()
-            .map(|entry| (entry.entry.clone(), entry))
-            .collect();
-        let mut merged = Vec::with_capacity(baseline.len() + self.histories.len());
-        for mut local in std::mem::take(&mut self.histories) {
-            if let Some(stored) = baseline.remove(&local.entry) {
-                local.count += stored.count;
-            }
-            merged.push(local);
-        }
-        merged.extend(baseline.into_values());
-        merged.sort_by(|left, right| {
-            left.when
-                .cmp(&right.when)
-                .then(left.entry.cmp(&right.entry))
-        });
-        self.histories = merged;
+        let local = std::mem::take(&mut self.histories);
+        self.histories = super::merge::merge_entries(
+            entries,
+            local
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| (index, entry, super::merge::CountMerge::Add)),
+        );
         self.rebuild_normalized_entries();
-        self.recent_cache = self
-            .histories
-            .iter()
-            .rev()
-            .take(100)
-            .map(|entry| entry.entry.clone())
-            .collect();
-        self.recent_cache.reverse();
+        self.recent_cache = Self::recent_commands(&self.histories);
         self.current_index = selected
             .and_then(|command| {
                 self.histories

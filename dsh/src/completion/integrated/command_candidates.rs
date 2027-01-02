@@ -1,6 +1,4 @@
-//! Completing the command position and the tokens that behave the same way
-//! whatever the command is (`$VAR`, `~user`), plus the one-level unwrap that
-//! lets `sudo pacman -R <TAB>` reach pacman's own completion.
+//! Command candidates, shell state snapshots and wrapper lookup.
 use super::*;
 use crate::completion::generator::SystemCommandCacheTicket;
 
@@ -40,7 +38,7 @@ impl IntegratedCompletionEngine {
             .then(|| self.runtime.clone())
     }
 
-    pub(super) fn current_cache_scope(&self, current_dir: &Path) -> u64 {
+    pub(super) fn current_cache_scope(&self, current_dir: &Path, max_results: usize) -> u64 {
         use std::hash::{Hash, Hasher};
         let environment = self.environment.read();
         let mut scope = std::collections::hash_map::DefaultHasher::new();
@@ -52,51 +50,19 @@ impl IntegratedCompletionEngine {
             crate::completion::generators::system::system_command_cache_revision().hash(&mut scope);
         }
         environment.lookup_variable("HOME").hash(&mut scope);
-        aliases::alias_signature(&environment.variable_state.alias).hash(&mut scope);
+        environment
+            .variable_state
+            .alias
+            .generation()
+            .hash(&mut scope);
         if !current_dir.is_absolute() {
             std::env::current_dir().ok().hash(&mut scope);
         }
         current_dir.hash(&mut scope);
+        // Snapshots contain the already truncated list and its display
+        // framework. A different limit can change both.
+        max_results.hash(&mut scope);
         scope.finish()
-    }
-
-    /// Collect candidates for "special" tokens that complete the same way
-    /// regardless of the command: environment/shell variable references
-    /// (`$VAR`, `${VAR`) and user-home references (`~user`). Returns `None`
-    /// when the current token is not one of these, so normal completion
-    /// proceeds unchanged.
-    pub(super) fn collect_special_token_candidates(
-        &self,
-        current_token: &str,
-    ) -> Option<Vec<EnhancedCandidate>> {
-        // Variables expand inside double quotes, but single-quoted variables
-        // and any quoted tilde are literal filenames.
-        let home_reference = current_token.starts_with('~');
-        let current_token = current_token.strip_prefix('"').unwrap_or(current_token);
-        let current_token = current_token.trim_end_matches(['"', '\'']);
-        if let Some(rest) = current_token.strip_prefix("${") {
-            // Still typing the name inside `${...}` (no closing brace / path yet).
-            if rest.contains('}') || rest.contains('/') {
-                return None;
-            }
-            return Some(self.variable_candidates(rest, |name| format!("${{{name}}}")));
-        }
-        if let Some(rest) = current_token.strip_prefix('$') {
-            // `$NAME`. A `/` means it is really a path after expansion, not a
-            // bare variable, so leave it to path completion.
-            if rest.contains('/') {
-                return None;
-            }
-            return Some(self.variable_candidates(rest, |name| format!("${name}")));
-        }
-        if home_reference && let Some(rest) = current_token.strip_prefix('~') {
-            // `~user`. Once a `/` appears it is a path under the home directory.
-            if rest.contains('/') {
-                return None;
-            }
-            return Some(tilde_user_candidates(rest));
-        }
-        None
     }
 
     /// Build variable-name candidates from the shell environment. Names come
@@ -108,24 +74,13 @@ impl IntegratedCompletionEngine {
         prefix: &str,
         format_value: impl Fn(&str) -> String,
     ) -> Vec<EnhancedCandidate> {
-        let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        {
-            let env = self.environment.read();
-            names.extend(env.variable_state.variables.keys().cloned());
-        }
-
+        let env = self.environment.read();
+        let mut names: Vec<_> = reference::matching_variable_names(&env, prefix).collect();
+        names.sort_unstable();
         names
             .into_iter()
-            .filter(|name| {
-                let mut chars = name.chars();
-                chars
-                    .next()
-                    .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-                    && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-                    && (prefix.is_empty() || name.starts_with(prefix))
-            })
             .map(|name| EnhancedCandidate {
-                text: format_value(&name),
+                text: format_value(name),
                 description: Some("environment variable".to_string()),
                 candidate_type: CandidateType::VariableReference,
                 priority: 140,
@@ -138,8 +93,6 @@ impl IntegratedCompletionEngine {
         request: &CompletionRequest,
         parsed_command_line: &parser::ParsedCommandLine,
     ) -> CandidateBatch {
-        let target = self.dynamic_provider_target(parsed_command_line);
-        let parsed_command_line = target.as_ref();
         if parsed_command_line.completion_context == parser::CompletionContext::Command {
             debug!("No completion context found - skipping JSON completion");
             return CandidateBatch::empty();
@@ -151,6 +104,7 @@ impl IntegratedCompletionEngine {
             self.runtime_completion_snapshot(request.current_dir);
         let db_lock = self.command_completion.lock();
 
+        let filesystem = filesystem.for_cursor(parsed_command_line);
         let completion_generator = CompletionGenerator::with_runtime_environment_ticket(
             &db_lock,
             &environment_names,
@@ -227,29 +181,16 @@ impl IntegratedCompletionEngine {
                     }
                 }
 
-                // Fallback if loading failed or returned nothing
-                let db_lock = self.command_completion.lock();
-                let completion_generator = CompletionGenerator::with_runtime_environment_ticket(
-                    &db_lock,
-                    &environment_names,
-                    system_command_ticket.clone(),
-                )
-                .with_filesystem_context(&filesystem)
-                .with_background_refresh(self.path_refresh_runtime());
-                if let Ok(candidates) = completion_generator
-                    .generate_fallback_candidates(&parsed_command_line.current_token)
-                {
-                    let enhanced_candidates = candidates
-                        .into_iter()
-                        .map(|c| self.convert_to_enhanced_candidate(c))
-                        .collect();
-                    CandidateBatch::inclusive_with_framework(
-                        enhanced_candidates,
-                        CompletionFrameworkKind::Skim,
-                    )
-                } else {
-                    CandidateBatch::empty()
+                if self.generic_completion(parsed_command_line) != GenericCompletion::Files {
+                    return CandidateBatch::empty();
                 }
+                CandidateBatch::inclusive_with_framework(
+                    self.file_candidates_for_token(
+                        &parsed_command_line.current_token,
+                        request.current_dir,
+                    ),
+                    CompletionFrameworkKind::Inline,
+                )
             }
             Err(e) => {
                 warn!("Failed to generate JSON completion candidates: {}", e);
@@ -259,8 +200,8 @@ impl IntegratedCompletionEngine {
     }
 
     /// Peel off one `CommandWithArgs` wrapper (`sudo`, `env`, `nice`, ...) and
-    /// return the wrapped command line, or `None` when there is nothing to
-    /// unwrap.
+    /// return the wrapped command line and its word index in the outer
+    /// source, when available.
     ///
     /// `self.command_completion` is a non-reentrant mutex and
     /// `ensure_command_completion_loaded` takes it, so both loads happen with
@@ -268,27 +209,30 @@ impl IntegratedCompletionEngine {
     pub(super) fn unwrap_command_with_args_once(
         &self,
         parsed: &parser::ParsedCommandLine,
-    ) -> Option<parser::ParsedCommandLine> {
+    ) -> Option<(parser::ParsedCommandLine, Option<usize>)> {
         self.ensure_command_completion_loaded(&parsed.command);
 
-        let mut inner = {
+        let (mut inner, command_word) = {
             let db_lock = self.command_completion.lock();
             let corrector = ContextCorrector::new(&db_lock);
             let (cmd_index, cmd_name) = corrector.find_command_with_args_arg(parsed)?;
-            let follows = if let Some(source) = &parsed.source {
-                corrector
-                    .argument_raw_index(parsed, cmd_index)
-                    .is_some_and(|raw_index| {
-                        let offset = source.words.len().saturating_sub(parsed.raw_args.len());
-                        source.cursor_word > offset + raw_index
-                    })
+            let command_word = if let Some(source) = &parsed.source {
+                let offset = source.words.len().saturating_sub(parsed.raw_args.len());
+                let word = offset + corrector.argument_raw_index(parsed, cmd_index)?;
+                if source.cursor_word <= word {
+                    return None;
+                }
+                Some(word)
             } else {
-                cursor_follows_wrapped_command(parsed, &cmd_name)
+                if !cursor_follows_wrapped_command(parsed, &cmd_name) {
+                    return None;
+                }
+                None
             };
-            if !follows {
-                return None;
-            }
-            corrector.reparse_inner_command(parsed, cmd_index, cmd_name)
+            (
+                corrector.reparse_inner_command(parsed, cmd_index, cmd_name),
+                command_word,
+            )
         };
 
         // Check that the wrapper was consumed before normalization: an alias
@@ -302,6 +246,6 @@ impl IntegratedCompletionEngine {
         }
 
         self.normalize_parsed_command_line(&mut inner);
-        Some(inner)
+        Some((inner, command_word))
     }
 }

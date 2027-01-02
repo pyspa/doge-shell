@@ -1,6 +1,6 @@
 //! `ai-commit` / `aic`: a commit message for what is already staged.
 //!
-//! Three steps, in order: read the staged diff (bounded by `MAX_DIFF_CHARS`,
+//! Three steps, in order: read the staged diff (bounded by `MAX_DIFF_BYTES`,
 //! falling back to `--stat` plus an excerpt when it does not fit), ask the
 //! model for a Conventional Commits subject and body, then put it in front of
 //! the person as `y` / `n` / `e` before anything is committed.
@@ -91,7 +91,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     };
 
     let language = crate::chatgpt::response_language(proxy);
-    let mut message = match generate_commit_message(&client, &diff, model_override, language) {
+    let message = match generate_commit_message(&client, &diff, model_override, language) {
         Ok(m) => m,
         Err(e) => {
             ctx.write_stderr(&format!("ai-commit: failed to generate message: {}", e))
@@ -100,7 +100,15 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         }
     };
 
-    // 3. User Review Loop
+    confirm_commit(ctx, proxy, message, interactive_input::read_line)
+}
+
+fn confirm_commit(
+    ctx: &Context,
+    proxy: &mut dyn ShellProxy,
+    mut message: String,
+    mut read_line: impl FnMut(&Context, &mut String) -> io::Result<usize>,
+) -> ExitStatus {
     loop {
         ctx.write_stdout("\nGenerated Commit Message:").ok();
         ctx.write_stdout("----------------------------------------")
@@ -115,8 +123,13 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         let _ = io::stdout().flush();
 
         let mut input = String::new();
-        if interactive_input::read_line(ctx, &mut input).is_err() {
-            return ExitStatus::ExitedWith(1);
+        match read_line(ctx, &mut input) {
+            Ok(0) => {
+                ctx.write_stdout("Commit aborted.").ok();
+                return ExitStatus::ExitedWith(0);
+            }
+            Err(_) => return ExitStatus::ExitedWith(1),
+            Ok(_) => {}
         }
 
         match input.trim().to_lowercase().as_str() {
@@ -166,7 +179,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
 
 /// Diff bytes sent to the model. A large staged change used to be forwarded in
 /// full, which is unbounded input for a one-paragraph answer.
-const MAX_DIFF_CHARS: usize = 24_000;
+const MAX_DIFF_BYTES: usize = 24_000;
 
 fn run_git(
     proxy: &mut dyn ShellProxy,
@@ -195,22 +208,23 @@ fn get_staged_diff(
     cwd: Option<&std::path::Path>,
 ) -> Result<String, String> {
     let diff = run_git(proxy, &["diff", "--cached"], cwd)?;
-    if diff.len() <= MAX_DIFF_CHARS {
+    if diff.len() <= MAX_DIFF_BYTES {
         return Ok(diff);
     }
 
     // Too large to send whole: lead with the file-level summary so the model
     // still sees the shape of the change, then as much of the diff as fits.
     let stat = run_git(proxy, &["diff", "--cached", "--stat"], cwd).unwrap_or_default();
-    let budget = MAX_DIFF_CHARS.saturating_sub(stat.len());
-    let end = diff.floor_char_boundary(budget);
+    Ok(bounded_diff_excerpt(&stat, &diff))
+}
 
-    Ok(format!(
-        "Diff summary:\n{stat}\nDiff excerpt (truncated, {} of {} bytes):\n{}",
-        end,
-        diff.len(),
-        &diff[..end]
-    ))
+fn bounded_diff_excerpt(stat: &str, diff: &str) -> String {
+    const HEADER: &str = "Diff summary:\n";
+    let excerpt_header = format!("\nDiff excerpt (truncated from {} bytes):\n", diff.len());
+    let budget = MAX_DIFF_BYTES - HEADER.len() - excerpt_header.len();
+    let stat = &stat[..stat.floor_char_boundary(budget)];
+    let excerpt = &diff[..diff.floor_char_boundary(budget - stat.len())];
+    format!("{HEADER}{stat}{excerpt_header}{excerpt}")
 }
 
 fn generate_commit_message(
@@ -328,6 +342,22 @@ mod tests {
     }
 
     #[test]
+    fn eof_cancels_the_commit_after_a_blank_answer() {
+        use std::io::BufRead;
+        let pid = nix::unistd::getpid();
+        let ctx = Context::new_safe(pid, pid, false);
+        let mut input = &b"\n"[..];
+        let mut reads = 0;
+        let result = confirm_commit(&ctx, &mut test_proxy(), "test message".into(), |_, line| {
+            reads += 1;
+            assert!(reads <= 2, "retried after EOF");
+            input.read_line(line)
+        });
+        assert_eq!(reads, 2);
+        assert_eq!(result, ExitStatus::ExitedWith(0));
+    }
+
+    #[test]
     fn test_get_staged_diff_empty() {
         let temp_dir = setup_git_repo();
         let diff = get_staged_diff(&mut test_proxy(), Some(temp_dir.path())).unwrap();
@@ -354,6 +384,18 @@ mod tests {
         let diff = get_staged_diff(&mut test_proxy(), Some(path)).unwrap();
         assert!(diff.contains("hello world"));
         assert!(diff.contains("diff --git"));
+    }
+
+    #[test]
+    fn large_stats_and_utf8_excerpts_respect_the_complete_byte_limit() {
+        let diff = "界".repeat(MAX_DIFF_BYTES);
+        for stat in ["small stat".to_owned(), "界".repeat(MAX_DIFF_BYTES)] {
+            let message = bounded_diff_excerpt(&stat, &diff);
+            assert!(message.len() <= MAX_DIFF_BYTES);
+            assert!(message.starts_with("Diff summary:\n"));
+            assert!(message.contains("Diff excerpt (truncated"));
+            assert!(MAX_DIFF_BYTES - message.len() < "界".len());
+        }
     }
 
     #[test]

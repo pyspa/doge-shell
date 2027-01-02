@@ -41,6 +41,33 @@ fn ghost_selection_keeps_shortest_then_lexicographic_order() {
 }
 
 #[test]
+fn ghost_checks_eligibility_only_for_possible_winners() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["pa", "pblong", "pcm", "pd", "pe", "pf", "pglong"] {
+        std::fs::write(dir.path().join(name), "").unwrap();
+    }
+    path_completion_path_sync(dir.path().to_path_buf()).unwrap();
+    let input = dir.path().join("p").display().to_string();
+    let checked = std::cell::RefCell::new(Vec::new());
+    let winner = path_completion_prefix_strict_with_context(&input, None, |path| {
+        let name = Path::new(path).file_name().unwrap().to_str().unwrap();
+        checked.borrow_mut().push(name.to_owned());
+        !matches!(name, "pa" | "pd")
+    })
+    .unwrap();
+    assert_eq!(winner, Some(dir.path().join("pe").display().to_string()));
+    assert_eq!(checked.into_inner(), ["pa", "pblong", "pcm", "pd", "pe"]);
+
+    // A new keystroke can observe a permission change on the same listing.
+    let next = path_completion_prefix_strict_with_context(&input, None, |_| true).unwrap();
+    assert_eq!(next, Some(dir.path().join("pa").display().to_string()));
+    assert_eq!(
+        path_completion_prefix_strict_with_context(&input, None, |_| false).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn directory_scan_preserves_types_links_and_sorted_spelling() {
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();

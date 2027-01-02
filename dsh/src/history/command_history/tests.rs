@@ -140,7 +140,13 @@ fn reload_snapshot_imports_another_sessions_command() {
 
     let mut history = History::new();
     history.db = Some(db.clone());
-    let snapshot = History::load_reload_snapshot(&db, history.revision, Vec::new()).unwrap();
+    let snapshot = History::load_reload_snapshot(
+        &db,
+        history.revision,
+        Vec::new(),
+        &history.failed_occurrences,
+    )
+    .unwrap();
 
     assert_eq!(
         history.apply_reload_snapshot(snapshot),
@@ -155,7 +161,13 @@ fn stale_reload_snapshot_does_not_overwrite_local_append() {
     let db = crate::db::Db::new(dir.path().join("history.db")).unwrap();
     let mut history = History::new();
     history.db = Some(db.clone());
-    let snapshot = History::load_reload_snapshot(&db, history.revision, Vec::new()).unwrap();
+    let snapshot = History::load_reload_snapshot(
+        &db,
+        history.revision,
+        Vec::new(),
+        &history.failed_occurrences,
+    )
+    .unwrap();
 
     history.add_test_entry("local while loading");
 
@@ -175,7 +187,13 @@ fn reload_snapshot_is_discarded_during_navigation() {
     history
         .write_batch(vec![("git status".to_string(), 100)])
         .unwrap();
-    let snapshot = History::load_reload_snapshot(&db, history.revision, Vec::new()).unwrap();
+    let snapshot = History::load_reload_snapshot(
+        &db,
+        history.revision,
+        Vec::new(),
+        &history.failed_occurrences,
+    )
+    .unwrap();
     assert_eq!(history.back().as_deref(), Some("git status"));
 
     assert_eq!(
@@ -201,7 +219,21 @@ fn reload_snapshot_keeps_an_unpersisted_local_entry() {
         hostname: Some("local-host".to_string()),
     };
 
-    let snapshot = History::load_reload_snapshot(&db, 0, vec![local.clone()]).unwrap();
+    let mut history = History::new();
+    History::track_pending_entry(
+        &mut history.pending_persistence,
+        1,
+        &local,
+        1,
+        Some((local.when, 1, 0)),
+    );
+    let snapshot = History::load_reload_snapshot(
+        &db,
+        0,
+        history.pending_entries_snapshot(),
+        &history.failed_occurrences,
+    )
+    .unwrap();
 
     assert_eq!(snapshot.histories.len(), 1);
     let restored = &snapshot.histories[0];
@@ -221,21 +253,19 @@ fn failed_persistence_ack_keeps_the_local_reload_delta() {
         .get("keep after sqlite failure")
         .unwrap();
     let persistence_id = pending.persistence_id;
-    let (ack_tx, ack_rx) = mpsc::channel();
-    history.persist_ack_rx = Some(Arc::new(ParkingMutex::new(ack_rx)));
-    ack_tx
-        .send(HistoryPersistAck {
+    history
+        .pending_receipts
+        .push_back(Arc::new(HistoryPersistAck {
             persistence_id,
-            commands: vec!["keep after sqlite failure".to_string()],
-            result: Err("disk full".to_string()),
-        })
-        .unwrap();
-
+            commands: vec!["keep after sqlite failure".into()],
+            entries: None,
+            result: OnceLock::from(Err("disk full".to_string())),
+        }));
     history.drain_persistence_acks();
 
     let pending = history.pending_entries_snapshot();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].entry, "keep after sqlite failure");
+    assert_eq!(pending[0].entry.entry, "keep after sqlite failure");
 }
 
 fn sample_entry(
@@ -298,6 +328,7 @@ fn search_entries_filters_by_scope_status_and_query() {
         current_cwd: Some("/repo".to_string()),
         current_project: Some("/repo".to_string()),
         current_session_id: Some("session-a".to_string()),
+        ..Default::default()
     };
 
     let results = history.search_entries(&query);
@@ -486,6 +517,19 @@ fn history_navigation_uses_fish_smartcase_matching() {
     history.search_word = Some("Status".to_string());
     assert_eq!(history.back().as_deref(), Some("Git Status"));
     assert_eq!(history.back(), None);
+}
+
+#[test]
+fn history_navigation_restarts_at_the_newest_entry_without_a_filter() {
+    let mut history = History::new();
+    assert_eq!(history.forward(), None);
+    history
+        .write_batch(vec![("echo old".into(), 1), ("echo latest".into(), 2)])
+        .unwrap();
+    assert_eq!(history.back().as_deref(), Some("echo latest"));
+    assert_eq!(history.forward(), None);
+    assert!(history.at_end());
+    assert_eq!(history.back().as_deref(), Some("echo latest"));
 }
 
 #[test]

@@ -7,7 +7,7 @@
 //! silently rotting.
 //!
 //! Layering: this module only drives real `dogesh` children through
-//! [`super::process`] and compares plain values. It never models lifecycle
+//! [`common::process`] and compares plain values. It never models lifecycle
 //! states (Layer 2, proptest) and never asserts cross-process ownership
 //! (Layer 3, `resource_contract`).
 
@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::process::{DEFAULT_CASE_TIMEOUT, DshTestProcess, WaitError, spawn_dsh_unlocked};
+use crate::common;
+use common::process::{DEFAULT_CASE_TIMEOUT, DshTestProcess, WaitError, spawn_dsh_unlocked};
 
 /// Spec schema version this runner understands. Unknown versions are
 /// rejected rather than silently reinterpreted.
@@ -29,13 +30,13 @@ pub const CONTRACT_VERSION: u32 = 1;
 pub fn expand_tokens(script: &str) -> String {
     let mut out = script.to_string();
     for (token, path) in [
-        ("{{TRUE}}", super::true_path()),
-        ("{{FALSE}}", super::false_path()),
-        ("{{TR}}", super::tr_path()),
-        ("{{YES}}", super::yes_path()),
-        ("{{HEAD}}", super::head_path()),
-        ("{{SH}}", super::sh_path()),
-        ("{{KILL}}", super::kill_path()),
+        ("{{TRUE}}", common::true_path()),
+        ("{{FALSE}}", common::false_path()),
+        ("{{TR}}", common::tr_path()),
+        ("{{YES}}", common::yes_path()),
+        ("{{HEAD}}", common::head_path()),
+        ("{{SH}}", common::sh_path()),
+        ("{{KILL}}", common::kill_path()),
     ] {
         out = out.replace(token, path);
     }
@@ -354,9 +355,8 @@ pub fn run_case(case: &ContractCase) -> CaseResult {
 }
 
 fn run_case_script(case: &ContractCase, script: &str, timeout: Duration) -> ContractOutcome {
-    // The serial lock lives in `super` and is held for the whole case so
-    // contract files stay serialized against the legacy suite.
-    let _guard = super::serial_guard();
+    // Serialize child execution across spec files for the whole case.
+    let _guard = common::serial_guard();
     let process: DshTestProcess = match case.mode {
         ContractMode::Command => spawn_dsh_unlocked(["-c".to_string(), script.to_string()], None),
         ContractMode::Interactive => {

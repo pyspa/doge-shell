@@ -8,22 +8,105 @@ use crate::cli::{Cli, RunMode, SubCommand};
 use crate::environment::Environment;
 use crate::errors::display_user_error;
 use crate::lisp::Value;
+use crate::parser::check::{SHELL_WHITESPACE, ScriptInput};
 use crate::repl::Repl;
 use crate::shell::Shell;
 use crate::subcommands::{handle_completion_command, handle_import_command};
 use clap::Parser;
 use dsh_types::Context;
 use nix::unistd::isatty;
-use std::io::{self, BufRead, BufReader, Write};
-use std::os::fd::BorrowedFd;
-use std::os::unix::io::AsRawFd;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tracing::debug;
 
-pub async fn run_shell() -> ExitCode {
-    let cli = Cli::parse();
+pub(crate) fn check_input(file: &Path, command: Option<&[String]>) -> ExitCode {
+    let (label, source) = match command {
+        Some([script]) if file == Path::new("-") => ("-c".into(), Ok(script.clone())),
+        Some(_) => {
+            eprintln!("dogesh: use --check [FILE] or --check -c TEXT");
+            return ExitCode::from(2);
+        }
+        None if file == Path::new("-") => ("stdin".into(), io::read_to_string(io::stdin())),
+        None => (file.display().to_string(), std::fs::read_to_string(file)),
+    };
+    let source = match source {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("dogesh: {label}: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match crate::shell::parse::check_input(&source, command.is_some()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{label}:{err}");
+            ExitCode::from(2)
+        }
+    }
+}
 
+pub async fn run_shell() -> ExitCode {
+    run_with_cli(Invocation::from_cli(Cli::parse())).await
+}
+
+/// Resolve the session once so runtime sizing and shell startup agree even
+/// when a one-shot command or a re-exec helper inherits a terminal.
+pub(crate) struct Invocation {
+    cli: Cli,
+    run_mode: RunMode,
+    pub(crate) interactive_input: bool,
+}
+
+impl Invocation {
+    pub(crate) fn from_cli(cli: Cli) -> Self {
+        Self::new(cli, isatty(io::stdin().as_fd()).unwrap_or(false))
+    }
+
+    fn new(cli: Cli, stdin_is_tty: bool) -> Self {
+        let run_mode = RunMode::from_cli(&cli);
+        let interactive_input = stdin_is_tty
+            && cli.internal_exec_fd.is_none()
+            && cli.subcommand.is_none()
+            && run_mode.needs_interactive_services();
+        Self {
+            cli,
+            run_mode,
+            interactive_input,
+        }
+    }
+}
+
+/// A launcher can change cwd without updating PWD. Keep a valid logical
+/// path through symlinks, but never export a stale or lossy directory name.
+fn initialize_pwd(env: &mut Environment) {
+    use std::os::unix::fs::MetadataExt;
+
+    if let Some(pwd) = env.get_var("PWD")
+        && Path::new(&pwd).is_absolute()
+        && !pwd.split('/').any(|part| matches!(part, "." | ".."))
+        && let (Ok(inherited), Ok(actual)) = (std::fs::metadata(&pwd), std::fs::metadata("."))
+        && (inherited.dev(), inherited.ino()) == (actual.dev(), actual.ino())
+    {
+        return;
+    }
+    match std::env::current_dir()
+        .ok()
+        .and_then(|cwd| cwd.into_os_string().into_string().ok())
+    {
+        Some(pwd) => env.set_and_export_shell_var("PWD".into(), pwd),
+        None => env.unset_shell_var("PWD"),
+    }
+}
+
+pub(crate) async fn run_with_cli(invocation: Invocation) -> ExitCode {
+    let Invocation {
+        cli,
+        run_mode,
+        interactive_input,
+    } = invocation;
     // Internal re-exec helper (background builtins, isolated subshells).
     // Runs before everything: no config.lisp, no history, no MCP, no
     // notebook, no lifecycle activation. The helper is an execution detail
@@ -36,6 +119,10 @@ pub async fn run_shell() -> ExitCode {
             status: cli.internal_status_fd,
         };
         return crate::process::reexec::run_internal_helper(fds).await;
+    }
+
+    if let Some(file) = &cli.check {
+        return check_input(file, cli.command.as_deref());
     }
 
     // Handle subcommands
@@ -58,8 +145,8 @@ pub async fn run_shell() -> ExitCode {
         }
     }
 
-    let run_mode = RunMode::from_cli(&cli);
     let env = Environment::new();
+    initialize_pwd(&mut env.write());
     if let RunMode::Command {
         argv0, positional, ..
     }
@@ -67,18 +154,23 @@ pub async fn run_shell() -> ExitCode {
         argv0, positional, ..
     } = &run_mode
     {
-        env.write().invocation = crate::environment::InvocationParameters {
-            interactive: false,
-            argv0: argv0.clone(),
-            positional: positional.clone(),
-        };
+        let mut env = env.write();
+        env.invocation.argv0.clone_from(argv0);
+        env.invocation.positional.clone_from(positional);
     }
-    // RunMode is the invocation authority, even when a script inherits a TTY.
-    env.write().invocation.interactive = run_mode.needs_interactive_services();
+    env.write().invocation.interactive = interactive_input;
+    env.write().invocation.private = cli.private;
     let mut shell = Shell::new(env);
+    shell.reject_chat_shortcuts = !interactive_input && !cli.allow_chat;
+    shell.allow_saved_history_query = !cli.private && matches!(run_mode, RunMode::Command { .. });
     let mut startup_tasks = StartupBackgroundTasks::default();
 
-    if run_mode.needs_interactive_services() {
+    if cli.private && run_mode.needs_interactive_services() {
+        // Startup placeholders can query the saved database while loading.
+        // Use detached stores with no loader, writer, or Atuin dual writes.
+        shell.cmd_history = Some(Default::default());
+        shell.path_history = Some(Default::default());
+    } else if run_mode.needs_interactive_services() {
         // Initialize command history (Async)
         let cmd_history = std::sync::Arc::new(parking_lot::Mutex::new(
             crate::history::History::new_for_startup(),
@@ -86,10 +178,10 @@ pub async fn run_shell() -> ExitCode {
         shell.cmd_history = Some(cmd_history.clone());
 
         startup_tasks.push_loader(std::thread::spawn(move || {
-            match crate::history::History::from_file("dsh_cmd_history") {
+            match crate::history::History::from_file(crate::history::COMMAND_HISTORY_NAME) {
                 Ok(mut history) => {
-                    let older = prepare_command_history(&mut history, 1000, 9000);
-                    publish_command_history(&cmd_history, &history, older);
+                    prepare_command_history(&mut history);
+                    publish_command_history(&cmd_history, history);
                 }
                 Err(e) => {
                     fail_command_history_initialization(&cmd_history);
@@ -98,23 +190,35 @@ pub async fn run_shell() -> ExitCode {
             }
         }));
 
-        // Initialize directory history (Async)
+        // A short script can finish before a background load publishes its
+        // database. Bind the writer before the first cd in that case.
         let path_history = std::sync::Arc::new(parking_lot::Mutex::new(
-            crate::history::FrecencyHistory::new(),
+            crate::history::FrecencyHistory::new_for_startup(),
         ));
         shell.path_history = Some(path_history.clone());
 
-        startup_tasks.push_loader(std::thread::spawn(move || {
-            match crate::history::FrecencyHistory::from_file("dsh_directory_history") {
-                Ok(mut history) => {
-                    history.start_background_writer();
-                    *path_history.lock() = history;
-                }
-                Err(e) => {
-                    tracing::warn!("Failed to load directory history: {}", e);
-                }
+        let open_history = if interactive_input {
+            crate::history::FrecencyHistory::from_file
+        } else {
+            // Bind the database synchronously, but defer reading and sorting
+            // the saved paths until a script actually queries them.
+            crate::history::FrecencyHistory::for_script
+        };
+        let load_directory_history = move || match open_history("dsh_directory_history") {
+            Ok(mut history) => {
+                history.start_background_writer();
+                path_history.lock().install_startup_history(history);
             }
-        }));
+            Err(e) => {
+                path_history.lock().end_startup_initialization();
+                tracing::warn!("Failed to load directory history: {}", e);
+            }
+        };
+        if interactive_input {
+            startup_tasks.push_loader(std::thread::spawn(load_directory_history));
+        } else {
+            load_directory_history();
+        }
     }
 
     // Notebook setup remains independent from the execution mode for CLI
@@ -122,32 +226,35 @@ pub async fn run_shell() -> ExitCode {
     // historically opened the notebook before running the one-shot command.
     if let Some(notebook_path) = cli.notebook.as_deref() {
         if let Err(e) = shell.open_notebook(PathBuf::from(notebook_path)) {
-            tracing::error!("Failed to open notebook: {}", e);
-            eprintln!("Error opening notebook: {}", e);
-            // Decide whether to continue or exit. Continuing without notebook mode is safer but warning is needed.
-        } else {
-            println!("Notebook Mode Active.");
+            eprintln!("Error opening notebook {notebook_path}: {e:#}");
+            return ExitCode::FAILURE;
         }
+        println!("Notebook Mode Active.");
     }
 
     // Load config.lisp to initialize aliases, variables, and other settings
     // Enable startup mode to prevent blocking MCP server connections
     shell.environment.write().startup_mode = true;
-    if let Err(e) = shell.lisp_engine.borrow().run_config_lisp() {
-        // Only warn if it's not a "file not found" error (config.lisp is optional)
-        let err_str = e.to_string();
-        if !err_str.contains("No such file or directory") && !err_str.contains("config file") {
+    if !cli.no_config {
+        use dsh_builtin::effective_config::ConfigLoadStatus;
+        let engine = shell.lisp_engine.borrow();
+        if let Err(e) = engine.run_config_lisp()
+            && engine
+                .config_load_report()
+                .is_some_and(|report| report.status != ConfigLoadStatus::Missing)
+        {
             tracing::warn!("Failed to load config.lisp: {}", e);
-            eprintln!("Warning: Failed to load config.lisp: {}", e);
+            eprintln!("Warning: Failed to load config.lisp: {e:#}");
         }
     }
     // Disable startup mode
     shell.environment.write().startup_mode = false;
 
-    if run_mode.needs_interactive_services() {
-        // MCP connections and executable discovery are interactive services.
+    if run_mode.needs_interactive_services() && !cli.no_config {
         shell.reload_mcp_config();
+    }
 
+    if interactive_input {
         // Prewarm executable names in the background for command prefix search.
         // The ticket binds both disk and live scan results to the PATH snapshot
         // captured before the worker starts.
@@ -167,18 +274,14 @@ pub async fn run_shell() -> ExitCode {
     // Covers all three modes, including `-c`, which a `!` chat can reach.
     let _chat_jobs_shutdown = ChatJobsShutdown;
 
-    let code = match run_mode {
+    match run_mode {
         RunMode::LispInline(script) => execute_lisp(&mut shell, &mut ctx, &script).await,
         RunMode::LispFile { path, .. } => execute_lisp_file(&mut shell, &mut ctx, &path).await,
         RunMode::Command { command, .. } => execute_command(&mut shell, &mut ctx, &command).await,
-        RunMode::Interactive | RunMode::Notebook(_) => run_interactive(&mut shell, &mut ctx).await,
-    };
-    // Interactive / notebook normal exit likewise releases `>(...)`
-    // consumers without signal; command-mode already released its own, so
-    // this second call is a no-op there. Abnormal paths still reach `Drop`
-    // cleanup with ownership intact.
-    let _ = shell.detach_process_substitution_consumers_for_normal_exit();
-    code
+        RunMode::Interactive | RunMode::Notebook(_) => {
+            run_session(&mut shell, &mut ctx, interactive_input).await
+        }
+    }
 }
 
 /// Kills every managed `!` chat command when the shell leaves.
@@ -299,49 +402,54 @@ pub fn create_context_for_command(shell: &Shell) -> Context {
     }
 }
 
-pub async fn execute_command(shell: &mut Shell, _ctx: &mut Context, command: &str) -> ExitCode {
-    debug!("start shell");
-    shell.set_signals();
-
+fn initialize_script_ai(
+    shell: &Shell,
+    confirmation: Option<std::sync::Arc<dyn crate::ai_features::ConfirmationHandler>>,
+) {
     // Initialize AI service for non-interactive commands.
     //
     // The service always exists and follows the shared `ai_client` slot (see
     // `Repl::new`): a key exported mid-script still takes effect, and callers
     // keep asking `ai_configured()` / the slot rather than `is_some()`.
-    {
-        use std::sync::Arc;
+    use std::sync::Arc;
 
-        let env_handle = Arc::clone(&shell.environment);
-        let slot = env_handle.read().integration_state.ai_client.clone();
-        let shared = crate::ai_features::SharedChatClient::new(slot);
-        let mcp_manager = env_handle.read().integration_state.mcp_manager.clone();
-        let safety_level = env_handle.read().policy_state.safety_level.clone();
-        let policy = crate::ai_features::AgentPolicyHandles {
-            safety_level,
-            safety_guard: shell.safety_guard.clone(),
-            execute_allowlist: env_handle.read().policy_state.execute_allowlist.clone(),
-            agent_session_allowlist: env_handle
-                .read()
-                .policy_state
-                .agent_session_allowlist
-                .clone(),
-        };
-        let response_language = env_handle
+    let env_handle = Arc::clone(&shell.environment);
+    let slot = env_handle.read().integration_state.ai_client.clone();
+    let shared = crate::ai_features::SharedChatClient::new(slot);
+    let mcp_manager = env_handle.read().integration_state.mcp_manager.clone();
+    let safety_level = env_handle.read().policy_state.safety_level.clone();
+    let policy = crate::ai_features::AgentPolicyHandles {
+        safety_level,
+        safety_guard: shell.safety_guard.clone(),
+        execute_allowlist: env_handle.read().policy_state.execute_allowlist.clone(),
+        agent_session_allowlist: env_handle
             .read()
-            .integration_state
-            .response_language
-            .clone();
-        let chat_model = env_handle.read().integration_state.chat_model.clone();
-        let service = Arc::new(crate::ai_features::LiveAiService::new(
-            shared,
-            mcp_manager,
-            policy,
-            None,
-            response_language,
-            chat_model,
-        ));
-        shell.environment.write().integration_state.ai_service = Some(service);
-    }
+            .policy_state
+            .agent_session_allowlist
+            .clone(),
+    };
+    let response_language = env_handle
+        .read()
+        .integration_state
+        .response_language
+        .clone();
+    let chat_model = env_handle.read().integration_state.chat_model.clone();
+    let service = Arc::new(crate::ai_features::LiveAiService::new(
+        shared,
+        mcp_manager,
+        policy,
+        confirmation,
+        response_language,
+        chat_model,
+    ));
+    shell.environment.write().integration_state.ai_service = Some(service);
+}
+
+pub async fn execute_command(shell: &mut Shell, _ctx: &mut Context, command: &str) -> ExitCode {
+    debug!("start shell");
+    shell.set_signals();
+
+    initialize_script_ai(shell, None);
 
     // For command execution, we create a special context that doesn't require full TTY access
     // This avoids the /dev/tty access issue in test environments
@@ -351,7 +459,23 @@ pub async fn execute_command(shell: &mut Shell, _ctx: &mut Context, command: &st
     // Set appropriate context flags for non-interactive execution
     ctx.interactive = false;
 
+    let cwd = crate::history::current_cwd();
     let evaluated = shell.eval_str(&mut ctx, command.to_string(), false).await;
+    let status = match evaluated {
+        Ok(code) => {
+            shell.record_history_outcome_at(command, code, std::time::Duration::ZERO, None, cwd);
+            debug!("run command mode {:?} : {:?}", command, &code);
+            ExitCode::from(code.clamp(0, 255) as u8)
+        }
+        Err(err) => {
+            display_user_error(&err, true);
+            ExitCode::FAILURE
+        }
+    };
+    finish_noninteractive(shell, status)
+}
+
+fn finish_noninteractive(shell: &mut Shell, status: ExitCode) -> ExitCode {
     // Normal execution-environment exit: release `Active` known-async
     // ownership so background helpers outlive this process instead of being
     // waited on (the old exit drain) or killed (`Drop` safety cleanup).
@@ -370,17 +494,7 @@ pub async fn execute_command(shell: &mut Shell, _ctx: &mut Context, command: &st
         return ExitCode::FAILURE;
     }
     let _ = shell.detach_process_substitution_consumers_for_normal_exit();
-    match evaluated {
-        Ok(code) => {
-            shell.record_history_outcome(command, code, std::time::Duration::from_millis(0), None);
-            debug!("run command mode {:?} : {:?}", command, &code);
-            ExitCode::from(code.clamp(0, 255) as u8)
-        }
-        Err(err) => {
-            display_user_error(&err, true);
-            ExitCode::FAILURE
-        }
-    }
+    status
 }
 
 pub async fn execute_lisp(shell: &mut Shell, _ctx: &mut Context, lisp_script: &str) -> ExitCode {
@@ -439,6 +553,10 @@ pub async fn execute_lisp_file(shell: &mut Shell, _ctx: &mut Context, path: &Pat
 }
 
 pub async fn run_interactive(shell: &mut Shell, ctx: &mut Context) -> ExitCode {
+    run_session(shell, ctx, isatty(io::stdin().as_fd()).unwrap_or(false)).await
+}
+
+async fn run_session(shell: &mut Shell, ctx: &mut Context, interactive_input: bool) -> ExitCode {
     debug!("start shell");
     shell.set_signals();
     ctx.save_history = false;
@@ -471,104 +589,162 @@ pub async fn run_interactive(shell: &mut Shell, ctx: &mut Context) -> ExitCode {
     }
     let _lifecycle_shutdown = agent_lifecycle::ShutdownGuard::new(lifecycle);
 
+    // Scripts share session setup and exit semantics, but have no editor
+    // or prompt. Keep their existing confirmation policy and chpwd hooks.
+    if !interactive_input {
+        initialize_script_ai(
+            shell,
+            Some(crate::repl::confirmation::ReplConfirmationHandler::new()),
+        );
+        let status = run_piped(shell, ctx).await;
+        shell.save_directory_history();
+        return status;
+    }
+
     let mut repl = Repl::new(shell);
     if let Err(err) = repl.shell.eval_str(ctx, "cd .".to_string(), false).await {
         display_user_error(&err, true);
         return ExitCode::FAILURE;
     }
 
-    // Check if stdin is a terminal
-    if isatty(unsafe { BorrowedFd::borrow_raw(std::io::stdin().as_raw_fd()) }).unwrap_or(false) {
-        // Interactive mode
-        debug!("Running in interactive mode");
-        match repl.run_interactive().await {
-            Ok(()) => ExitCode::from(0),
-            Err(err) => {
-                // Don't display error message for normal exit
-                let err_str = err.to_string();
-                if err_str.contains("Shell terminated by double Ctrl+C")
-                    || err_str.contains("Normal exit")
-                    || err_str.contains("Exit by")
-                {
-                    debug!("Shell exiting normally: {}", err_str);
-                    ExitCode::from(0)
-                } else {
-                    display_user_error(&err, true);
-                    ExitCode::FAILURE
-                }
-            }
+    // Interactive mode
+    debug!("Running in interactive mode");
+    let status = match repl.run_interactive().await {
+        // `exit [N]` ends the session with its status; other normal
+        // endings (Ctrl+D, Ctrl+C twice) keep reporting success.
+        Ok(()) if repl.shell.exited.is_some() => last_status_exit_code(repl.shell),
+        Ok(()) => ExitCode::from(0),
+        Err(err) if err.is::<crate::ShellExit>() => ExitCode::SUCCESS,
+        Err(err) => {
+            display_user_error(&err, true);
+            return ExitCode::FAILURE;
         }
-    } else {
-        // Pipe mode - read from stdin
-        debug!("Running in pipe mode");
-        let stdin = io::stdin();
-        let reader = BufReader::new(stdin);
+    };
+    repl.shell
+        .detach_process_substitution_consumers_for_normal_exit();
+    status
+}
 
-        for line in reader.lines() {
-            match line {
-                Ok(input) => {
-                    let input = input.trim();
-                    if input.is_empty() {
-                        continue;
-                    }
-                    if input == "exit" {
-                        break;
-                    }
-                    debug!("Processing pipe input: {}", input);
-                    match repl.shell.eval_str(ctx, input.to_string(), false).await {
-                        Ok(_) => {}
-                        Err(err) => {
-                            eprint!("Error executing '{input}': ");
-                            display_user_error(&err, true);
-                        }
-                    }
+async fn run_piped(shell: &mut Shell, ctx: &mut Context) -> ExitCode {
+    if let Err(err) = shell.eval_str(ctx, "cd .".to_string(), false).await {
+        display_user_error(&err, true);
+        return ExitCode::FAILURE;
+    }
+    // Pipe mode - read from stdin
+    debug!("Running in pipe mode");
+    // Children and builtins share fd 0. Bypass Stdin's process-wide buffer.
+    let fd = match io::stdin().as_fd().try_clone_to_owned() {
+        Ok(fd) => fd,
+        Err(error) => {
+            eprintln!("Error reading input: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let reader = script_reader(File::from(fd));
+    // Lines of a command that is not complete yet (trailing `&&`/`|`,
+    // open quote, ...). Running each physical line alone would let
+    // `false &&` fail as a syntax error and then run the next line
+    // unconditionally.
+    let mut pending = ScriptInput::default();
+    let mut reader = reader;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                // Trim only at the start of a command. Leading and trailing
+                // spaces on subsequent lines can be part of a quoted word.
+                let line = if pending.remainder().is_empty() {
+                    line.trim_start_matches(SHELL_WHITESPACE)
+                } else {
+                    &line
+                };
+                if line.is_empty() {
+                    continue;
                 }
-                Err(err) => {
-                    eprintln!("Error reading input: {err}");
-                    break;
+                if let Some(input) = pending.push_line(line)
+                    && !input.is_empty()
+                    && run_piped_command(shell, ctx, input).await
+                {
+                    return finish_noninteractive(shell, last_status_exit_code(shell));
                 }
             }
+            Err(err) => {
+                eprintln!("Error reading input: {err}");
+                return ExitCode::FAILURE;
+            }
         }
-        ExitCode::from(0)
+    }
+    // Input ended mid-command: run it anyway so the syntax error is
+    // reported, as `sh` reports an unexpected end of file.
+    if !pending.remainder().is_empty() {
+        run_piped_command(shell, ctx, pending.remainder()).await;
+    }
+    // End of input: like `sh < script`, the status of the last command.
+    finish_noninteractive(shell, last_status_exit_code(shell))
+}
+
+fn script_reader(mut file: File) -> Box<dyn BufRead> {
+    if file.metadata().is_ok_and(|meta| meta.is_file()) && file.stream_position().is_ok() {
+        Box::new(BufReader::new(ScriptFile(file)))
+    } else {
+        // A pipe cannot return bytes to the next reader.
+        Box::new(BufReader::with_capacity(1, file))
     }
 }
 
-// Publish both prepared baselines under one lock before reload can apply.
-pub(crate) fn publish_command_history(
-    shared: &std::sync::Arc<parking_lot::Mutex<crate::history::History>>,
-    loaded: &crate::history::History,
-    older: Vec<crate::history::Entry>,
-) {
-    shared.lock().install_startup_history(loaded, older);
+/// Return at most one physical line per read, rewinding any bytes past it on
+/// the shared file description before the shell passes fd 0 to a command.
+struct ScriptFile(File);
+
+impl Read for ScriptFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.0.read(buf)?;
+        if let Some(newline) = buf[..count].iter().position(|&byte| byte == b'\n') {
+            let end = newline + 1;
+            if end < count {
+                self.0.seek_relative(-((count - end) as i64))?;
+            }
+            return Ok(end);
+        }
+        Ok(count)
+    }
 }
 
-/// Read both bounded database baselines before foreground writes can reach the
-/// writer. SQLite work stays on the startup loader, outside the shared lock.
-pub(crate) fn prepare_command_history(
-    history: &mut crate::history::History,
-    recent_limit: usize,
-    older_limit: usize,
-) -> Vec<crate::history::Entry> {
-    let min_timestamp = match history.load_recent(recent_limit) {
-        Ok(timestamp) => timestamp,
-        Err(error) => {
-            tracing::warn!("Failed to load recent history items: {}", error);
-            0
+/// Stop reading on explicit exit, an open control header or a fatal batch error. The
+/// evaluator has already published the status in either case.
+async fn run_piped_command(shell: &mut Shell, ctx: &mut Context, input: &str) -> bool {
+    debug!("Processing pipe input: {}", input);
+    if let Err(err) = shell.eval_str(ctx, input.to_string(), false).await {
+        eprint!("Error executing '{input}': ");
+        display_user_error(&err, true);
+        if err.is::<crate::shell::BatchInputError>() {
+            return true;
         }
-    };
-    let older = if min_timestamp > 0 {
-        match history.load_older_than(min_timestamp, older_limit) {
-            Ok(entries) => entries,
-            Err(error) => {
-                tracing::warn!("Failed to load remaining history: {}", error);
-                Vec::new()
-            }
-        }
-    } else {
-        Vec::new()
-    };
+    }
+    shell.exited.is_some()
+}
+
+fn last_status_exit_code(shell: &Shell) -> ExitCode {
+    let status = shell.environment.read().last_exit_status;
+    ExitCode::from(status.clamp(0, 255) as u8)
+}
+
+// Publish the prepared baseline under one lock before reload can apply.
+pub(crate) fn publish_command_history(
+    shared: &std::sync::Arc<parking_lot::Mutex<crate::history::History>>,
+    loaded: crate::history::History,
+) {
+    shared.lock().install_startup_history(loaded);
+}
+
+/// Read the bounded baseline in one SQLite snapshot, outside the shared lock.
+pub(crate) fn prepare_command_history(history: &mut crate::history::History) {
+    if let Err(error) = history.load() {
+        tracing::warn!("Failed to load command history: {error}");
+    }
     history.start_background_writer();
-    older
 }
 
 // Terminal initialization failure has no retry owner.
@@ -576,4 +752,32 @@ pub(crate) fn fail_command_history_initialization(
     shared: &std::sync::Arc<parking_lot::Mutex<crate::history::History>>,
 ) {
     shared.lock().end_startup_initialization();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_terminal_sessions_use_interactive_workers() {
+        for (args, session) in [
+            (vec!["dogesh"], true),
+            (vec!["dogesh", "--notebook", "book"], true),
+            (vec!["dogesh", "-c", "echo ok"], false),
+            (vec!["dogesh", "-l", "(+ 1 2)"], false),
+            (vec!["dogesh", "lisp", "program.lisp"], false),
+            (vec!["dogesh", "completion", "example"], false),
+            (vec!["dogesh", "import", "fish"], false),
+            (vec!["dogesh", "--__dsh-internal-exec-fd", "9"], false),
+        ] {
+            for tty in [false, true] {
+                let cli = Cli::try_parse_from(&args).unwrap();
+                assert_eq!(
+                    Invocation::new(cli, tty).interactive_input,
+                    session && tty,
+                    "{args:?} tty={tty}"
+                );
+            }
+        }
+    }
 }

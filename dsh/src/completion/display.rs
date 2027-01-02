@@ -215,19 +215,22 @@ impl CompletionDisplay {
     fn ensure_display_space(
         &mut self,
         layout: &LayoutCache,
-        renderer: &mut TerminalRenderer,
+        terminal_height: u16,
+        renderer: &mut impl Write,
+        read_position: impl FnOnce() -> std::io::Result<(u16, u16)>,
     ) -> Result<()> {
-        // Get current terminal size and cursor position
-        let terminal_size = crossterm::terminal::size()?;
-        let terminal_height = terminal_size.1;
-
-        let current_row = if let Some(row) = self.display_start_row {
-            row
-        } else if let Ok((_, row)) = cursor::position() {
-            row
-        } else {
-            return Ok(()); // Can't determine position, skip space creation
+        // Asking the terminal for its cursor position costs a round trip and
+        // can time out. Reuse the same report for scrolling and restoration.
+        let Some((original_col, current_row)) = self
+            .display_start_col
+            .zip(self.display_start_row)
+            .or_else(|| read_position().ok())
+        else {
+            debug!("Failed to get cursor position");
+            return Ok(());
         };
+        self.display_start_col = Some(original_col);
+        self.display_start_row = Some(current_row);
 
         let available_rows = terminal_height.saturating_sub(current_row + 1);
         let needed_rows = layout.total_rows as u16 + self.detail_rows();
@@ -245,9 +248,6 @@ impl CompletionDisplay {
                 rows_to_create
             );
 
-            // Save current cursor position
-            let (original_col, original_row) = cursor::position().unwrap_or((0, current_row));
-
             // Create space by moving to the bottom and adding newlines
             // This will cause the terminal to scroll up naturally
             queue!(
@@ -259,7 +259,7 @@ impl CompletionDisplay {
             }
 
             // Update our recorded position since content has shifted up
-            let new_row = original_row.saturating_sub(rows_to_create);
+            let new_row = current_row.saturating_sub(rows_to_create);
 
             self.display_start_row = Some(new_row);
             debug!("Updated display start position to row: {}", new_row);

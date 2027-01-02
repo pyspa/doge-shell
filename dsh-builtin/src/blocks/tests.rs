@@ -152,7 +152,9 @@ fn export_selection_is_chronological() {
 
 #[test]
 fn export_writes_a_runbook_notebook_play_can_load() {
-    let mut proxy = blocks_proxy(export_fixture());
+    let mut blocks = export_fixture();
+    blocks[0].stdout = "progress\r\rfixture\r\n\nline".into();
+    let mut proxy = blocks_proxy(blocks);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("runbook.md");
 
@@ -169,6 +171,11 @@ fn export_writes_a_runbook_notebook_play_can_load() {
     );
     assert_eq!(status, ExitStatus::ExitedWith(0));
     assert!(snapshot.stdout.contains("Exported 3 block(s)"));
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("> progress\n> \n> fixture\n> \n> line\n")
+    );
 
     // Round-trip: notebook-play must see exactly the commands, in
     // chronological order, and nothing else as executable.
@@ -193,6 +200,47 @@ fn export_without_output_prints_markdown() {
     assert_eq!(status, ExitStatus::ExitedWith(0));
     assert!(snapshot.stdout.contains("## Step 1: cargo test"));
     assert!(snapshot.stdout.contains("```sh\ncargo test\n```"));
+}
+
+#[tokio::test]
+async fn block_output_errors_fail_without_mutating_the_session() {
+    use std::os::fd::AsRawFd;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("read-only");
+    std::fs::write(&path, "").unwrap();
+    let reader = std::fs::File::open(path).unwrap();
+    let diagnostics = tempfile::tempfile().unwrap();
+    let mut ctx = Context::new_safe(nix::unistd::getpid(), nix::unistd::getpid(), true);
+    ctx.interactive = false;
+    ctx.outfile = reader.as_raw_fd();
+    ctx.errfile = diagnostics.as_raw_fd();
+    let mut proxy = blocks_proxy(export_fixture());
+    for command_line in [
+        "blocks list",
+        "blocks list --json",
+        "blocks show 1 --stdout",
+        "blocks show 1 --stderr",
+        "blocks show 1",
+        "blocks command 1",
+        "blocks export --last 1",
+        "blocks diff 1 2",
+        "blocks fix 1 --json",
+        "blocks explain 1",
+    ] {
+        let observer = ObservedOutput::shared(4096);
+        ctx.output_observer = Some(observer.clone());
+        let argv = command_line.split_whitespace().map(String::from).collect();
+        let status = command_async(&ctx, argv, &mut proxy).await;
+        assert_eq!(status, ExitStatus::ExitedWith(1), "{command_line}");
+        let snapshot = observer.lock().unwrap().snapshot();
+        assert!(
+            snapshot.stderr.contains("blocks: write error"),
+            "{command_line}: {snapshot:?}"
+        );
+    }
+    assert_eq!(proxy.command_blocks.len(), 3);
+    assert!(proxy.requested_eval.is_empty());
 }
 
 #[test]
@@ -233,6 +281,35 @@ fn parse_default_lists_blocks() {
 }
 
 #[test]
+fn watched_requires_session_scope_in_either_order() {
+    for input in [
+        "list --watched --scope persistent",
+        "list --scope persistent --watched --json",
+        "--scope persistent --failed --limit 1 --watched",
+    ] {
+        let args = input
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let error = parse_options(&args).unwrap_err();
+        assert!(
+            error.contains("--watched") && error.contains("session"),
+            "{error}"
+        );
+    }
+    for input in [
+        "list --watched --scope session",
+        "list --scope persistent --failed --json",
+    ] {
+        let args = input
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        parse_options(&args).unwrap();
+    }
+}
+
+#[test]
 fn parse_list_filters() {
     let args = vec![
         "list".to_string(),
@@ -262,7 +339,7 @@ fn parse_show_stdout() {
         parse_options(&args).unwrap(),
         BlocksOptions {
             mode: BlocksMode::Show {
-                index: 2,
+                index: Selector::Position(2),
                 output: OutputSelection::Stdout
             }
         }
@@ -281,7 +358,7 @@ fn parse_fix_supports_json_and_ai_flags() {
         .unwrap(),
         BlocksOptions {
             mode: BlocksMode::Fix {
-                index: 2,
+                index: Selector::Position(2),
                 json: true,
                 ai: true,
             }
@@ -455,4 +532,290 @@ async fn explain_uses_ai() {
     .await;
 
     assert_eq!(status, ExitStatus::ExitedWith(0));
+}
+
+#[tokio::test]
+async fn diff_uses_display_order_without_eval_or_mutation() {
+    let mut old = block_with_streams(
+        "old\n\x1b[31mcmd\x07",
+        "same\n",
+        "共通\n\x1b[31m古い\x1b[0m\n",
+    );
+    old.id = 90;
+    old.exit_code = 1;
+    old.duration_ms = 81;
+    let mut proxy = blocks_proxy(vec![block_with_streams("new", "same", "共通\n新しい"), old]);
+    let argv = args(&["blocks", "diff", "2", "1"]);
+    let (status, result) = run_with_observer(argv.clone(), &mut proxy);
+    assert_eq!(status, ExitStatus::ExitedWith(0));
+    assert!(result.stdout.contains("A [2] old cmd (exit 1, 81 ms)"));
+    assert!(result.stdout.contains("B [1] new (exit 0, 42 ms)"));
+    assert!(
+        result
+            .stdout
+            .contains("stdout\nNo display-line changes\nstderr\n- 古い\n+ 新しい")
+    );
+    assert!(!result.stdout.contains(['\x1b', '\x07']));
+    let mut ctx = Context::new_safe(nix::unistd::getpid(), nix::unistd::getpid(), true);
+    ctx.interactive = false;
+    let observer = ObservedOutput::shared(4096);
+    ctx.output_observer = Some(observer.clone());
+    assert_eq!(command_async(&ctx, argv, &mut proxy).await, status);
+    assert_eq!(observer.lock().unwrap().snapshot().stdout, result.stdout);
+    assert!(proxy.requested_eval.is_empty());
+    assert_eq!(proxy.command_blocks.len(), 2);
+    assert_eq!(
+        proxy
+            .full_block_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_eq!(proxy.command_blocks[1].id, 90);
+    assert!(proxy.command_blocks[1].stderr.contains('\x1b'));
+}
+
+#[test]
+fn diff_rejects_invalid_indices_and_options() {
+    for input in [
+        "diff",
+        "diff 1",
+        "diff 0 2",
+        "diff 1 x",
+        "diff 1 2 3",
+        "diff 1 2 --all --stderr",
+        "diff 1 2 --stdout --stderr",
+        "diff 1 2 --bad",
+        "diff --previous 1 2",
+        "diff --previous --previous",
+        "diff --previous 0",
+        "diff --previous --all --all",
+        "diff --previous --stdout --stderr",
+    ] {
+        assert!(
+            parse_options(&args(&input.split_whitespace().collect::<Vec<_>>())).is_err(),
+            "{input}"
+        );
+    }
+    let (status, result) = run_with_observer(
+        args(&["blocks", "diff", "1", "2"]),
+        &mut blocks_proxy(vec![block("one", 0, false)]),
+    );
+    assert_eq!(status, ExitStatus::ExitedWith(1));
+    assert!(result.stderr.contains("2 out of range"));
+}
+
+#[test]
+fn diff_streams_report_missing_and_truncated_data() {
+    let mut proxy = blocks_proxy(vec![
+        block_with_streams("new", "... (truncated)\nx", ""),
+        block_with_streams("old", "... (truncated)\nx", "error"),
+    ]);
+    for (flag, expected, excluded) in [
+        ("--stdout", "partial", "stderr"),
+        ("--stderr", "empty or not captured", "stdout\n-"),
+    ] {
+        let (status, result) =
+            run_with_observer(args(&["blocks", "diff", "2", "1", flag]), &mut proxy);
+        assert_eq!(status, ExitStatus::ExitedWith(0));
+        assert!(result.stdout.contains(expected));
+        assert!(!result.stdout.contains(excluded));
+        assert!(!result.stdout.contains("No display-line changes"));
+        if flag == "--stderr" {
+            assert!(result.stdout.contains("- error"));
+            assert!(result.stdout.contains("PTY"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn diff_previous_uses_nearest_exact_match_in_both_entries() {
+    let make = |cwd: &str, out: &str| {
+        let mut b = block_with_streams("cargo test", out, "");
+        b.cwd = Some(cwd.into());
+        b
+    };
+    let mut failed = make("/a", "... (truncated)\nold");
+    failed.exit_code = 1;
+    let mut proxy = blocks_proxy(vec![
+        make("/a", "new"),
+        make("/b", "other"),
+        failed,
+        make("/a", "earliest"),
+    ]);
+    let argv = args(&["blocks", "diff", "--previous"]);
+    let (status, result) = run_with_observer(argv.clone(), &mut proxy);
+    assert_eq!(status, ExitStatus::ExitedWith(0));
+    for expected in [
+        "A [3] cargo test (exit 1",
+        "B [1]",
+        "- old",
+        "+ new",
+        "captured output truncated",
+        "empty or not captured",
+    ] {
+        assert!(result.stdout.contains(expected), "{}", result.stdout);
+    }
+    assert!(!result.stdout.contains("No display-line changes"));
+    let mut ctx = Context::new_safe(nix::unistd::getpid(), nix::unistd::getpid(), true);
+    let observer = ObservedOutput::shared(4096);
+    ctx.output_observer = Some(observer.clone());
+    assert_eq!(command_async(&ctx, argv, &mut proxy).await, status);
+    assert_eq!(observer.lock().unwrap().snapshot().stdout, result.stdout);
+    let (status, result) = run_with_observer(
+        args(&["blocks", "diff", "--previous", "3", "--stdout"]),
+        &mut proxy,
+    );
+    assert_eq!(status, ExitStatus::ExitedWith(0));
+    assert!(result.stdout.contains("A [4]"));
+    assert!(result.stdout.contains("B [3]"));
+    assert!(!result.stdout.contains("stderr"));
+    assert!(proxy.requested_eval.is_empty());
+    assert_eq!(
+        proxy
+            .full_block_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+#[test]
+fn diff_previous_errors() {
+    let mut proxy = blocks_proxy(vec![block("cmd", 0, false), block("cmd", 0, false)]);
+    for (index, message) in [("1", "cwd"), ("3", "out of range")] {
+        let (status, result) =
+            run_with_observer(args(&["blocks", "diff", "--previous", index]), &mut proxy);
+        assert_eq!(status, ExitStatus::ExitedWith(1));
+        assert!(result.stderr.contains(message));
+    }
+    proxy.command_blocks[0].cwd = Some("/a".into());
+    let (status, result) = run_with_observer(args(&["blocks", "diff", "--previous"]), &mut proxy);
+    assert_eq!(status, ExitStatus::ExitedWith(1));
+    assert!(result.stderr.contains("no previous"));
+}
+
+#[test]
+fn session_id_survives_list_and_never_falls_back_to_position() {
+    let mut target = block("gti status", 127, false);
+    target.id = 2;
+    target.stderr = "command not found: gti".into();
+    let mut proxy = blocks_proxy(vec![target]);
+    let run = |args: &str, proxy: &mut TestShellProxy| {
+        run_with_observer(args.split_whitespace().map(String::from).collect(), proxy)
+    };
+    assert!(run("blocks list", &mut proxy).1.stdout.contains("@2"));
+    for id in [3, 4] {
+        let mut list = block("blocks list", 0, false);
+        list.id = id;
+        proxy.command_blocks.insert(0, list);
+    }
+    assert!(
+        run("blocks show @2", &mut proxy)
+            .1
+            .stdout
+            .contains("gti status")
+    );
+    assert!(
+        run("blocks show 2", &mut proxy)
+            .1
+            .stdout
+            .contains("blocks list")
+    );
+    assert!(
+        run("blocks fix @2", &mut proxy)
+            .1
+            .stdout
+            .contains("git status")
+    );
+    proxy.command_blocks.pop();
+    for line in ["blocks show @2", "blocks fix @2"] {
+        assert_eq!(run(line, &mut proxy).0, ExitStatus::ExitedWith(1));
+    }
+}
+
+#[test]
+fn fix_by_id_uses_both_rust_streams_and_warns_about_cwd() {
+    let mut failed = block("cargo test -p example --lib", 101, false);
+    failed.id = 42;
+    failed.cwd = Some("/other".into());
+    failed.stdout="running 1 test\ntest m::case ... FAILED\nfailures:\nfailures:\n    m::case\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s".into();
+    failed.stderr =
+        "Running unittests src/lib.rs\nerror: test failed, to rerun pass `-p example --lib`".into();
+    let mut proxy = blocks_proxy(vec![failed]);
+    let (_, snapshot) = run_with_observer(
+        "blocks fix @42 --json"
+            .split_whitespace()
+            .map(String::from)
+            .collect(),
+        &mut proxy,
+    );
+    let v: serde_json::Value = serde_json::from_str(snapshot.stdout.trim()).unwrap();
+    assert_eq!(
+        v["fixes"][0]["replacement"],
+        "cargo test -p example --lib 'm::case' -- --exact"
+    );
+    assert!(v["fixes"][0]["title"].as_str().unwrap().contains("/other"));
+    assert!(proxy.requested_eval.is_empty());
+}
+
+#[test]
+fn diff_last_success_uses_exact_older_match_and_stable_ids() {
+    let make = |id, cwd: &str, cmd: &str, exit| {
+        let mut b = block(cmd, exit, false);
+        b.id = id;
+        b.cwd = Some(cwd.into());
+        b.stdout = format!("{}run {id}", "共通\n".repeat(400));
+        b
+    };
+    let mut proxy = blocks_proxy(vec![
+        make(40, "/a", "test", 0),
+        make(39, "/a", "test", 1),
+        make(38, "/a", "test", 1),
+        make(37, "/b", "test", 0),
+        make(36, "/a", "test ", 0),
+        make(35, "/a", "test", 0),
+        make(34, "/a", "test", 0),
+    ]);
+    for options in ["--last-success @39", "--last-success 2", "@35 @39", "6 @39"] {
+        let cmd = format!("blocks diff {options} --tail --stdout");
+        let (status, out) = run_with_observer(
+            args(&cmd.split_whitespace().collect::<Vec<_>>()),
+            &mut proxy,
+        );
+        assert_eq!(status, ExitStatus::ExitedWith(0), "{}", out.stderr);
+        for expected in [
+            "A [6]", "B [2]", "@35", "@39", "partial", "- run 35", "+ run 39",
+        ] {
+            assert!(out.stdout.contains(expected), "{expected}: {}", out.stdout);
+        }
+    }
+    let (status, out) = run_with_observer(
+        args(&["blocks", "diff", "--last-success", "--stdout"]),
+        &mut proxy,
+    );
+    assert_eq!(status, ExitStatus::ExitedWith(0));
+    assert!(out.stdout.contains("A [6]") && out.stdout.contains("B [1]"));
+    assert!(!out.stdout.contains("run 40"));
+    for invalid in [
+        "--last-success @34",
+        "@1 1",
+        "--last-success --previous",
+        "--last-success 1 2",
+        "--tail --tail 2 1",
+        "--last-success @0",
+    ] {
+        let cmd = format!("blocks diff {invalid}");
+        let (status, out) = run_with_observer(
+            args(&cmd.split_whitespace().collect::<Vec<_>>()),
+            &mut proxy,
+        );
+        assert_eq!(status, ExitStatus::ExitedWith(1), "{invalid}");
+        assert!(!out.stderr.is_empty());
+    }
+    assert_eq!(
+        proxy
+            .full_block_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert!(proxy.requested_eval.is_empty());
 }

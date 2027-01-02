@@ -440,7 +440,8 @@ fn measure_tree(root: &Path) -> Result<(usize, u64), String> {
     let mut entries = 0usize;
     let mut bytes = 0u64;
 
-    for entry in walkdir::WalkDir::new(root).follow_links(false) {
+    // Keep walkdir 2's descriptor budget even for deeply nested skills.
+    for entry in walkdir::WalkDir::new(root).follow_links(false).max_open(10) {
         let entry = entry.map_err(|err| format!("chat: failed to inspect the skill: {err}"))?;
         let metadata = entry
             .metadata()

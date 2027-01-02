@@ -175,7 +175,8 @@ for action in ['cancel', 'worker_crash', 'parent_exit']:
             active['gate'].set()
             shell.close()
 active.clear()
-active.update(requests=0, tool='execute', args={'command': 'printf "%s|%s\\n" "$TASK_TEST_ENV" "$UNSELECTED_TEST_ENV"; pwd'}, poll=True, first_gate=threading.Event())
+# Use literal names, since execute rejects runtime shell expansion.
+active.update(requests=0, tool='execute', args={'command': 'printenv TASK_TEST_ENV; printenv UNSELECTED_TEST_ENV; pwd'}, poll=True, first_gate=threading.Event())
 with tempfile.TemporaryDirectory(prefix='background-env-', dir=os.environ.get('TMPDIR', '/var/tmp')) as tmp:
     root = pathlib.Path(tmp).resolve()
     (root / 'ai-hooks.json').write_text('{"version":1,"hooks":[]}')
@@ -193,7 +194,7 @@ with tempfile.TemporaryDirectory(prefix='background-env-', dir=os.environ.get('T
         shell.wait_state('completed')
         result = json.loads(active['result'])
         assert result['exit_code'] == 0, result
-        assert result['stdout'] == f"frozen|\n{root}\n", result
+        assert result['stdout'] == f"frozen\n{root}\n", result
         print('frozen_env PASS', flush=True)
     finally:
         active['first_gate'].set()

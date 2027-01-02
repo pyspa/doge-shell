@@ -62,8 +62,14 @@ dsh/src/agent_lifecycle/herdr.rs	command	Command::new(<expr>)	1
 # can neither spoof nor suppress "running under Herdr".
 dsh/src/agent_lifecycle/herdr.rs	process-env	std::env::var(...)	2
 dsh/src/agent_lifecycle/herdr.rs	process-env	std::env::var_os(...)	1
+# Tokio consumes TOKIO_WORKER_THREADS before the shell environment exists.
+# An explicit process setting takes precedence over the script worker cap.
+dsh/src/bootstrap.rs	process-env	std::env::var_os(...)	1
 # Completion display limit: terminal UI preference flag, not shell state.
 dsh/src/completion/display.rs	process-env	std::env::var(...)	1
+# Skim owns its preview subprocess and uses the process PATH for sh.
+# This guard mirrors that lookup to avoid a panic when sh is missing.
+dsh/src/completion/framework.rs	process-env	std::env::var_os(...)	1
 # Completion timing flag: diagnostics sampling switch, not shell state.
 dsh/src/completion/integrated/timing.rs	process-env	std::env::var(...)	1
 # Completion framework selector flag: UI preference, not shell state.
@@ -76,9 +82,9 @@ dsh/src/completion/subprocess.rs	command	Command::new(<expr>)	1
 dsh/src/cron/exec.rs	command	Command::new("/bin/sh")	1
 # Detached child re-exec: current_exe absolute path, not a PATH lookup.
 dsh/src/detached_child.rs	command	Command::new(<expr>)	1
-# Startup import: the process environment is seeded into shell variables
-# exactly once here; afterwards Environment is authoritative.
-dsh/src/environment/mod.rs	process-env	std::env::vars(...)	1
+# Startup imports representable name/value pairs once. Reading OS strings
+# avoids a panic on non-UTF-8 entries. Environment is authoritative thereafter.
+dsh/src/environment/mod.rs	process-env	std::env::vars_os(...)	1
 # Test data-dir bootstrap (cfg(test) helper): XDG probe for test isolation.
 dsh/src/environment/mod.rs	process-env	std::env::var_os(...)	1
 # Atuin dual-write: optional external integration with a parameterized

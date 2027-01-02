@@ -1,0 +1,30 @@
+{
+  "command": "help",
+  "description": "Show help information for built-in commands",
+  "global_options": [
+    {
+      "short": "-s",
+      "long": "--search",
+      "description": "Search help topics by keyword",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "topic",
+      "description": "Command or category name",
+      "required": false,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

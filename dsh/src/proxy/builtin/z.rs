@@ -1,10 +1,51 @@
 //! Z (directory jump) command handler.
 
 use crate::shell::Shell;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dsh_builtin::ShellProxy;
+use dsh_builtin::shell_capabilities::SavedEntryCapability;
 use dsh_frecency::SortMethod;
 use dsh_types::Context;
+
+#[derive(Clone, Copy)]
+enum ZFlag {
+    Interactive,
+    List,
+    Clean,
+}
+
+const Z_FLAGS: &[(&str, ZFlag)] = &[
+    ("-i", ZFlag::Interactive),
+    ("--interactive", ZFlag::Interactive),
+    ("-l", ZFlag::List),
+    ("--list", ZFlag::List),
+    ("-c", ZFlag::Clean),
+    ("--clean", ZFlag::Clean),
+];
+
+fn z_flag(arg: &str) -> Option<ZFlag> {
+    Z_FLAGS
+        .iter()
+        .find(|(name, _)| *name == arg)
+        .map(|(_, flag)| *flag)
+}
+
+/// A history candidate replaces one argument with an entire path. For an
+/// ordinary jump that path must be the whole query after removing flags.
+pub(crate) fn z_history_operand(args: &[String], index: usize) -> bool {
+    match args.first().map(String::as_str) {
+        Some("add") => index == 2, // z add NAME [PATH]
+        Some("remove" | "rm" | "alias" | "aliases") => false,
+        _ => {
+            args.get(index).is_some_and(|word| {
+                word.is_empty() || !Z_FLAGS.iter().any(|(name, _)| name.starts_with(word))
+            }) && args
+                .iter()
+                .enumerate()
+                .all(|(i, arg)| i == index || z_flag(arg).is_some())
+        }
+    }
+}
 
 /// Parse arguments for z command.
 ///
@@ -17,14 +58,11 @@ pub fn parse_z_args(argv: &[String]) -> (bool, bool, bool, String) {
 
     // Start from index 1, skip command name
     for arg in argv.iter().skip(1) {
-        if arg == "-i" || arg == "--interactive" {
-            interactive = true;
-        } else if arg == "-l" || arg == "--list" {
-            list = true;
-        } else if arg == "-c" || arg == "--clean" {
-            clean = true;
-        } else {
-            query_parts.push(arg.clone());
+        match z_flag(arg) {
+            Some(ZFlag::Interactive) => interactive = true,
+            Some(ZFlag::List) => list = true,
+            Some(ZFlag::Clean) => clean = true,
+            None => query_parts.push(arg.clone()),
         }
     }
     (interactive, list, clean, query_parts.join(" "))
@@ -39,40 +77,43 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
         match argv[1].as_str() {
             "add" => {
                 // z add <alias> [path]
-                if argv.len() < 3 {
-                    ctx.write_stderr("z add: usage: z add <alias> [path]")?;
-                    return Err(anyhow::anyhow!("z add: missing alias name"));
+                if !(3..=4).contains(&argv.len()) {
+                    anyhow::bail!("usage: z add <alias> [path]");
                 }
                 let alias = &argv[2];
-                let path = if argv.len() >= 4 {
-                    argv[3].clone()
-                } else {
-                    std::env::current_dir()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default()
-                };
+                // Anchor relative aliases now, without following symlinks or
+                // requiring the destination to exist at registration time.
+                let target = argv.get(3).map(String::as_str).unwrap_or(".");
+                let path = std::path::absolute(target)?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("add: directory path is not valid UTF-8"))?;
                 if shell.add_dir_alias(alias.clone(), path.clone()) {
                     ctx.write_stdout(&format!("✓ Added alias: {} → {}", alias, path))?;
                 } else {
-                    ctx.write_stderr(&format!("z add: failed to add alias '{}'", alias))?;
+                    anyhow::bail!("add: failed to add alias '{alias}'");
                 }
                 return Ok(());
             }
             "remove" | "rm" => {
-                if argv.len() < 3 {
-                    ctx.write_stderr("z remove: usage: z remove <alias>")?;
-                    return Err(anyhow::anyhow!("z remove: missing alias name"));
+                if argv.len() != 3 {
+                    anyhow::bail!("usage: z remove <alias>");
                 }
                 let alias = &argv[2];
-                if shell.remove_dir_alias(alias) {
+                if shell
+                    .try_remove_dir_alias(alias)
+                    .context("cannot access directory alias database")?
+                {
                     ctx.write_stdout(&format!("✓ Removed alias: {}", alias))?;
                 } else {
-                    ctx.write_stderr(&format!("z remove: no alias named '{}'", alias))?;
+                    anyhow::bail!("remove: no alias named '{alias}'");
                 }
                 return Ok(());
             }
             "aliases" | "alias" => {
-                let aliases = shell.list_dir_aliases();
+                let aliases = shell
+                    .try_list_dir_aliases()
+                    .context("cannot access directory alias database")?;
                 if aliases.is_empty() {
                     ctx.write_stdout(
                         "No directory aliases defined. Use 'z add <alias> [path]' to create one.",
@@ -93,9 +134,7 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
 
     if clean {
         if let Some(ref mut history) = shell.path_history {
-            let mut history = history.lock();
-            history.prune();
-            let _ = history.save();
+            history.lock().prune()?;
         }
         if query.is_empty() && !interactive && !list {
             return Ok(());
@@ -104,8 +143,14 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
 
     // Check for alias match first
     if !query.is_empty()
-        && let Some(alias_path) = shell.get_dir_alias(&query)
+        && let Some(alias_path) = shell
+            .try_get_dir_alias(&query)
+            .context("cannot access directory alias database")?
     {
+        if list {
+            ctx.write_stdout(&alias_path)?;
+            return Ok(());
+        }
         ctx.write_stdout(&format!("z: jumping to {} (alias)", alias_path))?;
         shell.changepwd(&alias_path)?;
         return Ok(());
@@ -114,12 +159,15 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
     // Handle "z -" for previous directory
     if query == "-" {
         if let Some(old_pwd) = shell.get_var("OLDPWD") {
+            if list {
+                ctx.write_stdout(&old_pwd)?;
+                return Ok(());
+            }
             ctx.write_stdout(&format!("z: jumping to {}", old_pwd))?;
             shell.changepwd(&old_pwd)?;
             return Ok(());
         } else {
-            ctx.write_stderr("z: OLDPWD not set")?;
-            return Err(anyhow::anyhow!("z: OLDPWD not set"));
+            anyhow::bail!("OLDPWD not set");
         }
     }
 
@@ -178,9 +226,11 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                     | crate::completion::CompletionSelection::Input(_) => None,
                 } {
                     shell.changepwd(&selected)?;
+                } else {
+                    anyhow::bail!("selection cancelled");
                 }
             } else {
-                ctx.write_stderr("z: no matching history found")?;
+                anyhow::bail!("no matching history found");
             }
         } else {
             // Direct jump (query present, not interactive, not list)
@@ -190,12 +240,13 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                 ctx.write_stdout(&format!("z: jumping to {}", target))?;
                 shell.changepwd(target)?;
             } else {
-                ctx.write_stderr("z: no matching history found")?;
-                return Err(anyhow::anyhow!("z: no match found"));
+                anyhow::bail!("no matching history found");
             }
         }
-    } else {
+    } else if list {
         ctx.write_stderr("z: history not available")?;
+    } else {
+        anyhow::bail!("history not available");
     }
 
     Ok(())

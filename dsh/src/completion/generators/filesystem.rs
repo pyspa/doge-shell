@@ -10,9 +10,11 @@ pub struct FileSystemGenerator;
 
 /// Request-local filesystem state. Resolve lookup paths against this snapshot
 /// while retaining the user's relative/tilde spelling in candidate text.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct FileSystemContext {
     current_dir: PathBuf,
     home: Option<String>,
+    literal_tilde: bool,
 }
 
 impl FileSystemContext {
@@ -26,11 +28,39 @@ impl FileSystemContext {
                     .join(current_dir)
             },
             home,
+            literal_tilde: false,
         }
     }
 
+    /// Option parsing can cut a value out of a larger word. Shell tilde
+    /// expansion only applies at the start of the original source word.
+    pub(crate) fn for_cursor(
+        mut self,
+        parsed: &crate::completion::parser::ParsedCommandLine,
+    ) -> Self {
+        self.literal_tilde = matches!(
+            parsed.completion_context,
+            crate::completion::parser::CompletionContext::OptionValue { .. }
+        ) && parsed.current_token.starts_with('~')
+            && parsed.source.as_ref().is_some_and(|source| {
+                source
+                    .words
+                    .get(source.cursor_word)
+                    .is_some_and(|word| !word.raw.starts_with('~'))
+            });
+        self
+    }
+
+    pub(crate) fn current_dir(&self) -> &Path {
+        &self.current_dir
+    }
+
+    pub(crate) fn set_current_dir(&mut self, path: PathBuf) {
+        self.current_dir = path;
+    }
+
     pub(crate) fn lookup_directory(&self, dir: &str, home_expansion: bool) -> PathBuf {
-        let expanded = if home_expansion {
+        let expanded = if home_expansion && !self.literal_tilde {
             match &self.home {
                 Some(home) => format!("{home}/{}", dir.strip_prefix("~/").unwrap_or("")),
                 None => shellexpand::tilde(dir).into_owned(),
@@ -69,7 +99,8 @@ impl FileSystemGenerator {
         let (dir_path, file_prefix) = Self::split_dir_and_prefix(&normalized_token);
 
         // Reuse legacy path listing cache for better performance.
-        let home_expansion = current_token.starts_with("~/");
+        let home_expansion =
+            current_token.starts_with("~/") && context.is_none_or(|ctx| !ctx.literal_tilde);
         let lookup_dir = context.map_or_else(
             || PathBuf::from(lookup_directory(&dir_path, home_expansion)),
             |context| context.lookup_directory(&dir_path, home_expansion),
@@ -140,7 +171,8 @@ impl FileSystemGenerator {
         let normalized_token = normalize_path_token(current_token);
         let (dir_path, dir_prefix) = Self::split_dir_and_prefix(&normalized_token);
 
-        let home_expansion = current_token.starts_with("~/");
+        let home_expansion =
+            current_token.starts_with("~/") && context.is_none_or(|ctx| !ctx.literal_tilde);
         let lookup_dir = context.map_or_else(
             || PathBuf::from(lookup_directory(&dir_path, home_expansion)),
             |context| context.lookup_directory(&dir_path, home_expansion),
@@ -245,7 +277,7 @@ fn lookup_directory(dir: &str, home_expansion: bool) -> String {
     }
 }
 
-fn normalize_extension_filters(extensions: &[String]) -> Vec<String> {
+pub(crate) fn normalize_extension_filters(extensions: &[String]) -> Vec<String> {
     extensions
         .iter()
         .map(|extension| extension.trim())
@@ -260,7 +292,7 @@ fn normalize_extension_filters(extensions: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn file_name_matches_extension_filters(file_name: &str, extensions: &[String]) -> bool {
+pub(crate) fn file_name_matches_extension_filters(file_name: &str, extensions: &[String]) -> bool {
     extensions
         .iter()
         .any(|extension| file_name.ends_with(extension))

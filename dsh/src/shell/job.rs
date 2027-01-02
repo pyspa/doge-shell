@@ -253,10 +253,11 @@ pub(crate) fn final_exit_status(job: &Job) -> Option<i32> {
 /// inconsistency, never silently covered by the tail copy. Process-less
 /// jobs keep the historical tail-copy fallback.
 pub(crate) fn completed_job_status(
+    ctx: &dsh_types::Context,
     job: &Job,
     launch_state: crate::process::ProcessState,
 ) -> Result<i32> {
-    if job.has_process() {
+    let status = if job.has_process() {
         job.final_exit_status().ok_or_else(|| {
             anyhow::anyhow!(
                 "completed job {} ('{}') has no final status",
@@ -268,7 +269,20 @@ pub(crate) fn completed_job_status(
         launch_state
             .shell_exit_code()
             .ok_or_else(|| anyhow::anyhow!("process-less completed job has no exit code"))
+    }?;
+    // Automatic capture has already drained and recorded the producer.
+    // A failed delivery changes only the invocation status, as for |>.
+    if let Some(err) = job
+        .monitors
+        .iter()
+        .find_map(|monitor| monitor.script_stdout_error())
+    {
+        let _ = ctx.write_stderr(&format!("dsh: stdout write error: {err}"));
+        if status == 0 {
+            return Ok(1);
+        }
     }
+    Ok(status)
 }
 
 /// How a completed job's output monitors retire during finalization.
@@ -324,6 +338,25 @@ pub(crate) async fn finalize_completed_job(
         );
     }
     let status = final_exit_status(&job);
+    if let (Some(exit_code), Some(launch)) = (status, job.async_launch.take()) {
+        let finished = *launch.finished.get_or_init(std::time::Instant::now);
+        let position = shell
+            .recent_jobs
+            .partition_point(|entry| entry.finished > finished);
+        shell.recent_jobs.insert(
+            position,
+            RecentJob {
+                finished,
+                command: job.cmd.clone(),
+                cwd: launch.cwd.clone(),
+                exit_code,
+                duration_ms: finished
+                    .saturating_duration_since(job.started_at)
+                    .as_millis() as u64,
+            },
+        );
+        shell.recent_jobs.truncate(20);
+    }
     let drain_result = match drain {
         FinalizeDrain::ToEof => drain_completed_output(&mut job).await,
         FinalizeDrain::ReadyNow => finalize_ready_output(&mut job),
@@ -398,6 +431,16 @@ pub fn kill_wait_jobs(shell: &mut Shell) -> Result<()> {
         job.refresh_lifecycle_state();
     }
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct RecentJob {
+    #[serde(skip)]
+    finished: std::time::Instant,
+    pub(crate) command: String,
+    pub(crate) cwd: String,
+    pub(crate) exit_code: i32,
+    pub(crate) duration_ms: u64,
 }
 
 #[cfg(test)]

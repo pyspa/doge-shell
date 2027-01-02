@@ -1,5 +1,7 @@
 use super::ShellProxy;
+use crate::text::output_status;
 use dsh_types::shell_options::ShellOption;
+use dsh_types::shell_variable::is_valid_shell_var_name;
 use dsh_types::{Context, ExitStatus};
 
 /// Built-in set command description
@@ -8,10 +10,51 @@ pub fn description() -> &'static str {
 }
 
 /// Prints usage information for the set command
-fn print_usage(ctx: &Context, cmd_name: &str) {
-    let _ = ctx.write_stdout(&format!(
+fn print_usage(ctx: &Context, cmd_name: &str) -> ExitStatus {
+    let result = ctx.write_stdout(&format!(
         "Usage: {cmd_name} [-o|+o] [NAME]\n       {cmd_name} KEY VALUE\n       {cmd_name} -x KEY VALUE"
     ));
+    output_status(ctx, cmd_name, result)
+}
+
+fn assign(
+    ctx: &Context,
+    proxy: &mut dyn ShellProxy,
+    name: &str,
+    value: &str,
+    export: bool,
+) -> ExitStatus {
+    if !is_valid_shell_var_name(name) {
+        let _ = ctx.write_stderr(&format!("set: invalid variable name: {name:?}"));
+        return ExitStatus::ExitedWith(1);
+    }
+    if export {
+        proxy.set_env_var(name.to_owned(), value.to_owned());
+    } else {
+        proxy.set_var(name.to_owned(), value.to_owned());
+    }
+    ExitStatus::ExitedWith(0)
+}
+
+/// Shared by the builtin and batch evaluation, which must stop the
+/// script on unsupported option requests. Setter values may start with '-'.
+pub fn validate_set_options(operands: &[String]) -> Result<(), String> {
+    let Some((flag, rest)) = operands.split_first() else {
+        return Ok(());
+    };
+    match flag.as_str() {
+        "-h" | "--help" => Ok(()),
+        "-o" | "+o" => match rest {
+            [] => Ok(()),
+            [name] if ShellOption::parse(name).is_some() => Ok(()),
+            [name] => Err(format!("{name}: unknown option")),
+            _ => Err("too many arguments".into()),
+        },
+        "-x" | "--export" if rest.len() == 2 => Ok(()),
+        "-x" | "--export" => Err("-x: unsupported option (xtrace is not implemented; use `-x KEY VALUE` for the legacy export setter)".into()),
+        _ if flag.starts_with(['-', '+']) => Err(format!("{flag}: unsupported option")),
+        _ => Ok(()),
+    }
 }
 
 /// Built-in set command implementation.
@@ -35,45 +78,31 @@ pub fn command(ctx: &Context, args: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     let cmd_name = args.first().cloned().unwrap_or_else(|| "set".to_string());
     let operands: &[String] = args.get(1..).unwrap_or(&[]);
 
-    // `-h` / `--help` anywhere keeps the historical usage exit status.
-    if operands.iter().any(|arg| arg == "-h" || arg == "--help") {
-        print_usage(ctx, &cmd_name);
-        return ExitStatus::ExitedWith(0);
+    if let Err(message) = validate_set_options(operands) {
+        let _ = ctx.write_stderr(&format!("{cmd_name}: {message}"));
+        return ExitStatus::ExitedWith(1);
     }
-
     if let Some((flag, rest)) = operands.split_first() {
+        // Once a setter has consumed its key, even "-h" is a value.
+        if flag == "-h" || flag == "--help" {
+            return print_usage(ctx, &cmd_name);
+        }
         if *flag == "-o" || *flag == "+o" {
             return handle_option_control(ctx, proxy, &cmd_name, *flag == "-o", rest);
         }
         if *flag == "-x" || *flag == "--export" {
-            // Legacy exported-variable setter needs exactly KEY VALUE.
-            // A bare `set -x` is an unsupported option, not a silent success.
-            if rest.len() == 2 {
-                proxy.set_env_var(rest[0].clone(), rest[1].clone());
-                return ExitStatus::ExitedWith(0);
-            }
-            let _ = ctx.write_stderr(&format!(
-                "{cmd_name}: -x: unsupported option (xtrace is not implemented; use `-x KEY VALUE` for the legacy export setter)"
-            ));
-            return ExitStatus::ExitedWith(1);
-        }
-        // Any other leading dash/plus is an unsupported `set` form.
-        if flag.starts_with('-') || flag.starts_with('+') {
-            let _ = ctx.write_stderr(&format!("{cmd_name}: {flag}: unsupported option"));
-            return ExitStatus::ExitedWith(1);
+            return assign(ctx, proxy, &rest[0], &rest[1], true);
         }
     }
 
     // Legacy local-variable setter: exactly KEY VALUE, no option prefix.
-    if operands.len() == 2 {
-        proxy.set_var(operands[0].clone(), operands[1].clone());
-        return ExitStatus::ExitedWith(0);
+    if let [key, value] = operands {
+        return assign(ctx, proxy, key, value, false);
     }
 
     // Historical fallback for arity mismatches that do not look like
     // option control (e.g. bare `set`, `set FOO`).
-    print_usage(ctx, &cmd_name);
-    ExitStatus::ExitedWith(0)
+    print_usage(ctx, &cmd_name)
 }
 
 fn handle_option_control(
@@ -85,25 +114,18 @@ fn handle_option_control(
 ) -> ExitStatus {
     match rest {
         [] => {
-            if enable_form {
-                for option in ShellOption::ALL {
-                    let state = if proxy.shell_option_enabled(option) {
-                        "on"
-                    } else {
-                        "off"
-                    };
-                    let _ = ctx.write_stdout(&format!("{} {state}", option.name()));
+            let result = ShellOption::ALL.into_iter().try_for_each(|option| {
+                let enabled = proxy.shell_option_enabled(option);
+                let name = option.name();
+                if enable_form {
+                    let state = if enabled { "on" } else { "off" };
+                    ctx.write_stdout(&format!("{name} {state}"))
+                } else {
+                    let flag = if enabled { "-o" } else { "+o" };
+                    ctx.write_stdout(&format!("set {flag} {name}"))
                 }
-            } else {
-                for option in ShellOption::ALL {
-                    if proxy.shell_option_enabled(option) {
-                        let _ = ctx.write_stdout(&format!("set -o {}", option.name()));
-                    } else {
-                        let _ = ctx.write_stdout(&format!("set +o {}", option.name()));
-                    }
-                }
-            }
-            ExitStatus::ExitedWith(0)
+            });
+            output_status(ctx, cmd_name, result)
         }
         [name] => match ShellOption::parse(name) {
             Some(option) => {

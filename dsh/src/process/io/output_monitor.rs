@@ -26,7 +26,8 @@
 //!
 //! Terminal rendering is best-effort and isolated from pipe ownership:
 //! once rendering fails, this monitor stops rendering but continues draining,
-//! capturing and observing output for the rest of its lifetime.
+//! capturing and observing output for the rest of its lifetime. Foreground
+//! scripts also report stdout delivery errors after the job completes.
 
 mod concurrent;
 pub(crate) use concurrent::ConcurrentOutputDrain;
@@ -76,6 +77,8 @@ pub struct OutputMonitor {
     /// directly so a not-yet-dispatched readiness event cannot hide bytes
     /// the kernel already holds.
     inner: tokio::io::unix::AsyncFd<std::fs::File>,
+    running_eof: bool,
+    resume_drain: bool,
     /// Incomplete record bytes kept across calls. New chunk bytes are
     /// appended here first, so a multi-byte character split across reads
     /// is only projected to the text observer once its record completes.
@@ -87,7 +90,8 @@ pub struct OutputMonitor {
     // Cached renderer to avoid repeated allocations.
     // Safe to hold as it no longer holds StdoutLock persistently.
     pub(crate) renderer: TerminalRenderer,
-    renderer_failed: bool,
+    renderer_error: Option<anyhow::Error>,
+    script_stdout: bool,
     // Prompt separation belongs only to interactive terminal presentation.
     prefix_output: bool,
     observer: Option<SharedOutputObserver>,
@@ -118,11 +122,14 @@ impl OutputMonitor {
             .context("OutputMonitor AsyncFd failed")?;
         Ok(OutputMonitor {
             inner,
+            running_eof: false,
+            resume_drain: false,
             pending_line: Vec::new(),
             outputed: false,
             captured_output: Vec::new(),
             renderer: TerminalRenderer::new(),
-            renderer_failed: false,
+            renderer_error: None,
+            script_stdout: false,
             prefix_output: true,
             observer,
             observed_stream,
@@ -140,7 +147,21 @@ impl OutputMonitor {
     ) -> Result<Self> {
         let mut monitor = Self::new(fd, ctx.output_observer.clone(), observed_stream)?;
         monitor.prefix_output = ctx.interactive && std::io::stdout().is_terminal();
+        monitor.script_stdout =
+            !ctx.interactive && ctx.foreground && observed_stream == ObservedStream::Stdout;
         Ok(monitor)
+    }
+
+    pub(crate) fn script_stdout_error(&self) -> Option<&anyhow::Error> {
+        self.renderer_error.as_ref().filter(|_| self.script_stdout)
+    }
+
+    fn display_writer(&self) -> fn(&mut TerminalRenderer, &[u8]) -> Result<()> {
+        if self.script_stdout {
+            |_, bytes| Ok(crate::terminal::renderer::write_script_stdout(bytes)?)
+        } else {
+            Self::flush_terminal
+        }
     }
 
     pub(crate) fn stream(&self) -> ObservedStream {
@@ -182,7 +203,7 @@ impl OutputMonitor {
     }
 
     /// Best-effort display flush: a renderer failure disables rendering for
-    /// the rest of this monitor's lifetime (sticky `renderer_failed`), logs
+    /// the rest of this monitor's lifetime (sticky `renderer_error`), logs
     /// one diagnostic, and never propagates as a drain `Err`. The display
     /// scratch buffer is always cleared so a long-running job cannot grow it
     /// without bound; capture and observer data is already recorded.
@@ -194,15 +215,15 @@ impl OutputMonitor {
             return;
         }
 
-        if !self.renderer_failed
+        if self.renderer_error.is_none()
             && let Err(err) = flush(&mut self.renderer, display)
         {
-            self.renderer_failed = true;
             tracing::warn!(
                 stream = ?self.observed_stream,
                 error = %err,
                 "OutputMonitor renderer failed; terminal rendering disabled for this monitor"
             );
+            self.renderer_error = Some(err);
         }
 
         display.clear();
@@ -229,10 +250,15 @@ impl OutputMonitor {
     /// Newline `0x0A` never appears inside a UTF-8 multi-byte sequence, so
     /// record framing never splits a character for the observer projection.
     fn feed_bytes(&mut self, display: &mut Vec<u8>, bytes: &[u8]) {
-        self.pending_line.extend_from_slice(bytes);
-        while let Some(newline) = self.pending_line.iter().position(|&byte| byte == b'\n') {
-            let record: Vec<u8> = self.pending_line.drain(..=newline).collect();
-            self.publish_record(display, &record);
+        for part in bytes.split_inclusive(|&byte| byte == b'\n') {
+            if part.last() != Some(&b'\n') {
+                self.pending_line.extend_from_slice(part);
+            } else if self.pending_line.is_empty() {
+                self.publish_record(display, part);
+            } else {
+                self.pending_line.extend_from_slice(part);
+                self.flush_pending_fragment(display);
+            }
         }
     }
 
@@ -255,9 +281,33 @@ impl OutputMonitor {
     /// monopolize a lifecycle scan. A partial line with no newline stays in
     /// `pending_line` for a future call; only EOF publishes it early.
     pub fn drain_ready_now(&mut self) -> Result<()> {
-        let mut flush = Self::flush_terminal;
-        let _ = self.drain_ready_now_with_budget(RUNNING_DRAIN_BUDGET_BYTES, &mut flush)?;
+        let mut flush = self.display_writer();
+        let outcome = self.drain_ready_now_with_budget(RUNNING_DRAIN_BUDGET_BYTES, &mut flush)?;
+        self.running_eof = outcome.eof;
+        self.resume_drain = outcome.budget_exhausted;
         Ok(())
+    }
+
+    /// A wake only requests another bounded scan. Always rescan direct fds
+    /// after consuming an edge, including a stale edge from a previous read.
+    pub(crate) async fn wait_for_output(monitors: &[Self]) -> std::io::Result<()> {
+        use std::task::Poll;
+        std::future::poll_fn(|cx| {
+            for monitor in monitors {
+                if monitor.resume_drain {
+                    return Poll::Ready(Ok(()));
+                }
+                // Hangup stays readable even when there are no bytes left.
+                if !monitor.running_eof
+                    && let Poll::Ready(ready) = monitor.inner.poll_read_ready(cx)
+                {
+                    ready?.clear_ready();
+                    return Poll::Ready(Ok(()));
+                }
+            }
+            Poll::Pending
+        })
+        .await
     }
 
     fn drain_ready_now_with_budget<F>(
@@ -293,7 +343,7 @@ impl OutputMonitor {
                 Ok(n) => {
                     bytes_read += n;
                     self.feed_bytes(&mut display, &chunk[..n]);
-                    if self.renderer_failed || display.len() >= RENDER_FLUSH_BYTES {
+                    if self.renderer_error.is_some() || display.len() >= RENDER_FLUSH_BYTES {
                         self.flush_display_with(&mut display, flush);
                     }
                 }
@@ -314,7 +364,7 @@ impl OutputMonitor {
     /// Explicit-ownership-wait drain: consume until EOF, publishing the
     /// pending fragment there. `wait PID` / `fg` only.
     pub async fn drain_to_eof(&mut self) -> Result<()> {
-        let mut flush = Self::flush_terminal;
+        let mut flush = self.display_writer();
         self.drain_to_eof_with(&mut flush).await
     }
 
@@ -336,7 +386,7 @@ impl OutputMonitor {
                 Ok(Err(err)) if err.kind() == ErrorKind::Interrupted => continue,
                 Ok(Ok(n)) => {
                     self.feed_bytes(&mut display, &chunk[..n]);
-                    if self.renderer_failed || display.len() >= RENDER_FLUSH_BYTES {
+                    if self.renderer_error.is_some() || display.len() >= RENDER_FLUSH_BYTES {
                         self.flush_display_with(&mut display, flush);
                     }
                 }
@@ -378,7 +428,7 @@ impl OutputMonitor {
     /// without EOF or a trailing newline: this monitor retires here, so
     /// keeping it would drop those bytes with the monitor.
     pub fn finalize_ready_now(&mut self) -> Result<()> {
-        let mut flush = Self::flush_terminal;
+        let mut flush = self.display_writer();
         self.finalize_ready_now_with(&mut flush)
     }
 
@@ -397,7 +447,7 @@ impl OutputMonitor {
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                 Ok(n) => {
                     self.feed_bytes(&mut display, &chunk[..n]);
-                    if self.renderer_failed || display.len() >= RENDER_FLUSH_BYTES {
+                    if self.renderer_error.is_some() || display.len() >= RENDER_FLUSH_BYTES {
                         self.flush_display_with(&mut display, flush);
                     }
                 }

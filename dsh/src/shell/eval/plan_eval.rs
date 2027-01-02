@@ -59,6 +59,10 @@ pub(crate) async fn evaluate_plan_in(
 ) -> Result<i32> {
     let mut last_exit_code = 0_i32;
     for list in &plan.lists {
+        // `exit` ends this execution environment's evaluation.
+        if shell.exited.is_some() {
+            break;
+        }
         match list.execution {
             ListExecutionMode::Foreground => {
                 match evaluate_foreground_list(shell, ctx, list, confirm, env).await? {
@@ -101,6 +105,9 @@ async fn evaluate_foreground_list(
     let mut last_exit_code = 0_i32;
     let mut gate_op = ListOp::None;
     for planned in &list.jobs {
+        if shell.exited.is_some() {
+            break;
+        }
         let next_gate_op = planned.list_op.clone();
         let should_run = match gate_op {
             ListOp::None => true,
@@ -112,6 +119,23 @@ async fn evaluate_foreground_list(
                 "helper skips job '{}' due to gate_op:{:?} last_exit_code:{}",
                 planned.source, gate_op, last_exit_code
             );
+            gate_op = next_gate_op;
+            continue;
+        }
+
+        // Helpers cannot evaluate explicit readers or run the picker. Reject
+        // after gating but before expansion, so raw input never escapes.
+        let unsupported = if planned.pick.is_some() {
+            Some(super::super::struct_pipe::Pick::FOREGROUND)
+        } else if planned.struct_pipe_input.is_some() {
+            Some("structured input requires the foreground shell")
+        } else {
+            None
+        };
+        if let Some(message) = unsupported {
+            let _ = ctx.write_stderr(message);
+            last_exit_code = 1;
+            super::publish_exit_status(shell, last_exit_code);
             gate_op = next_gate_op;
             continue;
         }
@@ -152,7 +176,7 @@ async fn evaluate_foreground_list(
         // so `false && jobs &` stays silent. Pipelines already passed the
         // whole-pipeline preflight during materialization.
         if env == PlanEvaluationEnvironment::AsyncList
-            && let Err(failure) = reject_session_bound_background(&job, shell)
+            && let Err(failure) = reject_session_bound_background(&job)
         {
             let _ = ctx.write_stderr(&failure.message);
             last_exit_code = failure.exit_code;
@@ -191,7 +215,7 @@ async fn evaluate_foreground_list(
             JobLaunchOutcome::Process(state @ ProcessState::Completed(_, _)) => {
                 // Same frozen-policy status as the top-level loop; the tail
                 // copy survives only for process-less jobs.
-                last_exit_code = super::super::job::completed_job_status(&job, state)?;
+                last_exit_code = super::super::job::completed_job_status(ctx, &job, state)?;
             }
             JobLaunchOutcome::CommandFailed(failure) => {
                 failure.report(ctx);

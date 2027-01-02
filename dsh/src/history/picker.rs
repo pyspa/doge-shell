@@ -197,6 +197,8 @@ pub struct HistoryPicker {
     now: i64,
     /// Terminal width, for column selection and cwd truncation.
     width: u16,
+    /// Usable rows of the last rendered list, excluding the border and help.
+    page_rows: u16,
 }
 
 impl HistoryPicker {
@@ -220,6 +222,8 @@ impl HistoryPicker {
             home: dirs::home_dir().map(|p| p.to_string_lossy().into_owned()),
             now,
             width: 80,
+            // Keep the pre-draw default for callers handling keys directly.
+            page_rows: 10,
         };
         picker.recompute();
         picker
@@ -367,11 +371,6 @@ impl HistoryPicker {
         PickerAction::Redraw
     }
 
-    /// Rows the list can show, used for paging.
-    fn page(&self) -> usize {
-        10
-    }
-
     pub fn on_key(&mut self, key: KeyEvent) -> PickerAction {
         const CTRL: KeyModifiers = KeyModifiers::CONTROL;
 
@@ -418,8 +417,8 @@ impl HistoryPicker {
 
             (KeyCode::Up, _) | (KeyCode::Char('p'), CTRL) => self.move_selection(-1),
             (KeyCode::Down, _) | (KeyCode::Char('n'), CTRL) => self.move_selection(1),
-            (KeyCode::PageUp, _) => self.move_selection(-(self.page() as isize)),
-            (KeyCode::PageDown, _) => self.move_selection(self.page() as isize),
+            (KeyCode::PageUp, _) => self.move_selection(-(self.page_rows as isize)),
+            (KeyCode::PageDown, _) => self.move_selection(self.page_rows as isize),
             (KeyCode::Home, _) => self.move_selection(isize::MIN / 2),
             (KeyCode::End, _) => self.move_selection(isize::MAX / 2),
 
@@ -509,11 +508,29 @@ impl HistoryPicker {
     }
 
     pub fn rows(&self) -> Vec<PickerRow> {
+        self.rows_for(&self.filtered)
+    }
+
+    fn visible_rows(&self, height: usize) -> (Vec<PickerRow>, Option<usize>) {
+        if height == 0 || self.filtered.is_empty() {
+            return (Vec::new(), None);
+        }
+        // Each flattened command occupies one line. Match a fresh ListState:
+        // scroll only as far as necessary to reveal the selection.
+        let start = (self.selected + 1).saturating_sub(height);
+        let end = start.saturating_add(height).min(self.filtered.len());
+        (
+            self.rows_for(&self.filtered[start..end]),
+            Some(self.selected - start),
+        )
+    }
+
+    fn rows_for(&self, indices: &[usize]) -> Vec<PickerRow> {
         let columns = columns_for_width(self.width);
         // Leave the rest of the line for the command itself.
         let cwd_budget = (self.width as usize / 4).clamp(8, 30);
 
-        self.filtered
+        indices
             .iter()
             .map(|index| {
                 let entry = &self.entries[*index];
@@ -628,7 +645,7 @@ pub fn run(mut picker: HistoryPicker) -> Result<Option<String>> {
     let mut terminal = Terminal::new(backend)?;
 
     loop {
-        terminal.draw(|frame| draw(frame, &picker))?;
+        terminal.draw(|frame| draw(frame, &mut picker))?;
 
         match event::read()? {
             Event::Key(key) if key.kind == event::KeyEventKind::Press => match picker.on_key(key) {
@@ -642,7 +659,7 @@ pub fn run(mut picker: HistoryPicker) -> Result<Option<String>> {
     }
 }
 
-fn draw(frame: &mut ratatui::Frame, picker: &HistoryPicker) {
+fn draw(frame: &mut ratatui::Frame, picker: &mut HistoryPicker) {
     use ratatui::layout::{Constraint, Direction, Layout};
     use ratatui::style::{Color, Modifier, Style};
     use ratatui::text::{Line, Span};
@@ -666,9 +683,11 @@ fn draw(frame: &mut ratatui::Frame, picker: &HistoryPicker) {
         chunks[0],
     );
 
-    let rows = picker.rows();
+    let block = Block::default().borders(Borders::TOP);
+    picker.page_rows = block.inner(chunks[1]).height;
+    let (rows, selected) = picker.visible_rows(usize::from(picker.page_rows));
     let items: Vec<ListItem> = rows
-        .iter()
+        .into_iter()
         .map(|row| {
             let mut spans = Vec::new();
             if !row.status.is_empty() {
@@ -706,18 +725,15 @@ fn draw(frame: &mut ratatui::Frame, picker: &HistoryPicker) {
                     Style::default().fg(Color::Cyan),
                 ));
             }
-            spans.push(Span::raw(row.command.clone()));
+            spans.push(Span::raw(row.command));
             ListItem::new(Line::from(spans))
         })
         .collect();
 
     let list = List::new(items)
-        .block(Block::default().borders(Borders::TOP))
+        .block(block)
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-    let mut state = ListState::default();
-    if picker.matched() > 0 {
-        state.select(Some(picker.selected()));
-    }
+    let mut state = ListState::default().with_selected(selected);
     frame.render_stateful_widget(list, chunks[1], &mut state);
 
     frame.render_widget(

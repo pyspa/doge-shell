@@ -1,5 +1,7 @@
 use super::*;
-use dsh_types::cron::job::{AgentJobSpec, RunOutcome, RunSelector, RunState, RunTrigger};
+use dsh_types::cron::job::{
+    AgentJobSpec, RunOutcome, RunSelector, RunState, RunTrigger, lease_secs,
+};
 use tempfile::TempDir;
 
 const NOW: i64 = 1_717_234_200;
@@ -114,6 +116,29 @@ fn a_job_round_trips_through_the_store() {
 }
 
 #[test]
+fn failed_second_delete_rolls_back_the_first_job_and_preserves_its_note() {
+    let (dir, store) = store();
+    let selectors = ["first", "second"];
+    for name in selectors {
+        store.create(&spec(name, "1h"), &env(), NOW, false).unwrap();
+    }
+    store.set_notepad("first", "keep this").unwrap();
+    raw(&dir)
+        .execute_batch(
+            "CREATE TRIGGER stop_delete BEFORE DELETE ON jobs WHEN OLD.name = 'second'
+             BEGIN SELECT RAISE(ABORT, 'second delete failed'); END;",
+        )
+        .unwrap();
+    let error = store.delete_jobs(&selectors).unwrap_err();
+    assert!(
+        error.to_string().contains("second delete failed"),
+        "{error}"
+    );
+    assert_eq!(store.list().unwrap().len(), 2);
+    assert_eq!(store.notepad("first").unwrap(), "keep this");
+}
+
+#[test]
 fn an_agent_job_keeps_its_grant() {
     let (_dir, store) = store();
     let mut job = spec("digest", "@daily");
@@ -187,6 +212,7 @@ fn upserting_an_existing_job_preserves_its_id_and_run_history() {
         "the new definition must take effect"
     );
     assert_eq!(job.run_count, 1, "run history must survive the upsert");
+    assert_eq!(job.next_run_at, Some(NOW + 100 + 600));
     assert_eq!(store.runs(&RunQuery::default()).unwrap().len(), 1);
 }
 
@@ -235,6 +261,27 @@ fn upserting_an_existing_job_keeps_its_original_cwd_and_env() {
         stored_env.contains("interactive-shell"),
         "env must stay the one from first registration, got {stored_env}"
     );
+}
+
+#[test]
+fn upsert_rebases_only_changed_schedules_and_respects_pause() {
+    let (_dir, store) = store();
+    let reload = |schedule: &str, elapsed| {
+        store
+            .upsert(&spec("probe", schedule), &env(), NOW + elapsed)
+            .unwrap();
+        store.get("probe").unwrap().next_run_at
+    };
+    assert_eq!(reload("5m", 0), Some(NOW + 300));
+    assert_eq!(reload("5m", 20), Some(NOW + 300));
+    assert_eq!(reload("@manual", 30), None);
+    store.trigger("probe", NOW + 40).unwrap();
+    assert_eq!(reload("@manual", 50), Some(NOW + 40));
+    assert_eq!(reload("5m", 60), Some(NOW + 360));
+    store.set_paused("probe", true, NOW + 70).unwrap();
+    assert_eq!(reload("10m", 80), None);
+    store.set_paused("probe", false, NOW + 90).unwrap();
+    assert_eq!(reload("10m", 100), Some(NOW + 690));
 }
 
 #[test]
@@ -498,6 +545,38 @@ fn trigger_refuses_a_blocked_job() {
         .execute("UPDATE jobs SET blocked = 1 WHERE name = 'probe'", [])
         .unwrap();
     assert!(store.trigger("probe", NOW).is_err());
+}
+
+#[test]
+fn failed_named_resume_rolls_back_earlier_jobs_in_the_batch() {
+    let (dir, store) = store();
+    let selectors = ["first", "second"];
+    for name in selectors {
+        store.create(&spec(name, "1h"), &env(), NOW, false).unwrap();
+    }
+    store.set_jobs_paused(&selectors, true, NOW).unwrap();
+    raw(&dir)
+        .execute(
+            "UPDATE jobs SET schedule_spec = 'invalid' WHERE name = 'second'",
+            [],
+        )
+        .unwrap();
+    assert!(store.set_jobs_paused(&selectors, false, NOW + 20).is_err());
+    assert!(store.get("first").unwrap().paused);
+    assert_eq!(store.set_all_paused(false, NOW + 30).unwrap(), 0);
+}
+
+#[test]
+fn resuming_an_enabled_job_keeps_its_existing_slot() {
+    let (_dir, store) = store();
+    store
+        .create(&spec("probe", "1h"), &env(), NOW, false)
+        .unwrap();
+    store.set_paused("probe", false, NOW + 30).unwrap();
+    assert_eq!(store.get("probe").unwrap().next_run_at, Some(NOW + 3600));
+    make_due(&store, "probe", NOW + 40);
+    store.set_paused("probe", false, NOW + 50).unwrap();
+    assert_eq!(store.get("probe").unwrap().next_run_at, Some(NOW + 40));
 }
 
 /// Resuming re-bases rather than restoring the old slot: the point of pausing
@@ -951,7 +1030,7 @@ fn history_can_be_narrowed_to_failures() {
 #[test]
 fn a_notepad_round_trips_and_lives_outside_the_agent_state() {
     let (dir, store) = store();
-    store
+    let id = store
         .create(&spec("probe", "1h"), &env(), NOW, false)
         .unwrap();
 
@@ -959,7 +1038,7 @@ fn a_notepad_round_trips_and_lives_outside_the_agent_state() {
     store.set_notepad("probe", "remember this").unwrap();
     assert_eq!(store.notepad("probe").unwrap(), "remember this");
 
-    let path = store.notepad_path("probe");
+    let path = store.notepad_path(id);
     assert!(path.starts_with(root(&dir)), "{}", path.display());
     assert!(!path.to_string_lossy().contains("/agent/"));
 
@@ -987,8 +1066,88 @@ fn a_notepad_is_capped() {
 #[test]
 fn a_notepad_path_cannot_escape_its_directory() {
     let (dir, store) = store();
-    let path = store.notepad_path("../../etc/passwd");
-    assert_eq!(path.parent().unwrap(), root(&dir).join("notepad"));
+    let id = store
+        .create(&spec("team/nightly", "1h"), &env(), NOW, false)
+        .unwrap();
+    let path = store.notepad_path(id);
+    assert_eq!(path.parent().unwrap(), root(&dir).join("notepad/by-id"));
+}
+
+#[test]
+fn notepads_follow_renames_and_survive_other_jobs_with_similar_names() {
+    let (_dir, store) = store();
+    for (name, note) in [("report.daily", "first"), ("report_daily", "second")] {
+        store.create(&spec(name, "1h"), &env(), NOW, false).unwrap();
+        store.set_notepad(name, note).unwrap();
+    }
+    store
+        .patch(
+            "report.daily",
+            &CronJobPatch {
+                name: Some("renamed".into()),
+                ..Default::default()
+            },
+            NOW,
+        )
+        .unwrap();
+    store
+        .create(&spec("report.daily", "1h"), &env(), NOW, false)
+        .unwrap();
+    assert_eq!(store.notepad("report.daily").unwrap(), "");
+    store.delete("report.daily").unwrap();
+    assert_eq!(store.notepad("renamed").unwrap(), "first");
+    assert_eq!(store.notepad("report_daily").unwrap(), "second");
+}
+
+#[test]
+fn legacy_notepads_migrate_once_and_ambiguous_and_unowned_files_survive() {
+    let (dir, store) = store();
+    let long_name = "nested/".repeat(44);
+    store
+        .create(&spec(&long_name, "1h"), &env(), NOW, false)
+        .unwrap();
+    for name in ["only", "report.daily", "report_daily"] {
+        store.create(&spec(name, "1h"), &env(), NOW, false).unwrap();
+    }
+    let migrated = store
+        .create(&spec("in-progress", "1h"), &env(), NOW, false)
+        .unwrap();
+    store
+        .set_notepad("in-progress", "already migrated")
+        .unwrap();
+    drop(store);
+    let legacy = root(&dir).join("notepad");
+    for name in ["only", "report_daily", "orphan", "in-progress"] {
+        std::fs::write(legacy.join(format!("{name}.md")), name).unwrap();
+    }
+    raw(&dir).pragma_update(None, "user_version", 2).unwrap();
+    let store = SqliteCronStore::open(&root(&dir)).unwrap();
+    assert_eq!(store.notepad(&long_name).unwrap(), "");
+    assert_eq!(store.notepad("only").unwrap(), "only");
+    assert_eq!(
+        std::fs::read_to_string(store.notepad_path(migrated)).unwrap(),
+        "already migrated"
+    );
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("in-progress.md")).unwrap(),
+        "in-progress"
+    );
+    assert!(!legacy.join("only.md").exists());
+    for name in ["report.daily", "report_daily"] {
+        assert_eq!(store.notepad(name).unwrap(), "");
+    }
+    store.delete("report.daily").unwrap();
+    drop(store);
+    let reopened = SqliteCronStore::open(&root(&dir)).unwrap();
+    assert_eq!(reopened.notepad("report_daily").unwrap(), "");
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("report_daily.md")).unwrap(),
+        "report_daily"
+    );
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("orphan.md")).unwrap(),
+        "orphan"
+    );
 }
 
 #[test]
@@ -1075,6 +1234,47 @@ fn editing_one_field_leaves_the_rest_alone() {
     assert_eq!(job.command, "echo goodbye");
     assert_eq!(job.schedule_spec, "5m");
     assert_eq!(job.timeout_secs, 60);
+}
+
+#[test]
+fn repeating_the_schedule_can_repair_a_missing_periodic_slot() {
+    let (dir, store) = store();
+    store
+        .create(&spec("probe", "1h"), &env(), NOW, false)
+        .unwrap();
+    raw(&dir)
+        .execute("UPDATE jobs SET next_run_at = NULL", [])
+        .unwrap();
+    let patch = CronJobPatch {
+        schedule: Some((parse_schedule("1h").unwrap(), "1h".into())),
+        ..Default::default()
+    };
+    store.patch("probe", &patch, NOW + 10).unwrap();
+    assert_eq!(store.get("probe").unwrap().next_run_at, Some(NOW + 3610));
+}
+
+#[test]
+fn repeating_the_schedule_in_an_edit_preserves_pending_runs() {
+    let (_dir, store) = store();
+    for schedule in ["@manual", "@reboot", "1h"] {
+        store
+            .create(&spec("probe", schedule), &env(), NOW, true)
+            .unwrap();
+        let patch = CronJobPatch {
+            schedule: Some((parse_schedule(schedule).unwrap(), schedule.into())),
+            command: Some("echo updated".into()),
+            ..Default::default()
+        };
+        let original = store.get("probe").unwrap().next_run_at;
+        store.patch("probe", &patch, NOW + 10).unwrap();
+        let job = store.get("probe").unwrap();
+        assert_eq!(job.command, "echo updated");
+        assert_eq!(job.next_run_at, original);
+
+        make_due(&store, "probe", NOW + 20);
+        store.patch("probe", &patch, NOW + 30).unwrap();
+        assert_eq!(store.get("probe").unwrap().next_run_at, Some(NOW + 20));
+    }
 }
 
 /// The next slot has to move with the schedule, or the job keeps one more
@@ -1702,4 +1902,305 @@ fn run_output_by_id_treats_wildcard_characters_in_the_prefix_literally() {
 fn attach_agent_task_errors_instead_of_silently_no_opping_on_an_unknown_run_id() {
     let (_dir, store) = store();
     assert!(store.attach_agent_task("no-such-run", "task-1").is_err());
+}
+
+#[test]
+fn late_and_duplicate_completions_cannot_release_the_current_run() {
+    let (_dir, store) = store();
+    store
+        .create(&spec("probe", "5s"), &env(), NOW, false)
+        .unwrap();
+    let first = store
+        .claim_one("probe", NOW, "driver", RunTrigger::Manual)
+        .unwrap();
+    store.start(&first.run_id, NOW).unwrap();
+    let later = NOW + 121;
+    let next = store
+        .claim_due(later, "driver", 1, RunTrigger::Tick)
+        .unwrap()
+        .remove(0);
+    let success = outcome(RunState::Succeeded);
+    assert!(store.complete(&first.run_id, &success, later).is_err());
+    let job = store.get("probe").unwrap();
+    assert!(job.running);
+    assert_eq!((job.run_count, job.fail_count), (1, 1));
+    store.complete(&next.run_id, &success, later).unwrap();
+    assert!(store.complete(&next.run_id, &success, later).is_err());
+    assert_eq!(store.get("probe").unwrap().run_count, 2);
+}
+
+#[test]
+fn unfinished_legacy_run_cannot_use_a_newer_claim_from_the_same_driver() {
+    let (dir, store) = store();
+    store
+        .create(&spec("probe", "5s"), &env(), NOW, false)
+        .unwrap();
+    let old = store
+        .claim_one("probe", NOW, "driver", RunTrigger::Manual)
+        .unwrap();
+    // Older versions inserted a new run for the same owner while leaving
+    // the previous run queued. A clock step can reverse their timestamps.
+    let new_id = uuid::Uuid::new_v4().to_string();
+    raw(&dir)
+        .execute(
+            "INSERT INTO runs(id, job_id, scheduled_for, state, trigger, owner) \
+             SELECT ?1, job_id, ?2, state, trigger, owner FROM runs WHERE id = ?3",
+            params![new_id, NOW - 10, old.run_id],
+        )
+        .unwrap();
+    let success = outcome(RunState::Succeeded);
+    assert!(store.start(&old.run_id, NOW).is_err());
+    assert!(store.complete(&old.run_id, &success, NOW).is_err());
+    assert!(store.get("probe").unwrap().running);
+    store.start(&new_id, NOW).unwrap();
+    store.complete(&new_id, &success, NOW).unwrap();
+    let job = store.get("probe").unwrap();
+    assert_eq!(
+        (job.run_count, job.fail_count, job.consecutive_failures),
+        (2, 1, 0)
+    );
+    let runs = store.runs(&RunQuery::default()).unwrap();
+    let old = runs.iter().find(|run| run.id == old.run_id).unwrap();
+    assert_eq!(
+        (old.state, old.reason),
+        (RunState::Failed, Some(RunReason::Timeout))
+    );
+}
+
+#[test]
+fn reclaiming_legacy_rows_preserves_more_recent_failure_and_skip_streaks() {
+    for (state, prune_success) in [
+        (RunState::Failed, false),
+        (RunState::Failed, true),
+        (RunState::Skipped, false),
+        (RunState::Skipped, true),
+    ] {
+        let (dir, store) = store();
+        let job_id = store
+            .create(&spec("probe", "5s"), &env(), NOW, false)
+            .unwrap();
+        // Legacy history in insertion order: orphan, success, failure/skip.
+        let db = raw(&dir);
+        for (slot, value) in ["running", "succeeded", state.as_str()].iter().enumerate() {
+            db.execute(
+                "INSERT INTO runs(id, job_id, scheduled_for, state, finished_at, trigger, owner) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'manual', 'old')",
+                params![
+                    slot.to_string(),
+                    job_id,
+                    NOW + slot as i64,
+                    value,
+                    (slot > 0).then_some(NOW)
+                ],
+            )
+            .unwrap();
+        }
+        let failed = i64::from(state == RunState::Failed);
+        if prune_success {
+            // Retention deletes finished history without changing job totals.
+            db.execute("DELETE FROM runs WHERE state = 'succeeded'", [])
+                .unwrap();
+        }
+        db.execute(
+            "UPDATE jobs SET run_count = 2, fail_count = ?1, consecutive_failures = ?1, \
+             consecutive_skips = ?2 WHERE id = ?3",
+            params![failed, 1 - failed, job_id],
+        )
+        .unwrap();
+        let run = store
+            .claim_one("probe", NOW + 3, "new", RunTrigger::Manual)
+            .unwrap();
+        store
+            .complete(&run.run_id, &outcome(state), NOW + 4)
+            .unwrap();
+        let job = store.get("probe").unwrap();
+        assert_eq!(job.run_count, 4);
+        assert_eq!(job.fail_count, 1 + 2 * u64::from(state == RunState::Failed));
+        assert_eq!(i64::from(job.consecutive_failures), 2 * failed);
+        let skips: i64 = db
+            .query_row(
+                "SELECT consecutive_skips FROM jobs WHERE id = ?1",
+                [job.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(skips, 2 * (1 - failed));
+        assert!(
+            !store
+                .incidents(true, 20)
+                .unwrap()
+                .iter()
+                .any(|i| i.kind == IncidentKind::Failing)
+        );
+    }
+}
+
+#[test]
+fn a_legacy_gap_inside_the_current_failure_streak_still_triggers_an_incident() {
+    let (dir, store) = store();
+    let job_id = store
+        .create(&spec("probe", "5s"), &env(), NOW, false)
+        .unwrap();
+    // 48 earlier successes have aged out. The failure on each side of the
+    // orphan still belongs to the current streak, making it three failures.
+    let db = raw(&dir);
+    for (slot, state) in ["succeeded", "failed", "running", "queued"]
+        .iter()
+        .enumerate()
+    {
+        db.execute(
+            "INSERT INTO runs(id, job_id, scheduled_for, state, finished_at, trigger, owner) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 'manual', 'owner')",
+            params![
+                slot.to_string(),
+                job_id,
+                NOW + slot as i64,
+                state,
+                (slot < 2).then_some(NOW)
+            ],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE jobs SET run_count = 50, fail_count = 1, consecutive_failures = 1, \
+         claimed_by = 'owner', claimed_until = ?1 WHERE id = ?2",
+        params![NOW + 60, job_id],
+    )
+    .unwrap();
+    store
+        .complete("3", &outcome(RunState::Failed), NOW + 4)
+        .unwrap();
+    let job = store.get("probe").unwrap();
+    assert_eq!(
+        (job.run_count, job.fail_count, job.consecutive_failures),
+        (52, 3, 3)
+    );
+    assert!(
+        store
+            .incidents(true, 20)
+            .unwrap()
+            .iter()
+            .any(|i| i.kind == IncidentKind::Failing)
+    );
+}
+
+#[test]
+fn expired_worker_cannot_start_or_publish_before_the_next_scan() {
+    let (_dir, store) = store();
+    store
+        .create(&spec("probe", "5s"), &env(), NOW, false)
+        .unwrap();
+    let old = store
+        .claim_one("probe", NOW, "driver", RunTrigger::Manual)
+        .unwrap();
+    let deadline = NOW + lease_secs(old.timeout_secs);
+    assert!(store.start(&old.run_id, deadline).is_err());
+    let success = outcome(RunState::Succeeded);
+    assert!(store.complete(&old.run_id, &success, deadline).is_err());
+
+    let new = store
+        .claim_one("probe", deadline, "driver", RunTrigger::Manual)
+        .unwrap();
+    assert_eq!(store.get("probe").unwrap().fail_count, 1);
+    store.start(&new.run_id, deadline).unwrap();
+    store.complete(&new.run_id, &success, deadline).unwrap();
+    assert_eq!(store.get("probe").unwrap().run_count, 2);
+}
+
+#[test]
+fn valid_worker_start_has_time_to_finish_before_reclaim() {
+    let (_dir, store) = store();
+    store
+        .create(&spec("probe", "5s"), &env(), NOW, false)
+        .unwrap();
+    let run = store
+        .claim_one("probe", NOW, "driver", RunTrigger::Manual)
+        .unwrap();
+    let claim_deadline = NOW + lease_secs(run.timeout_secs);
+    store.start(&run.run_id, claim_deadline - 1).unwrap();
+    assert!(
+        store
+            .claim_due(claim_deadline, "other", 1, RunTrigger::Tick)
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .complete(
+            &run.run_id,
+            &outcome(RunState::Succeeded),
+            claim_deadline + 1,
+        )
+        .unwrap();
+}
+
+#[test]
+fn startup_claims_are_private_to_the_session_and_leave_manual_requests_alone() {
+    let (dir, store) = store();
+    for name in ["first", "second", "paused", "blocked", "requested"] {
+        store
+            .create(&spec(name, "@reboot"), &env(), NOW, false)
+            .unwrap();
+    }
+    store.set_paused("paused", true, NOW).unwrap();
+    raw(&dir)
+        .execute("UPDATE jobs SET blocked=1 WHERE name='blocked'", [])
+        .unwrap();
+    store.trigger("requested", NOW).unwrap();
+    let ids = store.startup_job_ids(NOW).unwrap();
+    assert_eq!(ids.len(), 2);
+    for (i, batch) in ids.chunks(1).enumerate() {
+        let now = NOW + i as i64;
+        let claims = store.claim_startup_batch(batch, now, "session").unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].job_name, ["first", "second"][i]);
+        assert_eq!(claims[0].trigger, RunTrigger::Startup);
+        store
+            .complete(&claims[0].run_id, &outcome(RunState::Succeeded), now)
+            .unwrap();
+        if i == 0 {
+            store
+                .create(&spec("late", "@reboot"), &env(), now, false)
+                .unwrap();
+            store.set_paused("paused", false, now).unwrap();
+        }
+    }
+    assert_eq!(store.get("late").unwrap().run_count, 0);
+    assert_eq!(store.get("paused").unwrap().run_count, 0);
+    assert_eq!(store.preview_due_jobs(NOW + 2, 10).unwrap(), ["requested"]);
+    let tick = store
+        .claim_due(NOW + 2, "outside", 10, RunTrigger::Tick)
+        .unwrap();
+    assert_eq!(tick.len(), 1);
+    assert_eq!(tick[0].job_name, "requested");
+    let next_ids = store.startup_job_ids(NOW + 3).unwrap();
+    assert_eq!(next_ids.len(), 4);
+    store.set_paused("first", true, NOW + 3).unwrap();
+    store.trigger("second", NOW + 3).unwrap();
+    store
+        .upsert(&spec("late", "@manual"), &env(), NOW + 3)
+        .unwrap();
+    let claims = store
+        .claim_startup_batch(&next_ids, NOW + 4, "new-session")
+        .unwrap();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].job_name, "paused");
+    assert_eq!(store.preview_due_jobs(NOW + 4, 10).unwrap(), ["second"]);
+}
+
+#[test]
+fn running_a_paused_job_now_does_not_schedule_it() {
+    let (_dir, store) = store();
+    store
+        .create(&spec("probe", "5m"), &env(), NOW, false)
+        .unwrap();
+    store.set_paused("probe", true, NOW).unwrap();
+    let run = store
+        .claim_one("probe", NOW, "manual", RunTrigger::Manual)
+        .unwrap();
+    store
+        .complete(&run.run_id, &outcome(RunState::Succeeded), NOW + 1)
+        .unwrap();
+    let job = store.get("probe").unwrap();
+    assert!(job.paused);
+    assert_eq!(job.next_run_at, None);
 }

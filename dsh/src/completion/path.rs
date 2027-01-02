@@ -13,8 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+pub(crate) const PATH_CACHE_TTL: Duration = Duration::from_secs(2);
+
 static PATH_COMPLETION_CACHE: LazyLock<CompletionCache<Candidate>> =
-    LazyLock::new(|| CompletionCache::new(Duration::from_millis(2000)));
+    LazyLock::new(|| CompletionCache::new(PATH_CACHE_TTL));
 
 #[cfg(test)]
 mod membership_tests;
@@ -129,14 +131,21 @@ pub fn path_completion_prefix(input: &str) -> Result<Option<String>> {
 }
 
 pub fn path_completion_prefix_strict(input: &str, only_dirs: bool) -> Result<Option<String>> {
-    path_completion_prefix_strict_with_context(input, only_dirs, None)
+    path_completion_prefix_strict_with_context(input, None, |path| {
+        !only_dirs || path.ends_with('/')
+    })
 }
 
 fn path_completion_prefix_strict_with_context(
     input: &str,
-    only_dirs: bool,
     context: Option<&FileSystemContext>,
+    eligible: impl Fn(&str) -> bool,
 ) -> Result<Option<String>> {
+    let paths = prefix_listing(input, context)?;
+    Ok(best_prefix(input, &paths, eligible))
+}
+
+fn prefix_listing(input: &str, context: Option<&FileSystemContext>) -> Result<Arc<Vec<Candidate>>> {
     let path = Path::new(input);
     // Path::parent("dir/") is empty. A trailing separator means list the
     // directory itself, before considering a parent or the cwd fallback.
@@ -147,8 +156,14 @@ fn path_completion_prefix_strict_with_context(
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
     };
-    let paths = path_completion_path_with_context(directory.to_path_buf(), context)?;
+    path_completion_path_with_context(directory.to_path_buf(), context)
+}
 
+fn best_prefix(
+    input: &str,
+    paths: &[Candidate],
+    eligible: impl Fn(&str) -> bool,
+) -> Option<String> {
     // Read the shared listing once and retain only a borrowed winner. Ghost
     // completion runs on every keystroke: cloning all paths and sorting the
     // matches makes even a warm cache expensive in large directories.
@@ -158,9 +173,6 @@ fn path_completion_prefix_strict_with_context(
             let Candidate::Path(path) = candidate else {
                 return None;
             };
-            if only_dirs && !path.ends_with(std::path::MAIN_SEPARATOR) {
-                return None;
-            }
             if path.starts_with(input) {
                 Some(path.as_str())
             } else {
@@ -170,9 +182,19 @@ fn path_completion_prefix_strict_with_context(
                     .filter(|path| path.starts_with(input))
             }
         })
-        .min_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        .fold(None, |best: Option<&str>, matched| {
+            // Eligibility may stat an executable. Only check paths that can
+            // beat an already eligible winner, without caching permissions.
+            if best.is_none_or(|old| (matched.len(), matched) < (old.len(), old))
+                && eligible(matched)
+            {
+                Some(matched)
+            } else {
+                best
+            }
+        });
 
-    Ok(best.map(str::to_owned))
+    best.map(str::to_owned)
 }
 
 pub(crate) fn path_completion_prefix_for_shell_token(
@@ -180,38 +202,87 @@ pub(crate) fn path_completion_prefix_for_shell_token(
     only_dirs: bool,
     context: Option<&FileSystemContext>,
 ) -> Result<Option<String>> {
-    if raw_token.is_empty() {
-        return Ok(None);
+    path_completion_prefix_for_shell_token_filtered(raw_token, context, |path| {
+        !only_dirs || path.ends_with('/')
+    })
+}
+
+pub(crate) fn path_completion_prefix_for_shell_token_filtered(
+    raw_token: &str,
+    context: Option<&FileSystemContext>,
+    eligible: impl Fn(&str) -> bool,
+) -> Result<Option<String>> {
+    Ok(ShellPathPrefix::new(raw_token, context)?
+        .and_then(|prefix| prefix.select(raw_token, eligible)))
+}
+
+/// The selection and permission check must use the same listing, even if
+/// another completion request refreshes the directory in the meantime.
+pub(crate) struct ShellPathPrefix {
+    lookup: String,
+    literal_home: bool,
+    paths: Arc<Vec<Candidate>>,
+}
+
+impl ShellPathPrefix {
+    pub(crate) fn new(
+        raw_token: &str,
+        context: Option<&FileSystemContext>,
+    ) -> Result<Option<Self>> {
+        if raw_token.is_empty() {
+            return Ok(None);
+        }
+
+        let normalized = normalize_path_token(raw_token);
+        // Preserve source provenance before the listing cache expands an unquoted
+        // home prefix. A quoted/escaped tilde names a local directory instead.
+        let literal_home =
+            !raw_token.starts_with("~/") && (normalized == "~" || normalized.starts_with("~/"));
+        let lookup = if literal_home {
+            format!("./{normalized}")
+        } else {
+            normalized.clone()
+        };
+        let mut example = normalized.clone();
+        example.push('a');
+        if !format_path_for_token(&example, raw_token).starts_with(raw_token) {
+            return Ok(None);
+        }
+        let paths = prefix_listing(&lookup, context)?;
+        Ok(Some(Self {
+            lookup,
+            literal_home,
+            paths,
+        }))
     }
 
-    let normalized = normalize_path_token(raw_token);
-    // Preserve source provenance before the listing cache expands an unquoted
-    // home prefix. A quoted/escaped tilde names a local directory instead.
-    let literal_home =
-        !raw_token.starts_with("~/") && (normalized == "~" || normalized.starts_with("~/"));
-    let lookup = if literal_home {
-        format!("./{normalized}")
-    } else {
-        normalized.clone()
-    };
-    let Some(candidate) = path_completion_prefix_strict_with_context(&lookup, only_dirs, context)?
-    else {
-        return Ok(None);
-    };
-    let candidate = if literal_home {
-        candidate
-            .strip_prefix("./")
-            .unwrap_or(&candidate)
-            .to_string()
-    } else {
-        candidate
-    };
-
-    if candidate.len() <= normalized.len() || !candidate.starts_with(&normalized) {
-        return Ok(None);
+    pub(crate) fn len(&self) -> usize {
+        self.paths.len()
     }
 
-    Ok(Some(format_path_for_token(&candidate, raw_token)))
+    pub(crate) fn select(
+        &self,
+        raw_token: &str,
+        eligible: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let lookup = self.lookup.as_str();
+        let candidate = best_prefix(lookup, &self.paths, |path| {
+            let suffix = &path[lookup.len()..];
+            !suffix.is_empty()
+                && !suffix.chars().any(char::is_control)
+                && crate::completion::shell_path::preserves_path_quote(raw_token, path)
+                && eligible(path)
+        })?;
+        let (candidate, normalized) = if self.literal_home {
+            (candidate.strip_prefix("./")?, &lookup[2..])
+        } else {
+            (candidate.as_str(), lookup)
+        };
+        if candidate.len() <= normalized.len() || !candidate.starts_with(normalized) {
+            return None;
+        }
+        Some(format_path_for_token(candidate, raw_token))
+    }
 }
 
 fn entry_is_dir(entry: &std::fs::DirEntry) -> bool {
@@ -330,46 +401,64 @@ pub fn is_path_cached(path: &Path) -> bool {
         return false;
     };
 
-    // Only check cache, don't trigger background load.
-    //
-    // `get_entry` rather than `lookup`: this is a membership test, and `lookup`
-    // both walks every byte prefix of the key and clones the whole candidate Vec
-    // (one String per directory entry). This runs once per argument-ish highlight range
-    // on every keystroke, so the clone is the dominant cost. The prefix walk is
-    // also wrong for directory keys — it can match an unrelated directory whose
-    // path happens to be a prefix of this one (`/home/ma` vs `/home/ma2`).
-    if let Some(candidates) = PATH_COMPLETION_CACHE.get_entry(&request.key) {
-        let Some(name) = path.file_name() else {
-            return false;
-        };
-        // A bare 'foo' is listed under '.' as './foo'. Compare in the
-        // listing's display spelling rather than losing that provenance.
-        let path_str = request.display.join(name).display().to_string();
-        // Preserve the linear lookup's cheap first hit and single-entry miss.
-        // This equality check does not impose an ordering on trimmed paths.
-        if let Some(Candidate::Path(first)) = candidates.first()
-            && first.trim_end_matches(std::path::MAIN_SEPARATOR) == path_str
-        {
-            return true;
-        }
-        if candidates.len() <= 1 {
-            return false;
-        }
-        // scan_dir_candidates publishes only raw Candidate::Path values sorted
-        // by Candidate::Ord. Search that same order: trimming directory suffixes
-        // in the comparator would move "a/" before "a!" and break binary search.
-        // Joining file_name above leaves no trailing separator in this needle.
-        let mut needle = Candidate::Path(path_str);
-        if candidates.binary_search(&needle).is_ok() {
-            return true;
-        }
-        if let Candidate::Path(raw) = &mut needle {
-            raw.push(std::path::MAIN_SEPARATOR);
-        }
-        return candidates.binary_search(&needle).is_ok();
-    }
+    PATH_COMPLETION_CACHE
+        .get_entry(&request.key)
+        .is_some_and(|listing| listed_path(&request.display, path, &listing))
+}
 
-    false
+/// A frame sees a consistent listing for bare arguments. Resolve "." only
+/// once, even on a cache miss, and never trigger a scan from highlighting.
+#[derive(Default)]
+pub(crate) struct HighlightPaths {
+    cwd: std::cell::OnceCell<Option<Arc<Vec<Candidate>>>>,
+}
+
+impl HighlightPaths {
+    pub(crate) fn contains(&self, token: &str) -> bool {
+        let normalized = normalize_path_token(token);
+        let path = Path::new(&normalized);
+        if path.parent() != Some(Path::new("")) {
+            return is_path_cached(path);
+        }
+        self.cwd
+            .get_or_init(|| {
+                let request = DirectoryRequest::new(PathBuf::from(".")).ok()?;
+                PATH_COMPLETION_CACHE.get_entry(&request.key)
+            })
+            .as_ref()
+            .is_some_and(|listing| listed_path(Path::new("."), path, listing))
+    }
+}
+
+fn listed_path(display: &Path, path: &Path, candidates: &[Candidate]) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    // A bare 'foo' is listed under '.' as './foo'. Compare in the
+    // listing's display spelling rather than losing that provenance.
+    let path_str = display.join(name).display().to_string();
+    // Preserve the linear lookup's cheap first hit and single-entry miss.
+    // This equality check does not impose an ordering on trimmed paths.
+    if let Some(Candidate::Path(first)) = candidates.first()
+        && first.trim_end_matches(std::path::MAIN_SEPARATOR) == path_str
+    {
+        return true;
+    }
+    if candidates.len() <= 1 {
+        return false;
+    }
+    // scan_dir_candidates publishes only raw Candidate::Path values sorted
+    // by Candidate::Ord. Search that same order: trimming directory suffixes
+    // in the comparator would move "a/" before "a!" and break binary search.
+    // Joining file_name above leaves no trailing separator in this needle.
+    let mut needle = Candidate::Path(path_str);
+    if candidates.binary_search(&needle).is_ok() {
+        return true;
+    }
+    if let Candidate::Path(raw) = &mut needle {
+        raw.push(std::path::MAIN_SEPARATOR);
+    }
+    candidates.binary_search(&needle).is_ok()
 }
 
 pub(crate) fn is_path_cached_for_shell_token(raw_token: &str) -> bool {

@@ -27,7 +27,6 @@ pub(crate) enum ResponsesAuth {
         key: String,
         /// Truncated SHA-256 of the key: history identity must not hold the key.
         fingerprint: String,
-        reasoning_effort: Option<String>,
     },
 }
 
@@ -45,15 +44,23 @@ pub(crate) struct ResponsesTransport {
     pub auth: ResponsesAuth,
     pub model: String,
     pub timeout: Duration,
+    reasoning_effort: Option<String>,
     client: reqwest::Client,
     endpoint: String,
 }
 // Dropping a sent request does not prove zero billing. Account for absent terminal usage.
 struct AttemptUsage(bool);
 impl AttemptUsage {
-    fn completed(&mut self, native: &Value) {
-        crate::usage::record_response(&json!({"usage":wire::normalized_usage(native)}));
+    fn completed(&mut self, native: &Value, result: Result<Value>) -> Result<Value> {
+        let response_usage = json!({"usage":wire::normalized_usage(native)});
+        crate::usage::record_response(&response_usage);
         self.0 = true;
+        match result {
+            Err(error) if !response_usage["usage"].is_null() => {
+                Err(crate::usage::FailedResponse::attach(error, response_usage))
+            }
+            result => result,
+        }
     }
 }
 impl Drop for AttemptUsage {
@@ -65,11 +72,12 @@ impl Drop for AttemptUsage {
 }
 impl ResponsesTransport {
     /// ChatGPT subscription transport on the fixed public endpoint.
-    pub fn new(store: AuthStore, model: String, timeout: Duration) -> Result<Self> {
+    pub fn subscription(store: AuthStore, config: &crate::OpenAiConfig) -> Result<Self> {
         Self::build(
             ResponsesAuth::Subscription(store),
-            model,
-            timeout,
+            config.default_model().into(),
+            config.timeout(),
+            config.reasoning_effort().map(str::to_owned),
             "https://api.openai.com/v1/responses".into(),
             false,
             &|builder| builder,
@@ -86,15 +94,12 @@ impl ResponsesTransport {
         configure: &dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
     ) -> Result<Self> {
         use sha2::{Digest, Sha256};
-        let fingerprint = format!("{:x}", Sha256::digest(key.as_bytes()))[..16].to_string();
+        let fingerprint = hex::encode(Sha256::digest(key.as_bytes()))[..16].to_string();
         Self::build(
-            ResponsesAuth::ApiKey {
-                key,
-                fingerprint,
-                reasoning_effort,
-            },
+            ResponsesAuth::ApiKey { key, fingerprint },
             model,
             timeout,
+            reasoning_effort,
             endpoint,
             allow_insecure_http,
             configure,
@@ -104,6 +109,7 @@ impl ResponsesTransport {
         auth: ResponsesAuth,
         model: String,
         timeout: Duration,
+        reasoning_effort: Option<String>,
         endpoint: String,
         allow_insecure_http: bool,
         configure: &dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
@@ -133,6 +139,7 @@ impl ResponsesTransport {
             auth,
             model,
             timeout,
+            reasoning_effort,
             client,
             endpoint,
         })
@@ -161,17 +168,18 @@ impl ResponsesTransport {
                     bail!("Select AI_CHAT_SUBSCRIPTION_MODEL after chat_auth models.");
                 }
                 (
-                    Wire::subscription(model, &account),
+                    Wire::subscription(model, &account, self.reasoning_effort.clone()),
                     token,
                     Some((store, account)),
                 )
             }
-            ResponsesAuth::ApiKey {
-                key,
-                fingerprint,
-                reasoning_effort,
-            } => (
-                Wire::api_key(model, &self.endpoint, fingerprint, reasoning_effort.clone()),
+            ResponsesAuth::ApiKey { key, fingerprint } => (
+                Wire::api_key(
+                    model,
+                    &self.endpoint,
+                    fingerprint,
+                    self.reasoning_effort.clone(),
+                ),
                 key.clone(),
                 None,
             ),
@@ -204,6 +212,15 @@ impl ResponsesTransport {
                         .await
                     {
                         Ok(response) => return Ok(response),
+                        // A billed terminal response belongs to this request, even if its
+                        // error code would qualify for transport recovery on its own.
+                        Err(error)
+                            if error
+                                .downcast_ref::<crate::usage::FailedResponse>()
+                                .is_some_and(crate::usage::FailedResponse::consumed_tokens) =>
+                        {
+                            return Err(error);
+                        }
                         Err(error)
                             if !visible
                                 && !wire.is_subscription()
@@ -280,12 +297,9 @@ impl ResponsesTransport {
         )
         .await?;
         let status = response.status();
-        let retry_after = response
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .map(Duration::from_secs);
+        // Shared with chat/completions: clamped, so a huge value cannot park
+        // the retry loop, and never a panic on a malformed header.
+        let retry_after = crate::client::parse_retry_after(response.headers());
         if !status.is_success() {
             let message = if wire.is_subscription() {
                 auth::checked_json(response)
@@ -335,8 +349,7 @@ impl ResponsesTransport {
                     self.timeout,
                 )
                 .await?;
-                attempt_usage.completed(&native);
-                return finish(&native, options, wire);
+                return attempt_usage.completed(&native, finish(&native, options, wire));
             }
             bail!("Responses API requires an SSE stream.");
         }
@@ -360,7 +373,7 @@ impl ResponsesTransport {
         .await?
         {
             bytes = bytes.saturating_add(chunk.len());
-            if bytes > 16 * 1024 * 1024 {
+            if bytes > crate::stream::MAX_SSE_BUFFER_BYTES {
                 bail!("Responses stream exceeded the size limit.");
             }
             for frame in splitter.push(&chunk) {
@@ -379,16 +392,13 @@ impl ResponsesTransport {
                         let native = event
                             .get("response")
                             .ok_or_else(|| anyhow!("Responses completion has no response."))?;
-                        attempt_usage.completed(native);
-                        let normalized = normalize(native, options, wire)?;
-                        return Ok(normalized);
+                        return attempt_usage.completed(native, normalize(native, options, wire));
                     }
                     Some("response.incomplete") if !wire.is_subscription() => {
                         let native = event
                             .get("response")
                             .ok_or_else(|| anyhow!("Responses completion has no response."))?;
-                        attempt_usage.completed(native);
-                        return finish(native, options, wire);
+                        return attempt_usage.completed(native, finish(native, options, wire));
                     }
                     Some(kind @ ("response.failed" | "response.incomplete" | "error")) => {
                         let code = auth::identifier(
@@ -409,13 +419,17 @@ impl ResponsesTransport {
                         } else {
                             String::new()
                         };
-                        return Err(crate::ApiError {
+                        let error = crate::ApiError {
                             status: (kind != "response.incomplete" && code == "server_error")
                                 .then_some(500),
                             retry_after: None,
                             message: format!("Responses did not complete (code={code}).{hint}"),
                         }
-                        .into());
+                        .into();
+                        return match event.get("response") {
+                            Some(native) => attempt_usage.completed(native, Err(error)),
+                            None => Err(error),
+                        };
                     }
                     _ => {}
                 }

@@ -6,6 +6,9 @@ fn cached_queries_decode_source_once_and_preserve_values() {
     env.write().variable_state.paths.clear();
     let p = DynamicCompletionProvider::new(env);
     let dir = tempfile::tempdir().unwrap();
+    // Git keys use the project root, while tmux uses the canonical cwd.
+    // Keep them identical even when TMPDIR is inside another project.
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
     let scope = p.cached_project_root(dir.path());
     let values: Vec<String> = [
         "feature/main",
@@ -64,6 +67,7 @@ fn cached_queries_decode_source_once_and_preserve_values() {
                 &parsed,
                 dir.path(),
                 CachePolicy::CachedOnly,
+                None,
             );
             assert!(
                 result.iter().any(|c| c.text == expected),
@@ -114,6 +118,7 @@ fn inherited_inline_quotes_match_cached_values_without_changing_raw_metadata() {
             &parsed,
             dir.path(),
             CachePolicy::CachedOnly,
+            None,
         );
         assert!(
             result.iter().any(|candidate| candidate.text == expected),

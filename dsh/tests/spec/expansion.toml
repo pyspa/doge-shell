@@ -94,6 +94,132 @@ status = 0
 stdout_not_contains = ["$DOGESH_UNSET_PROBE_XYZ", "DOGESH_UNSET_PROBE_XYZ"]
 
 [[case]]
+id = "expansion.quoted-parameter-parentheses-are-data"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > marker; X=value
+printf '[%s]\n' "${DSH_P1:-(echo changed > marker)}" "${DSH_P1:-<(printf hi)}" "${DSH_P1:->(true)}"
+printf '[%s]\n' "${DSH_P1:-${DSH_P2:-(echo $X)}}" "${X:+$(printf ok)(printf x)}" "${DSH_P1:=(echo $((3+4)))}" "$DSH_P1"
+cat marker
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "[(echo changed > marker)]\n[<(printf hi)]\n[>(true)]\n[(echo value)]\n[ok(printf x)]\n[(echo 7)]\n[(echo 7)]\nkeep\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.parameter-parentheses-inside-arithmetic"
+class = "bash"
+mode = "command"
+script = '''
+echo "${DSH_Q4:-$((${DSH_Q5:-(1+2)}))}"
+echo "$((2 * (${DSH_Q5:-(3+4)})))"
+echo $((${DSH_Q5:-(5+6)}))
+echo "$((${DSH_Q5:-$(printf 7)} + 1))"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "3\n14\n11\n8\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.unquoted-parameter-subshell"
+class = "dogesh"
+mode = "command"
+script = '''printf '[%s]\n' ${DSH_P3:-(printf hi)} "${DSH_P3:-$(printf hi)}"'''
+
+[case.expect]
+status = 0
+stdout_exact = "[hi]\n[hi]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-parameter-backslashes"
+class = "bash"
+mode = "command"
+script = '''printf '[%s]\n' "${DSH_Q1:-a\ b}" "${DSH_Q1:-a\*b}" "${DSH_Q1:-\文}" "${DSH_Q1:-\$x}" "${DSH_Q1:-a\}b}" "${DSH_Q1:-a\\b}" "${DSH_Q1:-a\"b}" ${DSH_Q1:-a\ b}'''
+
+[case.expect]
+status = 0
+stdout_exact = "[a\\ b]\n[a\\*b]\n[\\文]\n[$x]\n[a}b]\n[a\\b]\n[a\"b]\n[a b]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-parameter-backslashes-assignment"
+class = "bash"
+mode = "command"
+script = '''X="${DSH_Q2:=dir\file}"; printf '[%s]\n' "$X" "$DSH_Q2" "${DSH_Q2:+alt\file}"'''
+
+[case.expect]
+status = 0
+stdout_exact = "[dir\\file]\n[dir\\file]\n[alt\\file]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-parameter-apostrophes-keep-expansions-active"
+class = "bash"
+mode = "command"
+script = '''
+X='two words'
+printf '[%s]\n' "${DSH_Q5:-'$X'}" "${DSH_Q5:-'cost $'}" "${X:+'$(printf hi)'}" "${DSH_Q5:-${DSH_Q6:-'a}b'}}"
+printf '[%s]\n' "${DSH_Q5:='assigned'}" "$DSH_Q5" ${DSH_Q6:-'$X'} "${X:-'$(echo bad > marker)'}"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "['two words']\n['cost $']\n['hi']\n['a}b']\n['assigned']\n['assigned']\n[$X]\n[two words]\n"
+stderr_exact = ""
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "expansion.quoted-default-trailing-backslash-before-apostrophe"
+class = "bash"
+mode = "command"
+script = '''printf '[%s]\n' "${DSH_Q8:-'a\'}" "${DSH_Q8:-'a\\'}" "${DSH_Q8:-'a\'$(printf b)}"'''
+
+[case.expect]
+status = 0
+stdout_exact = "['a\\']\n['a\\']\n['a\\'b]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.unpaired-apostrophe-rejects-entire-input"
+class = "dogesh"
+mode = "command"
+script = '''echo before > prefix; echo "${DSH_Q8:-'a\'$(echo bad > marker)'}"'''
+
+[case.expect]
+status = 1
+stderr_contains = ["syntax error"]
+files = [
+  { path = "prefix", exists = false },
+  { path = "marker", exists = false },
+]
+
+[[case]]
+id = "expansion.quoted-parameter-diagnostic-keeps-single-quoting"
+class = "dogesh"
+mode = "command"
+script = '''X=value; echo "${DSH_Q7:?'$X'}"'''
+
+[case.expect]
+status = 1
+stderr_contains = ["DSH_Q7: $X"]
+
+[[case]]
+id = "expansion.quoted-parameter-diagnostic-keeps-own-escape-rules"
+class = "dogesh"
+mode = "command"
+script = '''echo "${DSH_Q3:?see dir\name}"'''
+
+[case.expect]
+status = 1
+stderr_contains = ["DSH_Q3: see dirname"]
+
+[[case]]
 id = "expansion.parameter-default-colon"
 class = "posix"
 mode = "command"
@@ -439,6 +565,28 @@ stdout_exact = "visible.txt\n"
 stderr_exact = ""
 
 [[case]]
+id = "expansion.globstar-hidden-ancestors"
+class = "dogesh"
+mode = "command"
+script = "mkdir -p src/deep src/.private .hidden; touch .env src/deep/.env src/.private/.env .hidden/.env; printf '[%s]\\n' **/.env"
+
+[case.expect]
+status = 0
+stdout_exact = "[.env]\n[src/deep/.env]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.globstar-explicit-hidden-directory"
+class = "dogesh"
+mode = "command"
+script = "mkdir -p src/.data/.inner; touch src/.data/a src/.data/.secret src/.data/.inner/x; printf '[%s]\\n' **/.data/* **/.data/**/x **/.data/.*"
+
+[case.expect]
+status = 0
+stdout_exact = "[src/.data/a]\n[**/.data/**/x]\n[src/.data/.inner]\n[src/.data/.secret]\n"
+stderr_exact = ""
+
+[[case]]
 id = "expansion.glob-question-excludes-hidden"
 class = "posix"
 mode = "command"
@@ -472,6 +620,17 @@ stdout_exact = "[.]h\n"
 stderr_exact = ""
 
 [[case]]
+id = "expansion.glob-trailing-slash-selects-directories"
+class = "posix"
+mode = "command"
+script = "mkdir -p sub/inner .hidden; touch plain sub/file; ln -s sub link; printf '[%s]\\n' */ ./*/ sub/*/ plain*/"
+
+[case.expect]
+status = 0
+stdout_exact = "[link/]\n[sub/]\n[./link/]\n[./sub/]\n[sub/inner/]\n[plain*/]\n"
+stderr_exact = ""
+
+[[case]]
 id = "expansion.glob-dot-slash-prefix"
 class = "posix"
 mode = "command"
@@ -501,4 +660,629 @@ script = 'X=-010; echo $((X)); X=+010; echo $((X)); X=-0x10; echo $((X))'
 [case.expect]
 status = 0
 stdout_exact = "-8\n8\n-16\n"
+stderr_exact = ""
+
+# A glob without `**` matches exactly as many path components as it has:
+# `d/*` must not also yield the directory `d` itself.
+[[case]]
+id = "expansion.glob-subdir-star-excludes-parent"
+class = "posix"
+mode = "command"
+script = "mkdir d; touch d/x; printf '[%s]\\n' d/*"
+
+[case.expect]
+status = 0
+stdout_exact = "[d/x]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-middle-component-depth"
+class = "posix"
+mode = "command"
+script = "mkdir -p d/e; touch d/e/y d/z; printf '[%s]\\n' d/*/y"
+
+[case.expect]
+status = 0
+stdout_exact = "[d/e/y]\n"
+stderr_exact = ""
+
+# Quoted empty strings are kept as one empty field.
+[[case]]
+id = "expansion.empty-double-quoted-arg-is-one-field"
+class = "posix"
+mode = "command"
+script = "printf '[%s]\\n' a \"\" b"
+
+[case.expect]
+status = 0
+stdout_exact = "[a]\n[]\n[b]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.empty-double-quoted-test-operand"
+class = "posix"
+mode = "command"
+script = "[ -n \"\" ]; echo ST:$?"
+
+[case.expect]
+status = 0
+stdout_exact = "ST:1\n"
+
+[[case]]
+id = "expansion.adjacent-empty-double-quotes-one-field"
+class = "posix"
+mode = "command"
+script = "printf '[%s]\\n' a \"\"\"\" b"
+
+[case.expect]
+status = 0
+stdout_exact = "[a]\n[]\n[b]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.default-word-empty-double-quotes-one-field"
+class = "posix"
+mode = "command"
+script = "printf '[%s]\\n' a ${DOGESH_SPEC_NEVER_SET-\"\"} b"
+
+[case.expect]
+status = 0
+stdout_exact = "[a]\n[]\n[b]\n"
+stderr_exact = ""
+
+# Brace expansion needs a top-level comma; otherwise braces stay literal.
+[[case]]
+id = "expansion.brace-without-comma-is-literal"
+class = "bash"
+mode = "command"
+script = "printf '[%s]\\n' {} {a} HEAD@{1} @{u}"
+
+[case.expect]
+status = 0
+stdout_exact = "[{}]\n[{a}]\n[HEAD@{1}]\n[@{u}]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.unmatched-opener-preserves-complete-brace-lists"
+class = "bash"
+mode = "command"
+script = '''printf '<%s>\n' 文{open-{a,b}-{1,2} x{open-{a,{b,c}} a{b,{c,d} x{open-{a\,b} 'x{open-{a,b}' z{abc'''
+
+[case.expect]
+status = 0
+stdout_exact = "<文{open-a-1>\n<文{open-a-2>\n<文{open-b-1>\n<文{open-b-2>\n<x{open-a>\n<x{open-b>\n<x{open-c>\n<a{b,c>\n<a{b,d>\n<x{open-{a,b}>\n<x{open-{a,b}>\n<z{abc>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-list-across-quoted-parts"
+class = "bash"
+mode = "command"
+script = '''
+value='b,c'
+printf '<%s>\n' x{a,"b,c"} y{'a,b',c} z{a,"$value"} w{a","b} q{a,"b c"}{1,2}
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<xa>\n<xb,c>\n<ya,b>\n<yc>\n<za>\n<zb,c>\n<w{a,b}>\n<qa1>\n<qa2>\n<qb c1>\n<qb c2>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-brace-choice-after-glob-closer"
+class = "bash"
+mode = "command"
+script = '''
+touch 'x}a' 'x}b'
+printf '<%s>\n' x[}]{a,"b"} y[}]{a,"b"} x?{a,"b"}
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<x}a>\n<x}b>\n<y[}]a>\n<y[}]b>\n<x}a>\n<x}b>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-closer-cannot-start-a-new-word"
+class = "dogesh"
+mode = "command"
+script = "echo {a,b} > marker; echo }"
+
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+files = [{ path = "marker", exists = false }]
+
+# An escaped comma only stops brace splitting; the backslash goes away.
+[[case]]
+id = "expansion.brace-escaped-comma-is-removed"
+class = "bash"
+mode = "command"
+script = "printf '[%s]\\n' {a,b\\,c} x{a\\,b}y"
+
+[case.expect]
+status = 0
+stdout_exact = "[a]\n[b,c]\n[x{a,b}y]\n"
+stderr_exact = ""
+
+# A literal Unicode replacement character is a valid filename.
+[[case]]
+id = "expansion.glob-keeps-real-replacement-character"
+class = "dogesh"
+mode = "command"
+script = "touch 'file�.txt'; echo exact > file*.txt; cat file*.txt"
+
+[case.expect]
+status = 0
+stdout_exact = "exact\n"
+stderr_exact = ""
+
+# Glob matches are real file names: backslashes in them are kept.
+[[case]]
+id = "expansion.glob-match-keeps-backslashes-in-names"
+class = "posix"
+mode = "command"
+script = "touch 'a\\*b' 'c\\,d'; printf '[%s]\\n' *"
+
+[case.expect]
+status = 0
+stdout_exact = "[a\\*b]\n[c\\,d]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-with-comma-expands"
+class = "bash"
+mode = "command"
+script = "printf '[%s]\\n' a{b,c}d"
+
+[case.expect]
+status = 0
+stdout_exact = "[abd]\n[acd]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.piped-escaped-trailing-space"
+class = "posix"
+mode = "interactive"
+script = "printf '<%s>\\n' arg\\ \nprintf 'done\\n'"
+
+[case.expect]
+status = 0
+stdout_exact = "<arg >\ndone\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.invocation-zero-at-quoted-default"
+class = "bash"
+mode = "command"
+script = 'printf "<%s>\n" before "${DSH_MISSING:-$@}" after'
+
+[case.expect]
+status = 0
+stdout_exact = "<before>\n<>\n<after>\n"
+
+[[case]]
+id = "expansion.glob-directory-name-is-not-a-pattern-prefix"
+class = "posix"
+mode = "command"
+script = "mkdir 'dir[1]' dir1; touch 'dir[1]/a' dir1/b; echo 'dir[1]'/* dir[1]/*"
+
+[case.expect]
+status = 0
+stdout_exact = "dir[1]/a dir1/b\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-repeated-separator-after-unicode"
+class = "posix"
+mode = "command"
+script = "mkdir あい; touch あい/a; echo あ*//a"
+
+[case.expect]
+status = 0
+stdout_exact = "あい/a\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-directory-link-with-bounded-depth"
+class = "dogesh"
+mode = "command"
+script = "mkdir dir; touch dir/file; ln -s dir link; echo */file; echo **/file"
+
+[case.expect]
+status = 0
+stdout_exact = "dir/file link/file\ndir/file\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-preserves-terminal-dot-and-escaped-leading-dot"
+class = "posix"
+mode = "command"
+script = 'mkdir dir; touch data .hidden; echo d*/. \.*'
+
+[case.expect]
+status = 0
+stdout_exact = "dir/. .hidden\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-malformed-tail-stays-literal"
+class = "dogesh"
+mode = "command"
+script = "mkdir -p a/b; touch 'a/b/['; echo **/["
+
+[case.expect]
+status = 0
+stdout_exact = "**/[\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-question-counts-characters"
+class = "dogesh"
+mode = "command"
+script = "touch a.txt あ.txt abc.txt 🐾.txt; echo ?.txt; echo ???.txt; echo [あ].txt; echo [!a].txt"
+
+[case.expect]
+status = 0
+stdout_exact = "a.txt あ.txt 🐾.txt\nabc.txt\nあ.txt\nあ.txt 🐾.txt\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-unicode-mixed-with-quoted-metacharacters"
+class = "dogesh"
+mode = "command"
+script = "mkdir 日本; touch '日本/*文' '日本/*abc' '日本/xy'; echo ??/'*'?; echo **/[?]?"
+
+[case.expect]
+status = 0
+stdout_exact = "日本/*文\n**/[?]?\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-classes-with-multibyte-filenames"
+class = "dogesh"
+mode = "command"
+script = "touch 日1 日a い1 う2; echo 日[[:digit:]]; echo [あ-お][[:digit:]]; echo ?[^a]"
+
+[case.expect]
+status = 0
+stdout_exact = "日1\nい1 う2\nい1 う2 日1\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.named-letter-classes-match-unicode-filenames"
+class = "dogesh"
+mode = "command"
+script = "touch あ か; printf '<%s>\\n' [[:alpha:]] [[:alnum:]] [[:lower:]]"
+
+[case.expect]
+status = 0
+stdout_exact = "<あ>\n<か>\n<あ>\n<か>\n<[[:lower:]]>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.named-case-classes-match-unicode-filenames"
+class = "dogesh"
+mode = "command"
+script = "touch é Ω; printf '<%s>\\n' [[:lower:]] [[:upper:]]"
+
+[case.expect]
+status = 0
+stdout_exact = "<é>\n<Ω>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.source-escapes-in-patterns"
+class = "bash"
+mode = "command"
+script = '''printf '[%s]\n' a\ b*.txt \#* f\oo* {a,b\ c} a\\{b,c} {a,b\\,c}'''
+
+[case.expect]
+status = 0
+stdout_exact = "[a b*.txt]\n[#*]\n[foo*]\n[a]\n[b c]\n[a\\b]\n[a\\c]\n[a]\n[b\\]\n[c]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.escaped-separator-before-pattern"
+class = "posix"
+mode = "command"
+script = '''mkdir dir; touch dir/file; echo dir\/f*; echo 'a\ b'*; echo a\**'''
+
+[case.expect]
+status = 0
+stdout_exact = "dir/file\na\\ b*\na**\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.assignment-braces-keep-scalar-text"
+class = "dogesh"
+mode = "command"
+script = '''X=a\ b{c,d}; printf '[%s]\n' "$X"'''
+
+[case.expect]
+status = 0
+stdout_exact = "[a b{c,d}]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-escapes-preserve-quoted-class-and-backslash"
+class = "posix"
+mode = "command"
+script = '''touch a b '!'; echo [\!a]; echo dir\\/*'''
+
+[case.expect]
+status = 0
+stdout_exact = "! a\ndir\\/*\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-escaped-dot-components-around-quoted-parts"
+class = "posix"
+mode = "command"
+script = '''mkdir sub; touch file.txt .hidden; echo \./"file".*; echo sub/\../"file".*; echo \.h*'''
+
+[case.expect]
+status = 0
+stdout_exact = "./file.txt\nsub/../file.txt\n.hidden\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-hyphen-after-range-or-class"
+class = "dogesh"
+mode = "command"
+script = '''
+touch ./- 7 A _ b 日- 日7 日A 日_ 日b
+echo [0-9-_] 日[0-9-_]
+echo [!0-9-_] 日[!0-9-_]
+echo [0-9-[:upper:]] 日[[:digit:]-[:upper:]]
+echo [a-z-A-Z] 日[a-z-A-Z]
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "- 7 _ 日- 日7 日_\nA b 日A 日b\n- 7 A 日- 日7 日A\n- A b 日- 日A 日b\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.dmv-hyphen-before-named-class"
+class = "dogesh"
+mode = "command"
+script = '''
+touch ./-.txt 7.txt A.txt b.txt
+dmv -n '([0-9-[:upper:]]).txt' '$1.bak'
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["-.bak", "7.bak", "A.bak", "Would rename 3 files"]
+stdout_not_contains = ["b.bak"]
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-quoted-bracket-members"
+class = "bash"
+mode = "command"
+script = '''touch a b z ./- '!' '^' ']' \\; dash=-; echo [a\-z]; echo [a"$dash"z]; echo ['!'a]; echo [\^a]; echo [a\]]; echo [a-z]; echo [a\-0]'''
+
+[case.expect]
+status = 0
+stdout_exact = "- a z\n- a z\n! a\n^ a\n] a\na b z\n- a\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-quoted-bracket-members-unicode"
+class = "dogesh"
+mode = "command"
+script = '''touch 日a 日b 日z 日- 日い '日]'; echo 日[a'-'z]; echo 日[あ-お']']; echo 日[あ-お]; echo 日[a\]'''
+
+[case.expect]
+status = 0
+stdout_exact = "日- 日a 日z\n日] 日い\n日い\n日[a]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-and-dynamic-commas-stay-literal"
+class = "dogesh"
+mode = "command"
+script = '''touch 'bfile}'; X='\,b'; printf '[%s]\n' {a"\,b"*} {a$X*} {a",b"*}'''
+
+[case.expect]
+status = 0
+stdout_exact = "[{a\\,b*}]\n[{a\\,b*}]\n[{a,b*}]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.escaped-tilde-separator"
+class = "dogesh"
+mode = "command"
+script = '''HOME=example; X=~\/{a,b}; printf '[%s]\n' ~\/{a,b} "$X" ~/{a,b}'''
+
+[case.expect]
+status = 0
+stdout_exact = "[~/a]\n[~/b]\n[~/{a,b}]\n[example/a]\n[example/b]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.dynamic-comma-does-not-add-backslash-to-class"
+class = "dogesh"
+mode = "command"
+script = '''touch , \\; X='[,]'; printf '[%s]\n' $X'''
+
+[case.expect]
+status = 0
+stdout_exact = "[,]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.glob-does-not-reinterpret-unexpanded-braces"
+class = "bash"
+mode = "command"
+script = '''touch 'a,bxxx' '{a,bxxx}'; printf '[%s]\n' {a",b"*} {a\,b*}'''
+
+[case.expect]
+status = 0
+stdout_exact = "[{a,bxxx}]\n[{a,bxxx}]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.tilde-prefix-must-end-before-next-part"
+class = "bash"
+mode = "command"
+script = '''
+HOME=demo; X=tail; Y=~"dir"; Z=~/"dir"
+printf '[%s]\n' ~ ~"dir" ~'' ~"/dir" ~""/dir ~$X ~"$X" ~${X} ~$(printf dir) ~/"dir" ~/$X "$Y" "$Z"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "[demo]\n[~dir]\n[~]\n[~/dir]\n[~/dir]\n[~tail]\n[~tail]\n[~tail]\n[~dir]\n[demo/dir]\n[demo/tail]\n[~dir]\n[demo/dir]\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.literal-dollar-in-words"
+class = "bash"
+mode = "command"
+script = '''x=ok; amount=USD$; printf '<%s>\n' $ price$.txt $/kg "$amount" $x$'''
+
+[case.expect]
+status = 0
+stdout_exact = "<$>\n<price$.txt>\n<$/kg>\n<USD$>\n<ok$>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.literal-dollar-in-parameter-operands"
+class = "bash"
+mode = "command"
+script = '''x=ok; printf '<%s>\n' ${missing:-$} "${missing:-$x $/kg}" "${x:+${missing:-$((2+1))$}}" "${saved:=$}" "$saved"'''
+
+[case.expect]
+status = 0
+stdout_exact = "<$>\n<ok $/kg>\n<3$>\n<$>\n<$>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.literal-dollar-before-malformed-parameter"
+class = "dogesh"
+mode = "command"
+script = '''echo before > marker; echo cost$ ${bad:-${oops}'''
+
+[case.expect]
+status = 1
+stderr_contains = ["syntax error"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "expansion.literal-dollar-before-malformed-substitution"
+class = "dogesh"
+mode = "command"
+script = '''echo before > marker; echo cost$ $(echo unfinished'''
+
+[case.expect]
+status = 1
+stderr_contains = ["syntax error"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "expansion.arithmetic-minimum-signed-integer"
+class = "dogesh"
+mode = "command"
+script = '''v=-9223372036854775808; printf '%s\n' "$((-9223372036854775808))" "$((-0x8000000000000000 + 1))" "$((-01000000000000000000000))" "$(($v))" "$((v))"'''
+
+[case.expect]
+status = 0
+stdout_exact = "-9223372036854775808\n-9223372036854775807\n-9223372036854775808\n-9223372036854775808\n-9223372036854775808\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.arithmetic-minimum-negation-overflows"
+class = "dogesh"
+mode = "command"
+script = '''echo $((-(-9223372036854775808))) > marker'''
+
+[case.expect]
+status = 1
+stderr_contains = ["integer overflow"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "expansion.literal-dollar-before-process-substitution"
+class = "dogesh"
+mode = "command"
+script = '''printf '<%s>\n' ${DSH_MISSING:-$<(true)} ${DSH_MISSING:-prefix$>(true)}'''
+
+[case.expect]
+status = 0
+stdout_contains = ["<$/dev/fd/", "<prefix$/dev/fd/"]
+stdout_not_contains = ["<(true)", ">(true)"]
+stderr_exact = ""
+
+[[case]]
+id = "expansion.quoted-dollar-before-process-substitution-stays-literal"
+class = "dogesh"
+mode = "command"
+script = '''printf '<%s>\n' "${DSH_MISSING:-$<(true)}" "${DSH_MISSING:-prefix$>(true)}"'''
+
+[case.expect]
+status = 0
+stdout_exact = "<$<(true)>\n<prefix$>(true)>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-choices-split-independently"
+class = "bash"
+mode = "command"
+script = '''
+items='red blue'
+printf '<%s>\n' pre{one,${items}}end {x,y}$items ${items}{1,2} {a,{b,$items}} {a,"$items"}
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<preoneend>\n<prered>\n<blueend>\n<xred>\n<blue>\n<yred>\n<blue>\n<red>\n<blue1>\n<red>\n<blue2>\n<a>\n<b>\n<red>\n<blue>\n<a>\n<red blue>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-empty-choices-respect-quoting"
+class = "bash"
+mode = "command"
+script = '''
+empty=
+printf '<%s>\n' L {,} {a,$empty} {"",b} {c,"$empty"} {,}z R
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<L>\n<a>\n<>\n<b>\n<c>\n<>\n<z>\n<z>\n<R>\n"
+stderr_exact = ""
+
+[[case]]
+id = "expansion.brace-choices-custom-ifs-and-globs"
+class = "dogesh"
+mode = "command"
+script = '''
+touch 1.txt 2.txt
+IFS=:
+items='a::b,c:*.txt'
+printf '<%s>\n' 文{a\,b,$items} {x,$(echo mark >> calls; printf '1:2')}{a,b}
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<文a,b>\n<文a>\n<>\n<b,c>\n<1.txt>\n<2.txt>\n<xa>\n<xb>\n<1>\n<2a>\n<1>\n<2b>\n"
+stderr_exact = ""
+files = [{ path = "calls", content_exact = "mark\n" }]
+
+[[case]]
+id = "expansion.glob-sorts-complete-pathnames-per-choice"
+class = "bash"
+mode = "command"
+script = '''
+mkdir src src-test src.old
+touch src/a src-test/a src.old/a
+printf '<%s>\n' src*/a src*/ {src,src-test}/*
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "<src-test/a>\n<src.old/a>\n<src/a>\n<src-test/>\n<src.old/>\n<src/>\n<src/a>\n<src-test/a>\n"
 stderr_exact = ""

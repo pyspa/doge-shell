@@ -5,6 +5,14 @@ fn ttl() -> Option<Duration> {
     resolve_ttl(None)
 }
 
+fn take(ttl: Option<Duration>, identity: &str, scope: Option<&Path>) -> Claim {
+    super::take(ttl, identity, scope, |_| Ok(())).unwrap()
+}
+
+fn check(ttl: Option<Duration>, identity: &str, scope: Option<&Path>) -> Continuity {
+    super::check(ttl, identity, scope, |_| Ok(())).unwrap()
+}
+
 fn manager() -> ConversationManager {
     ConversationManager::new(
         json!({"role": "system", "content": "sys"}),
@@ -54,10 +62,35 @@ pub(crate) fn isolated_state_home() -> StateHomeGuard {
 }
 
 #[test]
+fn rejected_provider_preserves_the_session_in_memory_and_after_restart() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let _state = isolated_state_home();
+    session_reset().unwrap();
+    let mut conversation = manager();
+    conversation.add_message(json!({"role":"assistant","content":"finished answer"}));
+    store(ttl(), conversation, "saved", "sys", None, None);
+    let path = crate::config_paths::chat_session_file();
+    let original = std::fs::read(&path).unwrap();
+    for restart in [false, true] {
+        if restart {
+            slot().take();
+        }
+        let refused = super::take(ttl(), "sys", None, |_| Err("wrong provider".into()));
+        assert!(matches!(refused, Err(reason) if reason == "wrong provider"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(peek_id(ttl(), "sys", None).as_deref(), Some("saved"));
+    }
+    let Claim::Continued(carried) = take(ttl(), "sys", None) else {
+        panic!("the original provider should still resume");
+    };
+    assert_eq!(carried.manager.buffer[0]["content"], "finished answer");
+}
+
+#[test]
 fn a_stored_conversation_is_reused_for_the_same_prompt_and_scope() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     let scope = PathBuf::from("/tmp/project");
     store(ttl(), manager(), "s1", "sys", Some(scope.clone()), None);
@@ -77,7 +110,7 @@ fn a_stored_conversation_is_reused_for_the_same_prompt_and_scope() {
 fn a_changed_system_prompt_starts_a_new_conversation() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "s1", "sys", None, None);
     match take(ttl(), "different", None) {
@@ -90,7 +123,7 @@ fn a_changed_system_prompt_starts_a_new_conversation() {
 fn a_changed_project_starts_a_new_conversation() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(
         ttl(),
@@ -110,7 +143,7 @@ fn a_changed_project_starts_a_new_conversation() {
 fn multiple_simultaneous_mismatches_are_all_named() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(
         ttl(),
@@ -137,7 +170,7 @@ fn multiple_simultaneous_mismatches_are_all_named() {
 fn a_directory_below_the_project_root_keeps_the_conversation() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     let project_root = PathBuf::from("/repo");
     store(
@@ -160,7 +193,7 @@ fn a_directory_below_the_project_root_keeps_the_conversation() {
 fn a_zero_ttl_disables_carrying_the_conversation() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     let disabled = resolve_ttl(Some("0".to_string()));
     assert!(disabled.is_none());
@@ -176,7 +209,7 @@ fn a_zero_ttl_disables_carrying_the_conversation() {
 fn the_session_id_is_carried_with_the_conversation() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "abc123", "sys", None, None);
     match take(ttl(), "sys", None) {
@@ -191,7 +224,7 @@ fn the_session_id_is_carried_with_the_conversation() {
 fn peek_does_not_consume_the_session() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "abc123", "sys", None, None);
 
@@ -206,12 +239,12 @@ fn peek_does_not_consume_the_session() {
 fn reset_reports_whether_it_cleared_anything() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
-    assert!(!session_reset());
+    assert!(!session_reset().unwrap());
     store(ttl(), manager(), "s1", "sys", None, None);
     assert!(session_description(ttl()).is_some());
-    assert!(session_reset());
+    assert!(session_reset().unwrap());
     assert!(session_description(ttl()).is_none());
 }
 
@@ -228,7 +261,7 @@ fn seconds_ago(secs: u64) -> Instant {
 fn an_idle_conversation_past_the_ttl_is_not_carried_forward() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     // A conversation stored "in the past" by handing `store` an already-
     // elapsed `stored_at` (as a rewound turn does) is what past-ttl looks
@@ -248,7 +281,7 @@ fn an_idle_conversation_past_the_ttl_is_not_carried_forward() {
 fn a_failed_turn_keeps_the_conversation_it_started_from() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "s1", "sys", None, None);
     let carried = match take(ttl(), "sys", None) {
@@ -284,7 +317,7 @@ fn a_failed_turn_keeps_the_conversation_it_started_from() {
 fn a_rewound_store_does_not_restart_the_idle_clock() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     let ttl = Some(Duration::from_secs(30));
     store(ttl, manager(), "s1", "sys", None, Some(seconds_ago(20)));
@@ -320,7 +353,7 @@ fn a_rewound_store_does_not_restart_the_idle_clock() {
 fn the_description_names_the_conversation_and_its_remaining_idle_time() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "abc123", "sys", None, None);
     let description = session_description(ttl()).expect("carried");
@@ -332,7 +365,7 @@ fn the_description_names_the_conversation_and_its_remaining_idle_time() {
 fn a_stale_session_is_not_described_as_carried() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     let ttl = Some(Duration::from_secs(5));
     store(ttl, manager(), "s1", "sys", None, Some(seconds_ago(20)));
@@ -351,7 +384,7 @@ fn a_stale_session_is_not_described_as_carried() {
 fn a_disabled_ttl_hides_a_session_that_was_stored_before_it_was_disabled() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "s1", "sys", None, None);
 
@@ -362,7 +395,7 @@ fn a_disabled_ttl_hides_a_session_that_was_stored_before_it_was_disabled() {
 fn a_poisoned_lock_does_not_hide_the_conversation() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "s1", "sys", None, None);
 
@@ -374,7 +407,7 @@ fn a_poisoned_lock_does_not_hide_the_conversation() {
 
     assert!(session_description(ttl()).is_some());
     assert_eq!(peek_id(ttl(), "sys", None).as_deref(), Some("s1"));
-    assert!(session_reset());
+    assert!(session_reset().unwrap());
 }
 
 fn describe(claim: &Claim) -> &'static str {
@@ -388,7 +421,7 @@ fn describe(claim: &Claim) -> &'static str {
 fn check_reports_a_matching_conversation_without_consuming_it() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     let scope = PathBuf::from("/tmp/project");
     store(ttl(), manager(), "s1", "sys", Some(scope.clone()), None);
@@ -413,7 +446,7 @@ fn check_reports_a_matching_conversation_without_consuming_it() {
 fn check_names_every_reason_a_stored_conversation_would_be_dropped() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(
         ttl(),
@@ -443,7 +476,7 @@ fn check_names_every_reason_a_stored_conversation_would_be_dropped() {
 fn check_reports_an_empty_slot_and_a_disabled_ttl_as_fresh() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     match check(ttl(), "sys", None) {
         Continuity::Fresh { stored, reasons } => {
@@ -488,7 +521,7 @@ fn expiry_soon_fires_only_inside_the_final_minute() {
 fn a_stored_conversation_survives_a_restart_via_the_session_file() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     let mut stored = manager();
     stored.add_message(json!({"role": "user", "content": "follow-up context"}));
@@ -514,7 +547,7 @@ fn a_stored_conversation_survives_a_restart_via_the_session_file() {
 fn claiming_a_restored_conversation_drops_the_file_copy() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "s1", "sys", None, None);
     slot().take();
@@ -528,7 +561,7 @@ fn claiming_a_restored_conversation_drops_the_file_copy() {
 fn check_peek_and_description_see_a_restored_session() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "abc123", "sys", None, None);
     slot().take();
@@ -547,7 +580,7 @@ fn check_peek_and_description_see_a_restored_session() {
 fn an_expired_file_is_not_continued() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     let ttl = Some(Duration::from_secs(5));
     store(ttl, manager(), "s1", "sys", None, Some(seconds_ago(20)));
@@ -564,7 +597,7 @@ fn an_expired_file_is_not_continued() {
 fn a_corrupt_session_file_is_ignored() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     let path = crate::config_paths::chat_session_file();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -579,7 +612,7 @@ fn a_corrupt_session_file_is_ignored() {
 fn an_unknown_session_version_is_ignored() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "s1", "sys", None, None);
     let path = crate::config_paths::chat_session_file();
@@ -596,11 +629,11 @@ fn an_unknown_session_version_is_ignored() {
 fn reset_clears_the_session_file() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
 
     store(ttl(), manager(), "s1", "sys", None, None);
     assert!(crate::config_paths::chat_session_file().is_file());
-    assert!(session_reset());
+    assert!(session_reset().unwrap());
     assert!(!crate::config_paths::chat_session_file().is_file());
     assert!(matches!(take(ttl(), "sys", None), Claim::Fresh(None)));
 }
@@ -609,7 +642,7 @@ fn reset_clears_the_session_file() {
 fn responses_native_continuation_survives_restart_compaction_and_clone() {
     let _lock = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
     let native = json!({"identity":{"provider":"chatgpt_subscription","account":"mock-account","model":"mock-model"},"output":[{"type":"reasoning","encrypted_content":"mock-opaque"},{"type":"function_call","namespace":"doge_shell","name":"search","call_id":"mock-call","arguments":"{\"query\":\"x\"}"}]});
     let mut conversation = manager();
     conversation.provider_scope = Some("mock-provider-scope".into());
@@ -634,15 +667,13 @@ fn responses_native_continuation_survives_restart_compaction_and_clone() {
         restored.manager.provider_scope.as_deref(),
         Some("mock-provider-scope")
     );
-    session_reset();
+    session_reset().unwrap();
 }
 
 #[test]
 fn summary_keeps_account_binding_after_all_original_output_is_removed() {
     let mut conversation = manager();
-    conversation
-        .bind_provider("account-A-model".into())
-        .unwrap();
+    conversation.provider_scope = Some("account-A-model".into());
     conversation.add_message(json!({"role":"assistant","content":"old"}));
     conversation.summary = Some("summary of account A".into());
     conversation.drop_buffer_prefix(1);
@@ -666,7 +697,7 @@ impl Drop for BackgroundModeGuard {
 fn background_snapshot_is_non_destructive_and_rejects_invalid_imports() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
     store(ttl(), manager(), "foreground", "sys", None, None);
     let path = crate::config_paths::chat_session_file();
     let original = std::fs::read(&path).unwrap();
@@ -694,14 +725,14 @@ fn background_snapshot_is_non_destructive_and_rejects_invalid_imports() {
     }
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert!(matches!(take(ttl(), "sys", None), Claim::Continued(_)));
-    session_reset();
+    session_reset().unwrap();
 }
 
 #[test]
 fn background_import_and_all_session_operations_leave_foreground_file_untouched() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
     store(ttl(), manager(), "foreground", "sys", None, None);
     let snapshot = background_session_snapshot().unwrap();
     let path = crate::config_paths::chat_session_file();
@@ -717,7 +748,7 @@ fn background_import_and_all_session_operations_leave_foreground_file_untouched(
         panic!("imported conversation must continue")
     };
     store(ttl(), carried.manager, &carried.id, "sys", None, None);
-    assert!(session_reset());
+    assert!(session_reset().unwrap());
     assert!(matches!(take(ttl(), "sys", None), Claim::Fresh(None)));
     assert_eq!(std::fs::read(path).unwrap(), original);
 }
@@ -726,7 +757,7 @@ fn background_import_and_all_session_operations_leave_foreground_file_untouched(
 fn empty_background_snapshot_never_resumes_foreground_disk_and_preserves_claim_checks() {
     let _guard = TEST_LOCK.lock().unwrap();
     let _state = isolated_state_home();
-    session_reset();
+    session_reset().unwrap();
     store(ttl(), manager(), "foreground", "sys", None, None);
     let path = crate::config_paths::chat_session_file();
     let original = std::fs::read(&path).unwrap();
@@ -743,4 +774,27 @@ fn empty_background_snapshot_never_resumes_foreground_disk_and_preserves_claim_c
         Claim::Fresh(Some(_))
     ));
     assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn stability_failed_reset_does_not_revive_disk_copy() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _state = isolated_state_home();
+    session_reset().unwrap();
+    store(ttl(), manager(), "old", "sys", None, None);
+    let path = crate::config_paths::chat_session_file();
+    let backup = path.with_extension("backup");
+    std::fs::rename(&path, &backup).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let result = session_reset();
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&backup, &path).unwrap();
+    let next = take(ttl(), "sys", None);
+    assert!(result.is_err());
+    assert!(matches!(next, Claim::Fresh(None)));
+    assert!(path.is_file());
+    store(ttl(), manager(), "new", "sys", None, None);
+    slot().take();
+    assert_eq!(peek_id(ttl(), "sys", None).as_deref(), Some("new"));
+    session_reset().unwrap();
 }

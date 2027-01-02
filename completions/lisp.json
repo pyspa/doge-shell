@@ -1,0 +1,16 @@
+{
+  "command": "lisp",
+  "description": "Execute Lisp code",
+  "global_options": [],
+  "arguments": [
+    {
+      "name": "expression",
+      "description": "Lisp s-expression",
+      "required": true,
+      "multiple": true,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

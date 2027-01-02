@@ -364,6 +364,8 @@
         },
         {
           "long": "--tail",
+          "takes_value": true,
+          "value_type": { "type": "Number" },
           "description": "Lines of recent log file to display. Defaults to -1 with no selector, showing all log lines otherwise 10, if details is provided"
         },
         {
@@ -372,11 +374,15 @@
         },
         {
           "long": "--pod-running-timeout",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Timeout for pod startup"
         },
         {
           "long": "--container",
           "short": "-c",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Container name in pod"
         },
         {
@@ -386,14 +392,20 @@
         },
         {
           "long": "--limit-bytes",
+          "takes_value": true,
+          "value_type": { "type": "Number" },
           "description": "Max bytes of logs to retrieve"
         },
         {
           "long": "--since",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Only return logs newer than a relative duration like 5s, 2m, or 3h. Defaults to all logs."
         },
         {
           "long": "--since-time",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Only return logs after a specific date (RFC3339). Defaults to all logs."
         }
       ],
@@ -426,6 +438,8 @@
         {
           "long": "--container",
           "short": "-c",
+          "takes_value": true,
+          "value_type": { "type": "String" },
           "description": "Container name"
         },
         {

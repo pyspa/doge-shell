@@ -1,20 +1,26 @@
-//! Prepare structured-pipe arguments and authorize the resulting job together.
+//! Authorize the final producer arguments and evaluate structured output.
 
+use crate::lisp::{Symbol, Table, TableRc, Value};
 use crate::process::Job;
+use crate::shell::struct_pipe::InputFormat;
 use crate::shell::{
     Shell,
     authorize::{AuthorizationDecision, ConfirmFn, authorize_job_with},
 };
 use dsh_types::output_schema::OutputSpec;
+use tracing::debug;
 
 pub(super) fn authorize_struct_pipe_job(
     shell: &mut Shell,
     job: &mut Job,
     had_dynamic: bool,
+    has_pick: bool,
     confirm: ConfirmFn,
     lookup: impl FnOnce(&[String]) -> Option<OutputSpec>,
 ) -> anyhow::Result<(AuthorizationDecision, Option<OutputSpec>)> {
-    let spec = if !job.capture_output && !job.struct_pipe_exprs.is_empty() {
+    // A captured pick still needs its input columns. Authorize any
+    // injected arguments exactly as for an uncaptured structured job.
+    let spec = if (!job.capture_output || has_pick) && !job.struct_pipe_exprs.is_empty() {
         job.last_external_argv().and_then(|argv| lookup(&argv))
     } else {
         None
@@ -49,6 +55,58 @@ pub(super) fn authorize_struct_pipe_job(
         }
     })?;
     Ok((decision, spec))
+}
+
+/// Only successful evaluations yield a printable value. Never render the
+/// producer text or an intermediate table when a later stage fails.
+pub(super) fn evaluate(
+    shell: &Shell,
+    stdout: Vec<u8>,
+    input: Option<InputFormat>,
+    schema: Option<&OutputSpec>,
+    expressions: &[String],
+) -> Result<Value, String> {
+    let output = if input.is_some() {
+        if stdout.len() > super::subshell::INPUT_LIMIT {
+            return Err("input exceeds 8 MiB".into());
+        }
+        String::from_utf8(stdout).map_err(|_| "invalid UTF-8 input")?
+    } else {
+        String::from_utf8_lossy(&stdout).into_owned()
+    };
+    let table = match input {
+        Some(InputFormat::Json) => {
+            Some(Table::from_json(&output).map_err(|_| "invalid JSON input")?)
+        }
+        Some(InputFormat::Csv) => Some(Table::from_csv(&output).map_err(|_| "invalid CSV input")?),
+        Some(InputFormat::JsonLines) => Some(
+            Table::from_json_lines(&output)
+                .map_err(|line| format!("invalid JSON Lines input at line {line}"))?,
+        ),
+        // Automatic schema matching remains best effort.
+        None => schema.and_then(|spec| {
+            crate::output_schema::parse_with_spec(spec, &output)
+                .inspect_err(|err| {
+                    debug!("Struct pipe: schema parse failed, using raw string: {err}")
+                })
+                .ok()
+        }),
+    };
+
+    let engine = shell.lisp_engine.borrow();
+    let mut current = match table {
+        Some(table) => Value::Table(TableRc::new(std::cell::RefCell::new(table))),
+        None => Value::String(output.clone()),
+    };
+    engine
+        .env
+        .borrow_mut()
+        .define(Symbol::from("$RAW"), Value::String(output));
+    for expr in expressions {
+        engine.env.borrow_mut().define(Symbol::from("$_"), current);
+        current = engine.run(expr).map_err(|err| err.to_string())?;
+    }
+    Ok(current)
 }
 
 #[cfg(test)]
@@ -108,7 +166,8 @@ mod tests {
                 .write()
                 .push(job.cmd.clone());
             let (decision, _) =
-                authorize_struct_pipe_job(&mut shell, &mut job, false, deny, schema).unwrap();
+                authorize_struct_pipe_job(&mut shell, &mut job, false, false, deny, schema)
+                    .unwrap();
             assert_eq!(decision, AuthorizationDecision::Deny, "{level:?}");
             assert_eq!(job.cmd, "rm target |: $_");
         }
@@ -129,7 +188,7 @@ mod tests {
             *shell.environment.read().policy_state.safety_level.write() = level;
             let mut first = job();
             assert_eq!(
-                authorize_struct_pipe_job(&mut shell, &mut first, false, always, schema)
+                authorize_struct_pipe_job(&mut shell, &mut first, false, false, always, schema)
                     .unwrap()
                     .0,
                 AuthorizationDecision::Allow
@@ -153,7 +212,7 @@ mod tests {
                 .write()
                 .push(next.cmd.clone());
             assert_eq!(
-                authorize_struct_pipe_job(&mut shell, &mut next, false, deny, schema)
+                authorize_struct_pipe_job(&mut shell, &mut next, false, false, deny, schema)
                     .unwrap()
                     .0,
                 AuthorizationDecision::Deny
@@ -185,6 +244,7 @@ mod tests {
                 let (decision, matched) = authorize_struct_pipe_job(
                     &mut shell,
                     &mut job,
+                    false,
                     false,
                     unexpected_prompt,
                     |argv| {
@@ -224,7 +284,7 @@ mod tests {
         )));
         job.process = Some(Box::new(head));
         let (decision, spec) =
-            authorize_struct_pipe_job(&mut shell, &mut job, false, always, |argv| {
+            authorize_struct_pipe_job(&mut shell, &mut job, false, false, always, |argv| {
                 assert_eq!(argv, &["rm", "--", "target"]);
                 schema(argv)
             })

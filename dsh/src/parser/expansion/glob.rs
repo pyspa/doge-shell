@@ -1,99 +1,124 @@
-//! Turning a pattern into the filenames it names: brace expansion, splitting a
-//! pattern into its fixed root and its wildcard tail, the glob walk itself, and
-//! the escaping that keeps text from a quote or a variable value literal.
+//! Expand braces and walk pathname components while preserving quoted text.
+use dsh_types::shell_glob::{push_bracket_expression, take_posix_class};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
-fn find_glob_root(path: &str) -> (String, String) {
-    let mut root = Vec::new();
-    let mut glob = Vec::new();
-    let mut find_glob = false;
-    let path = Path::new(path);
-    if path.is_relative() {
-        return (".".to_string(), path.to_string_lossy().to_string());
-    }
-    for p in path.iter() {
-        let file = p.to_string_lossy();
-        if !find_glob && (file.contains("*") || file.contains("?") || file.contains("[")) {
-            find_glob = true;
-        }
-        if find_glob {
-            glob.push(file.to_string());
-        } else {
-            root.push(file.to_string());
+/// Find the leftmost complete brace list. An unmatched opener is literal
+/// text and must not hide a later list, e.g. "log-{date-{a,b}.txt".
+/// Positions may be byte offsets or (segment, byte) pairs for argument words.
+pub(crate) fn first_brace_list<I: Ord>(
+    mut chars: impl Iterator<Item = (I, char)>,
+) -> Option<(I, Vec<I>, I)> {
+    let mut stack = Vec::new();
+    let mut selected = None;
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                // Skip the quoted character, including a second backslash.
+                chars.next();
+            }
+            '{' => stack.push((i, Vec::new())),
+            ',' => {
+                if let Some((_, commas)) = stack.last_mut() {
+                    commas.push(i);
+                }
+            }
+            '}' => {
+                let Some((start, commas)) = stack.pop() else {
+                    continue;
+                };
+                // A complete outer list takes priority over its nested lists.
+                // Without a comma at its own depth, keep the inner selection.
+                if !commas.is_empty() && selected.as_ref().is_none_or(|(open, _, _)| start < *open)
+                {
+                    selected = Some((start, commas, i));
+                }
+                if stack.is_empty() && selected.is_some() {
+                    break;
+                }
+            }
+            _ => {}
         }
     }
 
-    let mut root = root.join(std::path::MAIN_SEPARATOR_STR);
-    let mut glob = glob.join(std::path::MAIN_SEPARATOR_STR);
-    if Path::new(&glob).is_absolute() {
-        glob = glob[1..].to_string();
-    }
-
-    if root.is_empty() {
-        (".".to_string(), glob.to_string())
-    } else {
-        if root.starts_with("//") {
-            root = root[1..].to_string();
-        }
-        (root.to_string(), glob.to_string())
-    }
+    selected
 }
 
 pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
+    let Some((start, commas, end)) = first_brace_list(pattern.char_indices()) else {
+        return vec![pattern.to_owned()];
+    };
+    let prefix = &pattern[..start];
+    let suffix = &pattern[end + 1..];
     let mut result = Vec::new();
-    let mut stack = Vec::new();
-    let mut starts = Vec::new();
-    let mut i = 0;
-    let chars: Vec<char> = pattern.chars().collect();
-
-    while i < chars.len() {
-        if chars[i] == '{' && (i == 0 || chars[i - 1] != '\\') {
-            stack.push(i);
-            starts.push(i);
-        } else if chars[i] == '}'
-            && (i == 0 || chars[i - 1] != '\\')
-            && let Some(start) = stack.pop()
-            && stack.is_empty()
-        {
-            // Found outermost brace pair
-            let prefix: String = chars[0..start].iter().collect();
-            let suffix: String = chars[i + 1..].iter().collect();
-            // Split content by comma, respecting nested braces
-            let mut parts = Vec::new();
-            let mut current_part = String::new();
-            let mut depth = 0;
-            let content_slice = &chars[start + 1..i];
-            let mut j = 0;
-            while j < content_slice.len() {
-                let c = content_slice[j];
-                if c == '{' && (j == 0 || content_slice[j - 1] != '\\') {
-                    depth += 1;
-                    current_part.push(c);
-                } else if c == '}' && (j == 0 || content_slice[j - 1] != '\\') {
-                    depth -= 1;
-                    current_part.push(c);
-                } else if c == ',' && depth == 0 && (j == 0 || content_slice[j - 1] != '\\') {
-                    parts.push(current_part.clone());
-                    current_part.clear();
-                } else {
-                    current_part.push(c);
-                }
-                j += 1;
-            }
-            parts.push(current_part);
-
-            for part in parts {
-                let new_pattern = format!("{}{}{}", prefix, part, suffix);
-                result.extend(expand_braces(&new_pattern));
-            }
-            return result;
-        }
-        i += 1;
+    let mut left = start + 1;
+    for right in commas.into_iter().chain([end]) {
+        let part = &pattern[left..right];
+        result.extend(expand_braces(&format!("{prefix}{part}{suffix}")));
+        left = right + 1;
     }
+    result
+}
 
-    // No top-level braces found to expand
-    vec![pattern.to_string()]
+/// Shell arguments are UTF-8 strings. A lossy conversion can name a different file.
+#[derive(Debug)]
+pub(crate) struct NonUtf8GlobMatch;
+
+impl std::fmt::Display for NonUtf8GlobMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("glob matched a non-UTF-8 path")
+    }
+}
+
+impl std::error::Error for NonUtf8GlobMatch {}
+
+/// Shell brace expansion is complete. Protect any remaining literal braces
+/// from globmatch's alternate syntax. Normalize quoted separators and dots
+/// before walking components: "." and ".." are not directory entries.
+fn normalize_glob_escapes(pattern: String) -> String {
+    if !pattern.contains(['{', '}', '\\']) {
+        return pattern;
+    }
+    let mut out = String::with_capacity(pattern.len());
+    let mut in_class = false;
+    let mut chars = pattern.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    let class_only = matches!(next, '-' | '!' | '^' | ':');
+                    if !matches!(next, '/' | '.' | ',') && (in_class || !class_only) {
+                        out.push(ch);
+                    }
+                    out.push(next);
+                    continue;
+                }
+            }
+            '[' if !in_class => {
+                in_class = true;
+                out.push(ch);
+                if let Some(negation) = chars.next_if(|c| matches!(c, '!' | '^')) {
+                    out.push(negation);
+                }
+                if chars.next_if_eq(&']').is_some() {
+                    out.push(']');
+                }
+                continue;
+            }
+            '[' => {
+                if let Some(name) = take_posix_class(&mut chars) {
+                    out.push_str(&format!("[:{name}:]"));
+                    continue;
+                }
+            }
+            ']' | '/' => in_class = false,
+            '{' | '}' if !in_class => out.push('\\'),
+            _ => {}
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Expand a pattern that may contain brace and glob metacharacters.
@@ -101,7 +126,10 @@ pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
 /// Returns raw, unquoted results; the caller decides how to escape them. A
 /// pattern that matches nothing comes back as itself, which is what the shell
 /// has always done here.
-pub(crate) fn expand_glob_pattern(pattern: &str, current_dir: &Path) -> Vec<String> {
+pub(crate) fn expand_glob_pattern(
+    pattern: &str,
+    current_dir: &Path,
+) -> Result<Vec<String>, NonUtf8GlobMatch> {
     let mut out = Vec::new();
     for pat in expand_braces(pattern) {
         if !(pat.contains('*') || pat.contains('?') || pat.contains('[')) {
@@ -109,42 +137,55 @@ pub(crate) fn expand_glob_pattern(pattern: &str, current_dir: &Path) -> Vec<Stri
             continue;
         }
 
-        let (root, glob) = find_glob_root(&pat);
-        debug!("glob pattern: root:{} {:?} ", root, glob);
-
-        let effective_root = if Path::new(&root).is_absolute() {
-            PathBuf::from(&root)
-        } else {
-            current_dir.join(&root)
-        };
-
-        match globmatch::Builder::new(&glob).build(&effective_root) {
-            Ok(builder) => {
-                let paths: Vec<_> = builder.into_iter().flatten().collect();
-                let paths = filter_and_sort_glob_hits(&glob, &effective_root, paths);
+        let pat = normalize_glob_escapes(pat);
+        // Both "/" and "/." constrain the file type. Restore them verbatim
+        // since Path::strip_prefix can turn "dir/." into "dir".
+        let mut body = pat.trim_end_matches('/');
+        while let Some(prefix) = body.strip_suffix("/.") {
+            body = prefix.trim_end_matches('/');
+        }
+        let suffix = &pat[body.len()..];
+        match glob_paths(body, current_dir) {
+            Ok(mut paths) => {
+                if !suffix.is_empty() {
+                    paths.retain(|path| path.is_dir());
+                }
                 if paths.is_empty() {
-                    debug!("dsh: no matches for wildcard '{}'", &glob);
+                    debug!("dsh: no matches for wildcard '{}'", body);
                     out.push(pat);
                 } else {
+                    let mut names = Vec::with_capacity(paths.len());
                     for path in paths {
                         debug!("glob match {}", path.display());
                         // Relative patterns stay relative so the argv the user
                         // sees matches what they typed.
-                        let display_path = if Path::new(&root).is_relative() {
+                        let display_path = if Path::new(body).is_relative() {
                             path.strip_prefix(current_dir)
                                 .unwrap_or(&path)
                                 .to_path_buf()
                         } else {
                             path
                         };
-                        let mut display_string = display_path.display().to_string();
-                        // globmatch normalizes `./` away; put back the prefix
+                        let mut display_string = display_path
+                            .into_os_string()
+                            .into_string()
+                            .map_err(|_| NonUtf8GlobMatch)?;
+                        // Relative paths can lose `./`. Put back the prefix
                         // the user typed so `./*.txt` expands like bash does.
                         if pat.starts_with("./") && !display_string.starts_with("./") {
                             display_string.insert_str(0, "./");
                         }
-                        out.push(display_string);
+                        display_string.push_str(suffix);
+                        names.push(display_string);
                     }
+                    // Compare complete spellings, including a trailing slash.
+                    // Path ordering compares components, putting src/a before
+                    // src-test/a. Keep separate brace choices in source order.
+                    names.sort_unstable();
+                    names.dedup();
+                    // Callers unescape even actual matches, so protect
+                    // literal backslashes in names such as `a\*b`.
+                    out.extend(names.iter().map(|name| escape_glob_metacharacters(name)));
                 }
             }
             Err(err) => {
@@ -153,111 +194,156 @@ pub(crate) fn expand_glob_pattern(pattern: &str, current_dir: &Path) -> Vec<Stri
             }
         }
     }
-    out
+    Ok(out)
 }
 
-/// Whether a single glob path component explicitly matches a leading dot,
-/// so hidden filenames at that level stay eligible (POSIX: a leading `.`
-/// must be matched by a literal `.`, not by `*` / `?` / `[...]`).
-fn glob_component_allows_hidden(component: &str) -> bool {
-    component.starts_with('.')
-}
-
-/// Split a glob tail into path components for hidden-file checks.
-///
-/// Empty segments (from a trailing `/`) and `.` segments (from a `./`
-/// prefix) carry no name to match, so they are dropped: without this,
-/// `./*.txt` would check the hit against `"."` at depth 0 and wrongly
-/// allow hidden files.
-fn glob_check_components(glob: &str) -> Vec<&str> {
-    glob.split('/')
-        .filter(|c| !c.is_empty() && *c != ".")
-        .collect()
-}
-
-/// Split a path relative to the glob root into comparable names.
-///
-/// `CurDir` (`.`), root and prefix components carry no name; `..` is kept
-/// so a `..` hit never silently aligns with the wrong pattern level.
-fn rel_check_parts(rel: &Path) -> Vec<String> {
-    rel.components()
-        .filter_map(|c| match c {
-            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            std::path::Component::ParentDir => Some("..".to_string()),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Whether the hit at `depth` may be hidden under the pattern components.
-fn hit_level_allows_hidden(components: &[&str], has_doublestar: bool, depth: usize) -> bool {
-    if has_doublestar {
-        components.iter().any(|c| glob_component_allows_hidden(c))
-    } else if depth < components.len() {
-        glob_component_allows_hidden(components[depth])
+/// Walk one pathname component at a time. A filename such as "dir[1]" can
+/// exist alongside "dir1", so existence cannot tell us where a glob begins.
+fn glob_paths(body: &str, cwd: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = vec![if body.starts_with('/') {
+        PathBuf::from("/")
     } else {
-        false
+        cwd.to_owned()
+    }];
+    // Compile the entire pattern before walking. A malformed tail such as
+    // `**/[` should fall back to literal text without scanning the tree.
+    let mut parts = Vec::new();
+    for part in body.split('/').filter(|s| !s.is_empty()) {
+        let matcher = if part != "**" && part.contains(['*', '?', '[', '\\']) {
+            Some(ComponentMatcher::new(part)?)
+        } else {
+            None
+        };
+        parts.push((part, matcher));
     }
-}
-/// Filter raw globmatch hits to POSIX pathname-expansion semantics and
-/// sort them deterministically.
-///
-/// Drops the root itself (globset `*` matches the empty relative path),
-/// drops hidden entries unless the corresponding pattern component
-/// explicitly starts with a dot, and sorts so output does not depend on
-/// filesystem iteration order.
-fn filter_and_sort_glob_hits(
-    glob: &str,
-    effective_root: &Path,
-    paths: Vec<PathBuf>,
-) -> Vec<PathBuf> {
-    let components = glob_check_components(glob);
-    let has_doublestar = components.iter().any(|c| c.contains("**"));
-    let mut kept = Vec::with_capacity(paths.len());
-    for path in paths {
-        if path == effective_root {
-            continue;
-        }
-        match path.strip_prefix(effective_root) {
-            Ok(rel) if !rel.as_os_str().is_empty() => {
-                let rel_parts = rel_check_parts(rel);
-                if rel_parts.is_empty() {
+    for (index, (part, matcher)) in parts.iter().enumerate() {
+        let last = index + 1 == parts.len();
+        if *part == "**" {
+            paths = globstar(paths, last);
+        } else if let Some(matcher) = matcher {
+            let allow_hidden = part.starts_with('.');
+            let mut hits = Vec::new();
+            for dir in paths {
+                let Ok(entries) = dir.read_dir() else {
                     continue;
-                }
-                let mut excluded = false;
-                for (depth, name) in rel_parts.iter().enumerate() {
-                    if !name.starts_with('.') {
+                };
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if !allow_hidden && is_hidden(&name) {
                         continue;
                     }
-                    if !hit_level_allows_hidden(&components, has_doublestar, depth) {
-                        excluded = true;
-                        break;
+                    if matcher.matches(&name) {
+                        hits.push(entry.path());
                     }
                 }
-                if excluded {
-                    continue;
-                }
             }
-            // Outside the root (`..` patterns resolve above it): keep the
-            // pre-existing expansion, but still hide dot basenames the
-            // pattern does not explicitly request.
-            _ => {
-                let hidden_basename = path
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with('.'));
-                if hidden_basename
-                    && !components
-                        .last()
-                        .is_some_and(|c| glob_component_allows_hidden(c))
-                {
-                    continue;
-                }
+            paths = hits;
+        } else {
+            // Fixed names need no directory listing (including "." and "..").
+            for path in &mut paths {
+                path.push(part);
+            }
+            if last {
+                paths.retain(|p| p.symlink_metadata().is_ok());
             }
         }
-        kept.push(path);
+        if paths.is_empty() {
+            break;
+        }
     }
-    kept.sort();
-    kept
+    Ok(paths)
+}
+
+enum ComponentMatcher<'a> {
+    Glob(globmatch::Glob<'a>),
+    Characters(regex::Regex, regex::bytes::Regex),
+}
+
+impl<'a> ComponentMatcher<'a> {
+    fn new(part: &'a str) -> Result<Self, String> {
+        if part.contains(['?', '[']) {
+            // Use the same shell syntax for all names. globset can extend
+            // [0-9-_] to [0-_] or reject [a-z-A-Z] before matching begins.
+            let utf8 = regex::Regex::new(&character_pattern(part, false)?)
+                .map_err(|err| err.to_string())?;
+            let bytes = regex::bytes::Regex::new(&character_pattern(part, true)?)
+                .map_err(|err| err.to_string())?;
+            return Ok(Self::Characters(utf8, bytes));
+        }
+        Ok(Self::Glob(globmatch::Builder::new(part).build_glob()?))
+    }
+
+    fn matches(&self, name: &OsStr) -> bool {
+        match self {
+            Self::Glob(glob) => glob.is_match(name),
+            Self::Characters(utf8, bytes) => match name.to_str() {
+                Some(text) => utf8.is_match(text),
+                None => bytes.is_match(name.as_encoded_bytes()),
+            },
+        }
+    }
+}
+
+/// Translate a single component so wildcards consume whole characters.
+fn character_pattern(part: &str, bytes: bool) -> Result<String, String> {
+    let mut pattern = String::from(r"(?s)\A");
+    // For non-UTF-8 filenames keep byte-width wildcards, but compile
+    // literal text and ranges as Unicode (e.g. [あ-お\]]) in both modes.
+    let any = if bytes { "(?-u:.)" } else { "." };
+    let mut chars = part.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => pattern.push_str(&regex::escape(
+                &chars.next().ok_or("missing escaped character")?.to_string(),
+            )),
+            '*' => {
+                pattern.push_str(any);
+                pattern.push('*');
+            }
+            '?' => pattern.push_str(any),
+            '[' => {
+                push_bracket_expression(&mut chars, &mut pattern, bytes)?;
+            }
+            _ => pattern.push_str(&regex::escape(&ch.to_string())),
+        }
+    }
+    pattern.push_str(r"\z");
+    Ok(pattern)
+}
+
+fn is_hidden(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
+}
+
+/// A non-final globstar includes its starting directories (zero levels).
+/// Only real directories are recursively visited. An ordinary component
+/// can still name a link explicitly, with the remaining depth bounded.
+fn globstar(mut pending: Vec<PathBuf>, last: bool) -> Vec<PathBuf> {
+    let mut hits = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    while let Some(dir) = pending.pop() {
+        if !visited.insert(dir.clone()) {
+            continue;
+        }
+        let Ok(entries) = dir.read_dir() else {
+            continue;
+        };
+        if !last {
+            hits.push(dir);
+        }
+        for entry in entries.flatten() {
+            if is_hidden(&entry.file_name()) {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|ty| ty.is_dir()) {
+                pending.push(entry.path());
+            }
+            if last {
+                hits.push(entry.path());
+            }
+        }
+    }
+    hits
 }
 
 /// Escape the characters that would otherwise start matching files.
@@ -270,7 +356,10 @@ fn filter_and_sort_glob_hits(
 pub(crate) fn escape_glob_metacharacters(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
-        if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\\') {
+        if matches!(
+            c,
+            '*' | '?' | '[' | ']' | '{' | '}' | ',' | '\\' | '-' | '!' | '^' | ':'
+        ) {
             out.push('\\');
         }
         out.push(c);
@@ -282,13 +371,13 @@ pub(crate) fn escape_glob_metacharacters(value: &str) -> String {
 ///
 /// Applied to unquoted dynamic values (parameter expansion, command
 /// substitution) after field splitting: `* ? [` stay live for pathname
-/// expansion, but `{ }` and `\` are escaped so a value like `{a,b}` never
+/// expansion, but `{ , }` and `\` are escaped so a value like `{a,b}` never
 /// retroactively activates brace expansion. Quoted values use
 /// [`escape_glob_metacharacters`] instead and stay fully literal.
 pub(crate) fn escape_brace_metacharacters(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
-        if matches!(c, '\\' | '{' | '}') {
+        if matches!(c, '\\' | '{' | '}' | ',') {
             out.push('\\');
         }
         out.push(c);
@@ -307,9 +396,9 @@ pub(crate) fn unescape_glob_metacharacters(value: &str) -> String {
         if c == '\\'
             && let Some(next) = chars.next()
         {
-            if !matches!(next, '*' | '?' | '[' | ']' | '{' | '}' | '\\') {
-                out.push('\\');
-            }
+            // Any backslash in unquoted source quotes the next character,
+            // including a space in an unmatched glob. Protected inputs and
+            // actual matches have already doubled their literal backslashes.
             out.push(next);
             continue;
         }

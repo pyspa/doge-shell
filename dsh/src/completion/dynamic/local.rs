@@ -295,6 +295,7 @@ mod tests {
                 scope: None,
                 parsed_command_line: &parsed,
                 current_dir: current_dir.as_path(),
+                git_target: None,
                 // Never spawns: the family arm we are looking for would have to
                 // answer from cache, and an absent arm falls through to
                 // `platform::collect`, which returns `None` for a local id.

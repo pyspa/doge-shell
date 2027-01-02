@@ -1,3 +1,5 @@
+//! Completion key handling, including logical command context across prompts.
+use crate::ai_task_input::{TabAction, tab_action};
 use crate::completion;
 use crate::completion::integrated::{
     CompletionDisposition, CompletionReplacementRange, CompletionResult,
@@ -7,11 +9,23 @@ use crate::repl::Repl;
 use crate::repl::state::{ReplControlFlow, SuggestionAcceptMode};
 use crate::terminal::renderer::TerminalRenderer;
 use anyhow::Result;
-use tracing::{debug, warn};
+use tracing::debug;
+
+mod columns;
+mod details;
+pub(crate) use details::inspect_suggestion;
+
+#[cfg(test)]
+#[path = "completion_ai_tests.rs"]
+mod ai_tests;
 
 #[cfg(test)]
 #[path = "completion_cold_tests.rs"]
 mod cold_tests;
+
+#[cfg(test)]
+#[path = "completion_multiline_tests.rs"]
+mod multiline_tests;
 
 pub(crate) fn handle_accept_suggestion_word(repl: &mut Repl<'_>) -> bool {
     if repl.accept_suggestion(SuggestionAcceptMode::Word) {
@@ -30,7 +44,7 @@ pub(crate) fn handle_accept_suggestion_full(repl: &mut Repl<'_>) -> bool {
     {
         if let Some(fix) = repl.ai_ui.auto_fix_suggestion.take() {
             repl.input.reset(fix.replacement);
-            repl.refresh_inline_suggestion(); // clear potential other suggestions
+            repl.ai_ui.suggestion_manager.clear();
             return true; // reset_completion = true
         }
     } else if repl.accept_active_suggestion() {
@@ -56,113 +70,139 @@ pub(crate) fn handle_rotate_suggestion_backward(repl: &mut Repl<'_>) -> bool {
 
 pub(crate) fn handle_accept_completion(repl: &mut Repl<'_>) {
     repl.completion_ui.path_feedback.clear();
-    if let Some(comp) = repl.input.completion.take()
-        && comp.starts_with(repl.input.as_str())
-        && comp.len() > repl.input.as_str().len()
-    {
-        repl.input.reset(comp);
-    }
+    repl.accept_active_suggestion();
     repl.completion_ui.completion.clear();
 }
 
 pub(crate) fn handle_cancel_completion(repl: &mut Repl<'_>) {
     repl.completion_ui.path_feedback.clear();
-    if repl.input.completion.is_some() || repl.ai_ui.suggestion_manager.active.is_some() {
-        repl.completion_ui.completion.clear();
-        repl.ai_ui.suggestion_manager.clear();
-        let mut renderer = TerminalRenderer::new();
-        repl.print_input(&mut renderer, true, true);
-        renderer.flush().ok();
-    }
+    repl.completion_ui.completion.clear();
+    repl.completion_ui.dismissed_suggestion_revision = Some(repl.input.edit_revision());
+    repl.input.completion = None;
+    repl.ai_ui.suggestion_manager.clear();
+    repl.ai_ui.forced_suggestion_revision = None;
 }
 
 // A cancelled wait is a handled Tab action: retain the query and do not open
 // ordinary completion. Only a completed request can replace the input.
-fn apply_ai_completion(repl: &mut Repl<'_>, expanded: Option<String>, smart_pipe: bool) {
+fn apply_ai_completion(repl: &mut Repl<'_>, expanded: Option<String>, pipe_marker: Option<usize>) {
     let Some(expanded) = expanded else { return };
-    let replacement = if smart_pipe {
-        let Some(idx) = crate::completion::command_segment::smart_pipe_marker(repl.input.as_str())
-        else {
-            return;
-        };
-        format!("{}| {expanded}", &repl.input.as_str()[..idx])
+    // If the marker is on an earlier prompt, restore the logical input to
+    // the editor before replacing it so one Undo recovers the entire query.
+    let prefix_len = repl.state.multiline_buffer.len();
+    let local_marker = if prefix_len > 0 && pipe_marker.is_none_or(|idx| idx < prefix_len) {
+        repl.input
+            .prepend_continuation(&repl.state.multiline_buffer);
+        repl.state.multiline_buffer.clear();
+        let mark = repl.terminal_ui.prompt.read().mark.clone();
+        repl.terminal_ui.prompt_mark_width = crate::input::display_width(&mark);
+        repl.terminal_ui.prompt_mark_cache = mark;
+        pipe_marker
     } else {
-        expanded
+        pipe_marker.map(|idx| idx - prefix_len)
+    };
+    let replacement = match local_marker {
+        Some(idx) => format!("{}| {expanded}", &repl.input.as_str()[..idx]),
+        None => expanded,
     };
     repl.input.reset(replacement);
     repl.completion_ui.completion.clear();
 }
 
-pub(crate) async fn handle_trigger_completion(repl: &mut Repl<'_>) -> Result<ReplControlFlow> {
+/// None leaves the current editor display intact. Redrawing a literal prompt
+/// with fresh suggestions would itself invoke completion providers.
+pub(crate) async fn handle_trigger_completion(
+    repl: &mut Repl<'_>,
+) -> Result<Option<ReplControlFlow>> {
     repl.completion_ui.path_feedback.clear();
-    let runtime = repl.completion_ui.integrated_completion.runtime();
-    runtime.take_path_request();
-    // Check for Smart Pipe Expansion (|? query)
-    if let Some(smart_pipe_query) = repl.detect_smart_pipe() {
-        match repl.expand_smart_pipe(smart_pipe_query).await {
-            Ok(expanded) => {
-                apply_ai_completion(repl, expanded, true);
-                return Ok(ReplControlFlow::Continue);
+    repl.completion_ui
+        .integrated_completion
+        .runtime()
+        .take_path_request();
+    let prefix = &repl.state.multiline_buffer;
+    let prefix_bytes = prefix.len();
+    let prefix_chars = prefix.chars().count();
+    let source = repl.state.logical_input(repl.input.as_str());
+    let cursor = prefix_chars + repl.input.cursor();
+    let (expanded, marker, label) = match tab_action(&source, cursor) {
+        TabAction::Shell => {
+            if let Some(request) = columns::request(&source, cursor, prefix_bytes, repl) {
+                if prefix_bytes != 0 && matches!(request, columns::Request::Suppressed) {
+                    return Ok(None);
+                }
+                return Ok(Some(columns::complete(repl, request)));
             }
-            Err(e) => {
-                warn!("Smart pipe expansion failed: {}", e);
-                notify_ai_failure(repl, "smart pipe", &e);
-            }
+            let Some(lexical_range) = completion::integrated::editable_token_range_at_cursor(
+                &source,
+                cursor,
+                prefix_chars,
+            ) else {
+                return Ok((prefix_bytes == 0).then_some(ReplControlFlow::Continue));
+            };
+            let source = source.into_owned();
+            repl.completion_ui.dismissed_suggestion_revision = None;
+            return complete_shell_input(repl, &source, prefix_bytes, cursor, lexical_range)
+                .await
+                .map(Some);
         }
-    }
-
-    // Check for Generative Command Expansion (?? query)
-    if let Some(generative_query) = repl.detect_generative_command() {
-        match repl.run_generative_command(&generative_query).await {
-            Ok(expanded) => {
-                apply_ai_completion(repl, expanded, false);
-                return Ok(ReplControlFlow::Continue);
-            }
-            Err(e) => {
-                warn!("Generative command expansion failed: {}", e);
-                notify_ai_failure(repl, "generated command", &e);
-            }
-        }
-    }
-
-    // Classify before hooks, providers, legacy fallback and suggestions. An
-    // empty allowed word has a zero-width range; suppressed syntax has none.
-    let Some(lexical_range) =
-        completion::integrated::token_range_at_cursor(repl.input.as_str(), repl.input.cursor())
-    else {
-        return Ok(ReplControlFlow::Continue);
+        TabAction::Literal => return Ok(None),
+        TabAction::Generate(query) => (
+            repl.run_generative_command(query).await,
+            None,
+            "generated command",
+        ),
+        TabAction::ExpandPipe { marker, query } => (
+            repl.expand_smart_pipe(query).await,
+            Some(marker),
+            "smart pipe",
+        ),
     };
+    match expanded {
+        Ok(expanded) => apply_ai_completion(repl, expanded, marker),
+        Err(error) => notify_ai_failure(repl, label, &error),
+    }
+    Ok(Some(ReplControlFlow::Continue))
+}
+
+async fn complete_shell_input(
+    repl: &mut Repl<'_>,
+    source: &str,
+    prefix_bytes: usize,
+    cursor: usize,
+    lexical_range: CompletionReplacementRange,
+) -> Result<ReplControlFlow> {
+    let runtime = repl.completion_ui.integrated_completion.runtime();
+    // Provider coordinates refer to the logical command. Selection, feedback
+    // and edits use the snapshot of the line still open in the editor.
+    let input_text = &source[prefix_bytes..];
+    let expected_cursor = repl.input.cursor();
+    let prefix_chars = cursor - expected_cursor;
 
     // The inline grid measures the terminal and draws at its bottom edge, so
     // the reserved status row has to come back first.
     let _status_pause =
         crate::repl::status_line::StatusLinePause::new(repl.terminal_ui.status_line.clone());
 
-    // Extract the current word at cursor position for completion query
-    let completion_query_owned = completion_query_for_input(&repl.input);
-    let completion_query = completion_query_owned.as_deref();
+    let prompt_text = repl.terminal_ui.prompt_mark_cache.clone();
 
-    // Get the current prompt text and input text for completion display context
-    let prompt_text = repl.terminal_ui.prompt.read().mark.clone();
-    let input_text = repl.input.to_string();
-
-    debug!(
-        "TAB completion starting with prompt: '{}', input: '{}', query: '{:?}'",
-        prompt_text, input_text, completion_query
-    );
-
-    // Execute completion hooks
-    let _ = repl
-        .shell
-        .exec_completion_hooks(&input_text, repl.input.cursor());
+    use completion::command_segment::{CompletionScope, char_to_byte, completion_scope};
+    let scope = completion_scope(source, char_to_byte(source, cursor));
+    if scope == CompletionScope::Outer
+        && !repl.completion_ui.integrated_completion.restricted_abbr_at(
+            &completion::integrated::CompletionInput::new(source, cursor),
+        )
+        && completion::integrated::parameter_word_at_cursor(source, cursor)
+            == completion::integrated::ParameterWord::None
+    {
+        let _ = repl.shell.exec_completion_hooks(source, cursor);
+    }
 
     // Use the new integrated completion engine with current directory context
     let current_dir = repl.terminal_ui.prompt.read().current_path().to_path_buf();
-    let cursor_pos = repl.input.cursor();
 
     debug!(
         "Using IntegratedCompletionEngine for input: '{}' at position {}",
-        input_text, cursor_pos
+        source, cursor
     );
 
     repl.sync_completion_jobs();
@@ -174,7 +214,8 @@ pub(crate) async fn handle_trigger_completion(repl: &mut Repl<'_>) -> Result<Rep
         candidates: engine_candidates,
         framework: completion_framework,
         replacement_range,
-    } = match super::completion_wait::collect(repl, &input_text, cursor_pos, &current_dir).await {
+        path_component,
+    } = match super::completion_wait::collect(repl, source, cursor, &current_dir).await {
         Ok(result) => result,
         Err(flow) => return Ok(flow),
     };
@@ -182,8 +223,14 @@ pub(crate) async fn handle_trigger_completion(repl: &mut Repl<'_>) -> Result<Rep
     if disposition == CompletionDisposition::Suppressed {
         return Ok(ReplControlFlow::Continue);
     }
-    let replacement_range = replacement_range.or(Some(lexical_range));
-    let expected_cursor = cursor_pos;
+    let source_range = replacement_range.unwrap_or(lexical_range);
+    let Some(start) = source_range.start.checked_sub(prefix_chars) else {
+        return Ok(ReplControlFlow::Continue);
+    };
+    let replacement_range = CompletionReplacementRange {
+        start,
+        end: source_range.end - prefix_chars,
+    };
 
     debug!(
         "IntegratedCompletionEngine returned {} candidates (framework: {:?})",
@@ -194,107 +241,90 @@ pub(crate) async fn handle_trigger_completion(repl: &mut Repl<'_>) -> Result<Rep
     // Attempt to get completion result
     // First try with integrated engine
     if !engine_candidates.is_empty() {
-        let selection_query_owned = replacement_range.map(|range| {
-            completion::shell_path::query_for_range(
-                &input_text,
-                range.start,
-                expected_cursor.min(range.end),
-            )
-        });
-        let selection_query = selection_query_owned.as_deref().or(completion_query);
+        let (format_source, offset) = match &scope {
+            CompletionScope::Substitution(body) => {
+                (&source[body.clone()], source[..body.start].chars().count())
+            }
+            _ => (source, 0),
+        };
+        let format_range = CompletionReplacementRange {
+            start: source_range.start - offset,
+            end: source_range.end - offset,
+        };
+        let selection_query = path_component.as_ref().map_or_else(
+            || {
+                completion::shell_path::query_for_range(
+                    format_source,
+                    format_range.start,
+                    (cursor - offset).min(format_range.end),
+                )
+            },
+            |component| component.query(),
+        );
 
         // If integrated engine returned candidates, show them with skim selector
         let completion_candidates: Vec<completion::Candidate> = repl
             .completion_ui
             .integrated_completion
             .to_candidates(engine_candidates);
-        let completion_candidates = completion::shell_path::format_candidates_for_range(
-            completion_candidates,
-            &input_text,
-            replacement_range.expect("allowed completion has a source range"),
-        );
+        let (completion_candidates, component_edits) =
+            if let Some(component) = path_component.as_ref() {
+                let (candidates, edits) =
+                    component.prepare(completion_candidates, format_source, format_range);
+                (candidates, Some(edits))
+            } else {
+                (
+                    completion::shell_path::prepare_tab_candidates_for_range(
+                        completion_candidates,
+                        format_source,
+                        format_range,
+                    ),
+                    None,
+                )
+            };
+        let resolve = move |text: String| match &component_edits {
+            Some(edits) => edits.resolve(text, format_range.start, replacement_range),
+            None => (replacement_range, text),
+        };
 
-        let res = completion::select_completion_items_with_framework(
+        let res = completion::selection::select_word_completion(
             completion_candidates,
-            selection_query,
+            &selection_query,
             &prompt_text,
-            &input_text,
-            crate::completion::CompletionConfig::default(),
+            input_text,
             completion_framework,
         );
 
-        match res {
-            completion::CompletionSelection::Cancelled => {
-                repl.completion_ui.start_completion = true;
-                return Ok(ReplControlFlow::Continue);
-            }
-            completion::CompletionSelection::Event(event) => {
-                repl.completion_ui.start_completion = true;
-                return Ok(ReplControlFlow::ReplayInput(event));
-            }
-            completion::CompletionSelection::Selected(val) => {
-                debug!("Completion selected: '{}'", val);
-                if let Some(range) = replacement_range {
-                    crate::repl::state::apply_completion_range(
-                        &mut repl.input,
-                        &input_text,
-                        expected_cursor,
-                        range.start,
-                        range.end,
-                        &val,
-                    );
-                }
-                repl.completion_ui.start_completion = true;
-                return Ok(ReplControlFlow::Continue);
-            }
-            completion::CompletionSelection::Interactive(items, query) => {
-                // Return control flow to run interactive completion (Skim)
-                let query = query.unwrap_or_default();
-                let candidates = items;
-                return Ok(ReplControlFlow::RunInteractive(Box::new(move || {
-                    use crate::completion::framework::SkimCompletionFramework;
-                    let result = SkimCompletionFramework::run_with_skim(candidates, Some(query));
-                    Ok(result.map(|text| {
-                        completion_action(
-                            text,
-                            replacement_range,
-                            input_text.clone(),
-                            expected_cursor,
-                        )
-                    }))
-                })));
-            }
-            completion::CompletionSelection::Input(text) => {
-                apply_inline_input(&mut repl.input, &input_text, expected_cursor, &text);
-                repl.completion_ui.start_completion = true;
-                return Ok(ReplControlFlow::Continue);
-            }
-            completion::CompletionSelection::None => {
-                // Fallthrough to legacy completion below
-            }
+        if let Some(flow) = apply_selection(repl, input_text, expected_cursor, res, resolve) {
+            return Ok(flow);
         }
+        if path_component.is_some() {
+            return Ok(ReplControlFlow::Continue);
+        }
+    }
+
+    if scope != CompletionScope::Outer {
+        return Ok(ReplControlFlow::Continue);
     }
 
     // If no candidates from integrated engine, fall back to legacy completion system
     debug!("No candidates from IntegratedCompletionEngine, falling back to legacy completion");
-    let legacy_query = replacement_range.map(|range| {
-        range_text(
-            &input_text,
-            CompletionReplacementRange {
-                start: range.start,
-                end: expected_cursor.min(range.end),
-            },
-        )
-    });
-    let completion_query = legacy_query.as_deref().or(completion_query);
-    let raw_token = replacement_range.map(|range| range_text(&input_text, range));
-    let completion_result = completion::input_completion(
-        &repl.input,
+    let legacy_query = range_text(
+        source,
+        CompletionReplacementRange {
+            start: source_range.start,
+            end: cursor.min(source_range.end),
+        },
+    );
+    let raw_token = range_text(source, source_range);
+    let completion_result = completion::input_completion_at(
+        source,
+        cursor,
         repl,
-        completion_query,
-        raw_token.as_deref(),
+        Some(&legacy_query),
+        Some(&raw_token),
         &prompt_text,
-        &input_text,
+        input_text,
     )
     .await;
 
@@ -311,30 +341,29 @@ pub(crate) async fn handle_trigger_completion(repl: &mut Repl<'_>) -> Result<Rep
         }
         completion::CompletionSelection::Selected(val) => {
             debug!("Completion selected: '{}'", val);
-            if let Some(range) = replacement_range {
-                crate::repl::state::apply_completion_range(
-                    &mut repl.input,
-                    &input_text,
-                    expected_cursor,
-                    range.start,
-                    range.end,
-                    &val,
-                );
-            }
+            crate::repl::state::apply_completion_range(
+                &mut repl.input,
+                input_text,
+                expected_cursor,
+                replacement_range.start,
+                replacement_range.end,
+                &val,
+            );
             completion_handled = true;
         }
         completion::CompletionSelection::Interactive(items, query) => {
             let query = query.unwrap_or_default();
+            let expected_input = input_text.to_owned();
             return Ok(ReplControlFlow::RunInteractive(Box::new(move || {
                 use crate::completion::framework::SkimCompletionFramework;
                 let result = SkimCompletionFramework::run_with_skim(items, Some(query));
                 Ok(result.map(|text| {
-                    completion_action(text, replacement_range, input_text.clone(), expected_cursor)
+                    completion_action(text, replacement_range, expected_input, expected_cursor)
                 }))
             })));
         }
         completion::CompletionSelection::Input(text) => {
-            apply_inline_input(&mut repl.input, &input_text, expected_cursor, &text);
+            apply_inline_input(&mut repl.input, input_text, expected_cursor, &text);
             completion_handled = true;
         }
         completion::CompletionSelection::None => {
@@ -343,8 +372,15 @@ pub(crate) async fn handle_trigger_completion(repl: &mut Repl<'_>) -> Result<Rep
     }
 
     if !completion_handled {
-        // Preserve the existing explicit-Tab suggestion acceptance fallback.
-        if repl.accept_suggestion(SuggestionAcceptMode::Word) {
+        // An unrestricted argument can still use the inline suggestion.
+        // Command positions and typed slots use their own selected candidates.
+        if repl
+            .completion_ui
+            .integrated_completion
+            .generic_completion_at(source, cursor)
+            == completion::integrated::GenericCompletion::Files
+            && repl.accept_suggestion(SuggestionAcceptMode::Word)
+        {
             debug!("No standard completion, accepted suggestion word fallback");
             completion_handled = true;
         } else {
@@ -352,8 +388,8 @@ pub(crate) async fn handle_trigger_completion(repl: &mut Repl<'_>) -> Result<Rep
         }
     }
     if !completion_handled && let Some(receipt) = runtime.take_path_request() {
-        repl.completion_ui.path_feedback.request(
-            &input_text,
+        repl.completion_ui.path_feedback.request_scan(
+            input_text,
             expected_cursor,
             repl.shell
                 .environment
@@ -369,6 +405,59 @@ pub(crate) async fn handle_trigger_completion(repl: &mut Repl<'_>) -> Result<Rep
     Ok(ReplControlFlow::Continue)
 }
 
+fn apply_selection(
+    repl: &mut Repl<'_>,
+    input_text: &str,
+    expected_cursor: usize,
+    res: completion::CompletionSelection,
+    resolve: impl FnOnce(String) -> (CompletionReplacementRange, String) + Send + 'static,
+) -> Option<ReplControlFlow> {
+    match res {
+        completion::CompletionSelection::Cancelled => {
+            repl.completion_ui.start_completion = true;
+            Some(ReplControlFlow::Continue)
+        }
+        completion::CompletionSelection::Event(event) => {
+            repl.completion_ui.start_completion = true;
+            Some(ReplControlFlow::ReplayInput(event))
+        }
+        completion::CompletionSelection::Selected(val) => {
+            debug!("Completion selected: '{}'", val);
+            let (range, val) = resolve(val);
+            crate::repl::state::apply_completion_range(
+                &mut repl.input,
+                input_text,
+                expected_cursor,
+                range.start,
+                range.end,
+                &val,
+            );
+            repl.completion_ui.start_completion = true;
+            Some(ReplControlFlow::Continue)
+        }
+        completion::CompletionSelection::Interactive(items, query) => {
+            // Return control flow to run interactive completion (Skim)
+            let query = query.unwrap_or_default();
+            let candidates = items;
+            let expected_input = input_text.to_owned();
+            Some(ReplControlFlow::RunInteractive(Box::new(move || {
+                use crate::completion::framework::SkimCompletionFramework;
+                let result = SkimCompletionFramework::run_with_skim(candidates, Some(query));
+                Ok(result.map(|text| {
+                    let (range, text) = resolve(text);
+                    completion_action(text, range, expected_input, expected_cursor)
+                }))
+            })))
+        }
+        completion::CompletionSelection::Input(text) => {
+            apply_inline_input(&mut repl.input, input_text, expected_cursor, &text);
+            repl.completion_ui.start_completion = true;
+            Some(ReplControlFlow::Continue)
+        }
+        completion::CompletionSelection::None => None,
+    }
+}
+
 fn apply_inline_input(input: &mut Input, expected_input: &str, expected_cursor: usize, text: &str) {
     if input.as_str() == expected_input && input.cursor() == expected_cursor {
         input.insert_str(text);
@@ -377,11 +466,10 @@ fn apply_inline_input(input: &mut Input, expected_input: &str, expected_cursor: 
 
 fn completion_action(
     text: String,
-    replacement_range: Option<CompletionReplacementRange>,
+    range: CompletionReplacementRange,
     expected_input: String,
     expected_cursor: usize,
 ) -> crate::repl::state::InteractiveAction {
-    let range = replacement_range.expect("allowed completion always has a source range");
     crate::repl::state::InteractiveAction::ReplaceRange {
         expected_input,
         expected_cursor,
@@ -389,17 +477,6 @@ fn completion_action(
         end: range.end,
         text,
     }
-}
-
-fn completion_query_for_input(input: &Input) -> Option<String> {
-    let range = completion::integrated::token_range_at_cursor(input.as_str(), input.cursor())?;
-    Some(range_text(
-        input.as_str(),
-        CompletionReplacementRange {
-            start: range.start,
-            end: input.cursor().min(range.end),
-        },
-    ))
 }
 
 fn range_text(input: &str, range: CompletionReplacementRange) -> String {
@@ -423,7 +500,7 @@ fn notify_ai_failure(repl: &mut Repl<'_>, what: &str, err: &anyhow::Error) {
 
 #[cfg(test)]
 mod tests {
-    use super::{completion_action, completion_query_for_input, range_text};
+    use super::{completion_action, range_text};
     use crate::completion::integrated::CompletionReplacementRange;
     use crate::input::{Input, InputConfig};
     use crate::repl::state::InteractiveAction;
@@ -518,7 +595,7 @@ mod tests {
         ] {
             let action = completion_action(
                 text,
-                Some(CompletionReplacementRange { start: 7, end: 10 }),
+                CompletionReplacementRange { start: 7, end: 10 },
                 before.into(),
                 8,
             );
@@ -556,34 +633,24 @@ mod tests {
                         new_input
                     }
                 );
+                if applies {
+                    let completed_cursor = input.cursor();
+                    assert!(input.undo());
+                    assert_eq!(input.as_str(), before);
+                    assert_eq!(input.cursor(), expected_cursor);
+                    assert!(input.redo());
+                    assert_eq!(input.as_str(), "echo 界 hello\\ world tail");
+                    assert_eq!(input.cursor(), completed_cursor);
+                }
             }
         }
-    }
-
-    #[test]
-    fn smart_pipe_marker_is_only_top_level_and_ai_query_remains_opaque() {
-        use crate::completion::command_segment::smart_pipe_marker;
-        for input in [
-            "echo # |? ignored",
-            "echo '|? ignored'",
-            "echo \\|?ignored",
-            "echo $(printf '|?')",
-            "echo |: select x |? ignored",
-            "echo |> x |? ignored",
-        ] {
-            assert_eq!(smart_pipe_marker(input), None, "{input:?}");
-        }
-        assert_eq!(
-            smart_pipe_marker("echo |? summarize # text |? remains query"),
-            Some(5)
-        );
     }
 
     #[test]
     fn integrated_replacement_range_creates_replace_range_action() {
         let action = completion_action(
             "dev-cluster".to_string(),
-            Some(CompletionReplacementRange { start: 18, end: 20 }),
+            CompletionReplacementRange { start: 18, end: 20 },
             "original".to_string(),
             12,
         );
@@ -622,98 +689,6 @@ mod tests {
             r#""dir with space/foo"#
         );
     }
-
-    #[test]
-    fn completion_query_fallback_preserves_unclosed_quoted_path_token() {
-        let input = input_state(r#"cat "dir with space/fo"#);
-
-        assert_eq!(
-            completion_query_for_input(&input).as_deref(),
-            Some(r#""dir with space/fo"#)
-        );
-    }
-
-    #[test]
-    fn completion_query_keeps_parser_result_when_available() {
-        let input = input_state(r#"cat dir\ with\ space/fo"#);
-
-        assert_eq!(
-            completion_query_for_input(&input).as_deref(),
-            Some(r#"dir\ with\ space/fo"#)
-        );
-    }
-    #[tokio::test]
-    async fn cancelled_ai_completion_retains_query_and_completed_retry_replaces_it() {
-        use crate::environment::Environment;
-        use crate::repl::Repl;
-        use crate::shell::Shell;
-        let mut shell = Shell::new(Environment::new());
-        let mut repl = Repl::new(&mut shell);
-        for (query, smart_pipe, expected) in [
-            ("?? 日本語 query", false, "\"echo\" retry"),
-            (
-                "cat payload |? 日本語 query",
-                true,
-                "cat payload | \"echo\" retry",
-            ),
-        ] {
-            repl.input.reset(query.to_string());
-            let cursor = repl.input.cursor();
-            super::apply_ai_completion(&mut repl, None, smart_pipe);
-            assert_eq!(repl.input.as_str(), query);
-            assert_eq!(repl.input.cursor(), cursor);
-            super::apply_ai_completion(&mut repl, Some("\"echo\" retry".into()), smart_pipe);
-            assert_eq!(repl.input.as_str(), expected);
-        }
-    }
-    #[tokio::test]
-    async fn delayed_ai_tab_routes_use_mock_service_and_allow_fresh_requests() {
-        use crate::ai_features::AiService;
-        use crate::environment::Environment;
-        use crate::repl::Repl;
-        use crate::shell::Shell;
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        struct Delayed(AtomicUsize);
-        #[async_trait::async_trait]
-        impl AiService for Delayed {
-            async fn send_request(
-                &self,
-                _: Vec<serde_json::Value>,
-                _: Option<f64>,
-            ) -> anyhow::Result<String> {
-                let id = self.0.fetch_add(1, Ordering::SeqCst) + 1;
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                Ok(serde_json::json!({"command":"echo", "args":[id.to_string()]}).to_string())
-            }
-        }
-        let mut shell = Shell::new(Environment::new());
-        let mut repl = Repl::new(&mut shell);
-        // Configure availability after construction; every Tab request uses
-        // the mock below, with no live API or background request involved.
-        {
-            let mut env = repl.shell.environment.write();
-            env.set_shell_var("AI_CHAT_PROVIDER".into(), "api_key".into());
-            env.set_shell_var("AI_CHAT_ALLOW_INSECURE_HTTP".into(), "true".into());
-            env.set_shell_var("AI_CHAT_BASE_URL".into(), "http://127.0.0.1:9/v1".into());
-            env.set_shell_var("AI_CHAT_API_KEY".into(), "mock-only".into());
-        }
-        let service = Arc::new(Delayed(AtomicUsize::new(0)));
-        repl.services.ai = Some(service.clone());
-        for (query, expected) in [
-            ("?? 日本語 query", "echo 1"),
-            ("cat payload |? 日本語 query", "cat payload | echo 2"),
-            ("?? 日本語 query", "echo 3"),
-        ] {
-            repl.input.reset(query.to_string());
-            super::handle_trigger_completion(&mut repl).await.unwrap();
-            // Executable quoting belongs to the separate literal-argv change.
-            assert_eq!(repl.input.as_str().replace("\"echo\"", "echo"), expected);
-        }
-        assert_eq!(service.0.load(Ordering::SeqCst), 3);
-    }
 }
 
 #[cfg(test)]
@@ -728,19 +703,29 @@ mod cursor_context_tests {
             .to_string_lossy()
             .trim_end_matches("it.txt")
             .to_string();
-        for left in ["bg > ", "bg >", "bg >>", "echo ok && bg > ", "bg -- > "] {
+        for (left, suffix) in [
+            ("bg > ", " tail"),
+            ("bg >", " tail"),
+            ("bg >>", " tail"),
+            ("echo ok && bg > ", " tail"),
+            ("| bg > ", " tail"),
+            ("bg -- > ", " tail"),
+            ("echo 日本語 > ", " |? summarize errors (if any) |& notes"),
+            ("bg > ", " |! explain |? literally"),
+            ("bg > ", "; next |& broken"),
+        ] {
             let environment = Environment::new_synthetic();
             environment.write().variable_state.paths.clear();
             let mut shell = Shell::new(environment);
             let mut repl = Repl::new(&mut shell);
-            let before = format!("{left}\"{prefix}wrong\" tail");
+            let before = format!("{left}\"{prefix}wrong\"{suffix}");
             repl.input.reset(before);
             repl.input
                 .move_to(format!("{left}\"{prefix}").chars().count());
             super::handle_trigger_completion(&mut repl).await.unwrap();
             assert_eq!(
                 repl.input.as_str(),
-                format!("{left}\"{}\" tail", path.display())
+                format!("{left}\"{}\"{suffix}", path.display())
             );
         }
     }

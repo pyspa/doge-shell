@@ -29,15 +29,16 @@ sysinfo.workspace = true
 crossterm.workspace = true
 tempfile = "3.8"
 rust-embed = "8.5"
+rustix = { version = "1.1", features = ["fs"] }
 
 getopts = "0.2"
 regex = "1.11"
 shell-words = "1.1"
 indicatif = "0.18"
 toml = "1"
-rmcp = { version = "3", features = ["client", "transport-child-process", "transport-streamable-http-client", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "3.9", features = ["client", "transport-child-process", "transport-streamable-http-client", "transport-streamable-http-client-reqwest"] }
 pulldown-cmark = "0.13"
-walkdir = "2.4"
+walkdir = "3"
 wait-timeout = "0.2"
 glob = "0.3"
 ignore = "0.4"
@@ -45,11 +46,10 @@ ignore = "0.4"
 # HTTP server dependencies for serve command
 axum.workspace = true
 tower.workspace = true
-tower-http.workspace = true
 mime_guess.workspace = true
 chrono.workspace = true
 tokio.workspace = true
 tokio-util = "0.7"
 httpdate = "1.0"
-notify = "8.2.0"
+notify = "9"
 ratatui.workspace = true

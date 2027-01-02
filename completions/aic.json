@@ -1,0 +1,21 @@
+{
+  "command": "aic",
+  "description": "Generate git commit message using AI (alias for ai-commit)",
+  "global_options": [
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "model",
+      "description": "Model name overriding AI_CHAT_MODEL",
+      "required": false,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

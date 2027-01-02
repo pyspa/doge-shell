@@ -263,6 +263,27 @@ fn test_table_order_by_mixed_int_and_float_cells() {
 }
 
 #[test]
+fn test_table_order_by_groups_mixed_kinds_consistently() {
+    // Numbers and strings in one column used to compare `Equal` across
+    // kinds while comparing strictly within a kind, which is not a total
+    // order. Numbers now sort before strings, each group in its own order.
+    let json = r#"[{"n": "b"}, {"n": 2}, {"n": "a"}, {"n": 1}]"#;
+    let table = Table::from_json(json).unwrap();
+
+    let asc = table.order_by("n", true);
+    let cells: Vec<_> = asc.rows.iter().map(|row| row.get("n").cloned()).collect();
+    assert_eq!(
+        cells,
+        vec![
+            Some(Value::Int(IntType::from(1))),
+            Some(Value::Int(IntType::from(2))),
+            Some(Value::String("a".into())),
+            Some(Value::String("b".into())),
+        ]
+    );
+}
+
+#[test]
 fn test_resolve_column_is_case_insensitive() {
     let json = r#"[{"cpu": 1}]"#;
     let table = Table::from_json(json).unwrap();
@@ -384,6 +405,28 @@ fn test_table_group_by_a_column_already_named_count_does_not_collide() {
 }
 
 #[test]
+fn count_by_uses_generated_count_and_preserves_ties() {
+    let table =
+        Table::from_json(r#"[{"count":"b"},{"count":"a"},{"count":"z"},{"count":"a"}]"#).unwrap();
+    let counted = table.count_by("count");
+    assert_eq!(counted.columns, ["count", "count_"]);
+    assert_eq!(counted.len(), 3);
+    for (row, (key, n)) in counted.rows.iter().zip([("a", 2), ("b", 1), ("z", 1)]) {
+        assert_eq!(row.get("count"), Some(&Value::String(key.into())));
+        assert_eq!(row.get("count_"), Some(&Value::Int(IntType::from(n))));
+    }
+}
+
+#[test]
+fn count_by_empty_table_preserves_generated_schema() {
+    for (key, name) in [("count", "count_"), ("COUNT", "count"), ("count_", "count")] {
+        let counted = Table::new(vec![key.into()]).count_by(key);
+        assert_eq!(counted.columns, [key, name]);
+        assert!(counted.rows.is_empty());
+    }
+}
+
+#[test]
 fn test_table_sum_avg_min_max() {
     let json = r#"[{"cpu": 10}, {"cpu": 20.5}, {"cpu": 30}]"#;
     let table = Table::from_json(json).unwrap();
@@ -410,6 +453,24 @@ fn test_table_aggregates_on_missing_or_nonnumeric_column() {
     assert_eq!(table.avg("name"), None);
     assert_eq!(table.min("name"), None);
     assert_eq!(table.max("missing"), None);
+}
+
+#[test]
+fn csv_rejects_duplicate_headers_before_reading_records() {
+    for (csv, header, positions) in [
+        ("id,id\nleft,right\n", "id", "1 and 2"),
+        ("code,\"a,b\",name,\"a,b\"\n", "a,b", "2 and 4"),
+        (",other,\nonly-one-field\n", "", "1 and 3"),
+    ] {
+        let error = Table::from_csv(csv).unwrap_err();
+        assert!(
+            error.contains(&format!("duplicate CSV header {header:?}")),
+            "{error}"
+        );
+        assert!(error.contains(positions), "{error}");
+    }
+    let distinct = Table::from_csv("id,ID\nleft,right\n").unwrap();
+    assert_eq!(distinct.to_csv().unwrap(), "id,ID\nleft,right\n");
 }
 
 #[test]
@@ -441,4 +502,22 @@ fn test_table_csv_roundtrip() {
     assert!(output_csv.contains("name,age,active"));
     assert!(output_csv.contains("Alice,30,true"));
     assert!(output_csv.contains("Bob,25.5,false"));
+}
+
+#[test]
+fn json_lines_matches_json_array_for_sparse_typed_records() {
+    let a = r#"{"n":2,"ok":true,"items":[1,2],"id":"007"}"#;
+    let b = r#"{"n":1.25,"extra":null,"obj":{"key":"value"}}"#;
+    let table = Table::from_json_lines(&format!("\r\n{a}\r\n  \n{b}")).unwrap();
+    let array = Table::from_json(&format!("[{a},{b}]")).unwrap();
+    assert_eq!(table.columns, array.columns);
+    // Lisp maps compare by identity. Compare the serialized cell values.
+    assert_eq!(table.to_json(), array.to_json());
+    assert!(matches!(table.rows[0].get("n"), Some(Value::Int(_))));
+    assert!(matches!(table.rows[1].get("n"), Some(Value::Float(_))));
+    assert!(table.rows[1].get("id").is_none());
+    assert_eq!(Table::from_json_lines("  \n\r\n").unwrap(), Table::empty());
+    for bad in ["null", "42", "false", r#""text""#, "[]", "{} {}", "{"] {
+        assert_eq!(Table::from_json_lines(&format!("{a}\n\n{bad}")), Err(3));
+    }
 }

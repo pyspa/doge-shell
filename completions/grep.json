@@ -1,7 +1,176 @@
 {
   "command": "grep",
+  "short_option_clusters": "ABCDEFGHILRUabcdefhilmnoqrsvwxz",
   "description": "Print lines that match patterns",
   "global_options": [
+    {
+      "long": "--include",
+      "description": "Search files matching a glob",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--exclude",
+      "description": "Skip files matching a glob",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--exclude-dir",
+      "description": "Skip directories matching a glob",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--exclude-from",
+      "description": "Read exclusion globs from a file",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "File", "data": {} }
+    },
+    {
+      "long": "--label",
+      "description": "Use this label for standard input",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--binary-files",
+      "description": "Choose how to handle binary files",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["binary", "text", "without-match"] }
+    },
+    {
+      "short": "-s",
+      "long": "--no-messages",
+      "description": "Suppress file error messages"
+    },
+    {
+      "short": "-a",
+      "long": "--text",
+      "description": "Search binary files as text"
+    },
+    {
+      "short": "-G",
+      "long": "--basic-regexp",
+      "description": "Use basic regular expressions"
+    },
+    {
+      "short": "-h",
+      "long": "--no-filename",
+      "description": "Suppress file names"
+    },
+    {
+      "short": "-I",
+      "description": "Skip binary files"
+    },
+    {
+      "short": "-L",
+      "long": "--files-without-match",
+      "description": "Print names of files without a match"
+    },
+    {
+      "short": "-b",
+      "long": "--byte-offset",
+      "description": "Print byte offsets"
+    },
+    {
+      "short": "-T",
+      "long": "--initial-tab",
+      "description": "Align text with an initial tab"
+    },
+    {
+      "short": "-z",
+      "long": "--null-data",
+      "description": "Use NUL as the line separator"
+    },
+    {
+      "short": "-Z",
+      "long": "--null",
+      "description": "Terminate file names with NUL"
+    },
+    {
+      "short": "-U",
+      "long": "--binary",
+      "description": "Read files in binary mode"
+    },
+    {
+      "short": "-d",
+      "long": "--directories",
+      "description": "Choose how to handle directories",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["read", "skip", "recurse"] }
+    },
+    {
+      "short": "-D",
+      "long": "--devices",
+      "description": "Choose how to handle devices",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["read", "skip"] }
+    },
+    {
+      "short": "-q",
+      "long": "--quiet",
+      "description": "Suppress normal output"
+    },
+    {
+      "short": "-R",
+      "long": "--dereference-recursive",
+      "description": "Read all files recursively and follow symbolic links"
+    },
+    {
+      "short": "-P",
+      "long": "--perl-regexp",
+      "description": "Interpret PATTERN as a Perl-compatible regular expression"
+    },
+    {
+      "short": "-A",
+      "long": "--after-context",
+      "description": "Print NUM lines after each match",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
+    {
+      "short": "-B",
+      "long": "--before-context",
+      "description": "Print NUM lines before each match",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
+    {
+      "short": "-C",
+      "long": "--context",
+      "description": "Print NUM lines around each match",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
+    {
+      "short": "-H",
+      "long": "--with-filename",
+      "description": "Print the file name for each match"
+    },
+    {
+      "long": "--color",
+      "description": "Use color to highlight matches",
+      "takes_value": true,
+      "value_attached_only": true,
+      "value_type": { "type": "Choice", "data": ["always", "auto", "never"] }
+    },
+    {
+      "short": "-o",
+      "long": "--only-matching",
+      "description": "Print only matching parts of each line"
+    },
+    {
+      "short": "-m",
+      "long": "--max-count",
+      "description": "Stop after NUM selected lines in each file",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
     {
       "short": "-i",
       "long": "--ignore-case",
@@ -48,7 +217,7 @@
       "description": "Use PATTERN for matching",
       "takes_value": true,
       "value_type": {
-        "type": "String"
+        "type": "Regex"
       },
       "multiple": true
     },
@@ -74,5 +243,18 @@
       "description": "Force PATTERN to match only whole lines"
     }
   ],
-  "subcommands": []
+  "subcommands": [],
+  "arguments": [
+    {
+      "name": "PATTERN",
+      "description": "Search pattern unless supplied by -e or -f",
+      "type": { "type": "Regex" }
+    },
+    {
+      "name": "FILE",
+      "description": "Files or directories to search",
+      "multiple": true,
+      "type": { "type": "File", "data": {} }
+    }
+  ]
 }

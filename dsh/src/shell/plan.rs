@@ -93,6 +93,10 @@ pub struct PlannedJob {
     /// Separator after this job: None / && / ||.
     pub list_op: ListOp,
     pub capture_output: bool,
+    #[serde(default)]
+    pub struct_pipe_input: Option<super::struct_pipe::InputFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<super::struct_pipe::Pick>,
     pub struct_pipe_exprs: Vec<String>,
     pub subshell: SubshellType,
     /// Synthetic pipeline head (Smart Pipe previous output). `None` for
@@ -138,6 +142,19 @@ pub struct PlannedCommand {
 }
 
 impl PlannedCommand {
+    /// Only a complete parenthesized command word denotes a group.
+    /// Parentheses inside argument words retain substitution semantics.
+    pub(crate) fn group(&self) -> Option<&ExecutionPlan> {
+        match self.argv.first()?.parts.as_slice() {
+            [WordPart::Substitution { substitution, .. }]
+                if substitution.kind == PlannedSubstitutionKind::Subshell =>
+            {
+                Some(&substitution.plan)
+            }
+            _ => None,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.argv.is_empty() && self.redirects.is_empty() && self.env_overrides.is_empty()
     }

@@ -1,0 +1,5 @@
+{
+  "command": "eproject",
+  "description": "Open current project in Emacs",
+  "global_options": []
+}

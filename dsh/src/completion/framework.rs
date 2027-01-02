@@ -103,36 +103,45 @@ pub(crate) fn inline_selection(outcome: CompletionOutcome) -> CompletionSelectio
     }
 }
 
+pub(super) fn matches_word_prefix(item: &Candidate, query: &str) -> bool {
+    let name = item.get_display_name();
+    name.starts_with(query)
+        || query
+            .strip_prefix("./")
+            .is_some_and(|q| name.starts_with(q))
+}
+
 /// Fuzzy finder UI powered by the `skim` crate.
 #[derive(Debug, Default)]
 pub struct SkimCompletionFramework;
 
 impl SkimCompletionFramework {
     pub fn run_with_skim(items: Vec<Candidate>, query: Option<String>) -> Option<String> {
+        let auto_select = query
+            .as_deref()
+            .is_none_or(|q| items.iter().all(|item| matches_word_prefix(item, q)));
         if items.len() == 1 {
-            return Some(items[0].output().to_string());
+            if auto_select {
+                return Some(items[0].output().to_string());
+            }
+            // The candidate has already been matched by the provider. Do not
+            // reinterpret the token as a skim pattern or select it on startup.
+            return Self::pick_with_skim(items, None, false);
         }
 
+        Self::pick_with_skim(items, query, auto_select)
+    }
+
+    pub(crate) fn pick_with_skim(
+        items: Vec<Candidate>,
+        query: Option<String>,
+        select_1: bool,
+    ) -> Option<String> {
         // Spawn a separate thread to run Skim, isolating it from the tokio runtime
         // This prevents "Cannot start a runtime from within a runtime" panics
         std::thread::spawn(move || {
-            let mut options_builder = SkimOptionsBuilder::default();
-            options_builder.select_1(true);
-            options_builder.bind(vec![
-                "Enter:accept".to_string(),
-                // Let users hide/show the preview pane on demand.
-                "ctrl-o:toggle-preview".to_string(),
-            ]);
-            // Enable a context-aware preview pane. The per-item preview command
-            // is provided by `SkimItem::preview` (see skim_adapter.rs); an empty
-            // global preview string is enough to turn the pane on.
-            options_builder.preview(String::new());
-            options_builder.preview_window("right:50%:wrap");
-            if let Some(query) = query {
-                options_builder.query(query);
-            }
-
-            let options = match options_builder.build() {
+            let shell_path = std::env::var_os("PATH");
+            let options = match skim_options(query, select_1, shell_path.as_deref()).build() {
                 Ok(options) => options,
                 Err(err) => {
                     warn!("Failed to build skim options: {}", err);
@@ -167,6 +176,33 @@ impl SkimCompletionFramework {
             None
         })
     }
+}
+
+fn skim_options(
+    query: Option<String>,
+    select_1: bool,
+    shell_path: Option<&std::ffi::OsStr>,
+) -> SkimOptionsBuilder {
+    let mut builder = SkimOptionsBuilder::default();
+    builder.select_1(select_1);
+    builder.bind(vec![
+        "Enter:accept".to_string(),
+        "ctrl-o:toggle-preview".to_string(),
+    ]);
+    // Skim launches preview commands through `Command::new("sh")`, using
+    // the process PATH. Its spawn-error path calls blocking_send from inside
+    // its async runtime. Omit the preview pane when that shell is unavailable.
+    if shell_path.is_none_or(|path| {
+        std::env::split_paths(path)
+            .any(|dir| crate::environment::is_executable_file(&dir.join("sh")))
+    }) {
+        builder.preview(String::new());
+        builder.preview_window("right:50%:wrap");
+    }
+    if let Some(query) = query {
+        builder.query(query);
+    }
+    builder
 }
 
 impl CompletionFramework for SkimCompletionFramework {
@@ -221,5 +257,34 @@ pub fn select_with_framework_kind(
     match kind {
         CompletionFrameworkKind::Inline => InlineCompletionFramework.select(request),
         CompletionFrameworkKind::Skim => SkimCompletionFramework.select(request),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skim_omits_command_preview_without_a_shell_on_process_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let shell_path = Some(dir.path().as_os_str());
+        assert!(
+            skim_options(None, false, shell_path)
+                .build()
+                .unwrap()
+                .preview
+                .is_none()
+        );
+        let sh = dir.path().join("sh");
+        std::fs::write(&sh, "").unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            skim_options(None, false, shell_path)
+                .build()
+                .unwrap()
+                .preview
+                .is_some()
+        );
     }
 }

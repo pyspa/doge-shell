@@ -1,13 +1,14 @@
 //! Syntax-time alias rewriting: replace static `argv0` spans only.
 //!
-//! Alias changes command syntax itself, so it runs on the source text before
-//! strict parsing. Variable, tilde, brace/glob and substitution expansion are
-//! runtime concerns and never happen here.
+//! Execution validates the original source and any rewritten source separately.
+//! Variable, tilde, brace/glob and substitution expansion are runtime concerns
+//! and never happen here.
 use crate::parser::{Rule, ShellParser};
 use anyhow::Result;
 use parking_lot::RwLock;
 use pest::Parser as _;
-use pest::iterators::Pair;
+use pest::iterators::{Pair, Pairs};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -27,31 +28,46 @@ struct AliasEdit {
 pub fn rewrite_aliases<'a>(
     input: &'a str,
     environment: Arc<RwLock<Environment>>,
-) -> Result<std::borrow::Cow<'a, str>> {
-    let aliases: HashMap<String, String> = environment.read().variable_state.alias.clone();
-    if aliases.is_empty() {
-        return Ok(std::borrow::Cow::Borrowed(input));
+) -> Result<Cow<'a, str>> {
+    if environment.read().variable_state.alias.is_empty() {
+        return Ok(Cow::Borrowed(input));
     }
-    let pairs = match ShellParser::parse(Rule::commands, input) {
-        Ok(pairs) => pairs,
-        Err(_) => return Ok(std::borrow::Cow::Borrowed(input)),
+    let Ok(pairs) = ShellParser::parse(Rule::commands, input) else {
+        return Ok(Cow::Borrowed(input));
     };
+    Ok(rewrite_aliases_from_pairs(input, pairs, &environment)
+        .map_or(Cow::Borrowed(input), Cow::Owned))
+}
+
+/// Reuse the caller's parse of `input`. None leaves the original tree valid.
+pub(crate) fn rewrite_aliases_from_pairs(
+    input: &str,
+    pairs: Pairs<'_, Rule>,
+    environment: &RwLock<Environment>,
+) -> Option<String> {
     let mut edits = Vec::new();
-    for pair in pairs {
-        collect_alias_edits(pair, &aliases, &mut edits);
+    {
+        let env = environment.read();
+        let aliases = &env.variable_state.alias;
+        if aliases.is_empty() {
+            return None;
+        }
+        for pair in pairs {
+            collect_alias_edits(pair, aliases, &mut edits);
+        }
     }
     if edits.is_empty() {
-        return Ok(std::borrow::Cow::Borrowed(input));
+        return None;
     }
     edits.sort_by_key(|a| std::cmp::Reverse(a.start));
     let mut out = input.to_string();
     for edit in edits {
         out.replace_range(edit.start..edit.end, &edit.replacement);
     }
-    Ok(std::borrow::Cow::Owned(out))
+    Some(out)
 }
 
-fn static_argv0_name(pair: &Pair<Rule>) -> Option<(usize, usize, String)> {
+fn static_argv0_name<'a>(pair: &Pair<'a, Rule>) -> Option<(usize, usize, &'a str)> {
     let mut spans = pair.clone().into_inner();
     let span = spans.next()?;
     if spans.next().is_some() {
@@ -65,7 +81,7 @@ fn static_argv0_name(pair: &Pair<Rule>) -> Option<(usize, usize, String)> {
     if !matches!(part.as_rule(), Rule::word) {
         return None;
     }
-    let name = part.as_str().to_string();
+    let name = part.as_str();
     let span_pos = span.as_span();
     Some((span_pos.start(), span_pos.end(), name))
 }
@@ -77,7 +93,7 @@ fn collect_alias_edits(
 ) {
     if pair.as_rule() == Rule::argv0
         && let Some((start, end, name)) = static_argv0_name(&pair)
-        && let Some(replacement) = aliases.get(&name)
+        && let Some(replacement) = aliases.get(name)
     {
         edits.push(AliasEdit {
             start,

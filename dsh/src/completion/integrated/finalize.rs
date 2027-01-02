@@ -1,31 +1,9 @@
-//! Turning collected candidates into the answer: the scalar-option-value
-//! narrowing, conversion to `EnhancedCandidate` and back to display
+//! Turning collected candidates into the answer: conversion to
+//! `EnhancedCandidate` and back to display
 //! `Candidate`s, the result cache, and the dedup/sort/truncate pass.
 use super::*;
 
 impl IntegratedCompletionEngine {
-    pub(super) fn scalar_option_value_context(
-        &self,
-        parsed_command_line: &ParsedCommandLine,
-    ) -> bool {
-        if !matches!(
-            parsed_command_line.completion_context,
-            parser::CompletionContext::OptionValue { .. }
-        ) {
-            return false;
-        }
-
-        matches!(
-            self.argument_type_for_completion_context(parsed_command_line),
-            Some(
-                ArgumentType::String
-                    | ArgumentType::Number
-                    | ArgumentType::Url
-                    | ArgumentType::Regex
-            )
-        )
-    }
-
     /// Convert CompletionCandidate to EnhancedCandidate
     pub(super) fn convert_to_enhanced_candidate(
         &self,
@@ -94,11 +72,25 @@ impl IntegratedCompletionEngine {
     /// Deduplication and sorting
     pub(super) fn deduplicate_and_sort(
         &self,
-        mut candidates: Vec<EnhancedCandidate>,
+        candidates: Vec<EnhancedCandidate>,
         max_results: usize,
         history: Option<&Arc<parking_lot::Mutex<crate::history::History>>>,
         command_context: Option<&str>,
     ) -> Vec<EnhancedCandidate> {
+        self.rank_for_query(candidates, max_results, history, command_context, "")
+    }
+
+    pub(super) fn rank_for_query(
+        &self,
+        mut candidates: Vec<EnhancedCandidate>,
+        max_results: usize,
+        history: Option<&Arc<parking_lot::Mutex<crate::history::History>>>,
+        command_context: Option<&str>,
+        query: &str,
+    ) -> Vec<EnhancedCandidate> {
+        if max_results == 0 {
+            return Vec::new();
+        }
         // Boost priority based on history
         if let Some(history_arc) = history
             && let Some(history) = history_arc.try_lock()
@@ -112,17 +104,44 @@ impl IntegratedCompletionEngine {
             }
         }
 
-        // Sorting before dedup keeps the best-ranked candidate for duplicate text.
-        candidates.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
+        // Apply the same tiers before every limit, including the single
+        // winner and partial-sort paths. History only breaks ties within a tier.
+        // In a path listing prefer the shortest continuation over the directory
+        // bonus, so a short file cannot fall behind hundreds of longer folders.
+        let paths_only = !query.is_empty() && candidates.iter().all(|c| c.candidate_type.is_path());
+        let quality = |candidate: &EnhancedCandidate| {
+            let query = candidate.matching_query(query);
+            let prefix = !query.is_empty() && candidate.text.starts_with(query);
+            let length = if prefix && paths_only {
+                candidate.text.chars().count()
+            } else {
+                0
+            };
+            (
+                prefix && candidate.text == query,
+                prefix,
+                std::cmp::Reverse(length),
+            )
+        };
+        let compare = |a: &EnhancedCandidate, b: &EnhancedCandidate| {
+            quality(b)
+                .cmp(&quality(a))
+                .then_with(|| b.priority.cmp(&a.priority))
                 .then_with(|| {
                     a.candidate_type
                         .sort_order()
                         .cmp(&b.candidate_type.sort_order())
                 })
                 .then_with(|| a.text.cmp(&b.text))
-        });
+        };
+        // Ghost text only needs the winner. Dedup never removes the first
+        // sorted candidate, so a linear minimum gives the same result without
+        // sorting or allocating a key for every candidate. min_by retains the
+        // first equal item, matching the stable sort's source precedence.
+        if max_results == 1 {
+            return candidates.into_iter().min_by(compare).into_iter().collect();
+        }
+
         // Normalize away a trailing path separator before deduping: different
         // candidate sources (e.g. the JSON/FileSystemGenerator stage vs. the
         // fish-fallback stage) disagree on whether a directory's text ends in
@@ -130,14 +149,49 @@ impl IntegratedCompletionEngine {
         // The candidate_type is kept as part of the key so this normalization
         // can't accidentally merge an unrelated candidate (e.g. a git branch or
         // history entry) that happens to share text with a trimmed directory.
-        let mut seen = HashSet::with_capacity(candidates.len());
-        candidates.retain(|candidate| {
-            // Candidate text is raw: backslashes are not separators or escapes.
-            let key = candidate.text.trim_end_matches('/');
-            seen.insert((candidate.candidate_type.clone(), key.to_string()))
-        });
+        // For large listings, rank indices so partitioning doesn't move strings.
+        // Break ties by source index to match the stable sort below. Start with
+        // room for two sources (e.g. files and fish) per result, but never
+        // discard the tail: more duplicates may require lower-ranked matches.
+        if candidates.len() > max_results.saturating_mul(4) {
+            let mut order: Vec<_> = (0..candidates.len()).collect();
+            let by_rank = |&a: &usize, &b: &usize| {
+                compare(&candidates[a], &candidates[b]).then_with(|| a.cmp(&b))
+            };
+            let prefix = max_results * 2;
+            order.select_nth_unstable_by(prefix, by_rank);
+            let (first, remaining) = order.split_at_mut(prefix);
+            let mut seen = HashSet::with_capacity(max_results);
+            let mut results = Vec::with_capacity(max_results);
+            for chunk in [first, remaining] {
+                chunk.sort_unstable_by(by_rank);
+                for &index in chunk.iter() {
+                    let candidate = &candidates[index];
+                    if seen.insert((
+                        &candidate.candidate_type,
+                        candidate.text.trim_end_matches('/'),
+                    )) {
+                        results.push(candidate.clone());
+                        if results.len() == max_results {
+                            return results;
+                        }
+                    }
+                }
+            }
+            return results;
+        }
 
-        candidates.truncate(max_results);
+        // Sorting before dedup keeps the best-ranked candidate for duplicate text.
+        candidates.sort_by(compare);
+        let mut seen = HashSet::with_capacity(candidates.len().min(max_results));
         candidates
+            .into_iter()
+            .filter(|candidate| {
+                // Candidate text is raw: backslashes are not separators or escapes.
+                let key = candidate.text.trim_end_matches('/');
+                seen.insert((candidate.candidate_type.clone(), key.to_string()))
+            })
+            .take(max_results)
+            .collect()
     }
 }

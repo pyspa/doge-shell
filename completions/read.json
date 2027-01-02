@@ -1,0 +1,15 @@
+{
+  "command": "read",
+  "description": "Read a line from standard input into a shell variable",
+  "global_options": [],
+  "arguments": [
+    {
+      "name": "name",
+      "description": "Variable name to store the line in",
+      "required": true,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

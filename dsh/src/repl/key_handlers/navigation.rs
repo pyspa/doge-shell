@@ -1,5 +1,6 @@
 use crate::input::{ColorType, Input};
 use crate::repl::Repl;
+use crate::repl::history_nav::HistoryDraft;
 use crate::repl::state::ReplControlFlow;
 use crate::terminal::renderer::TerminalRenderer;
 use anyhow::Result;
@@ -96,27 +97,21 @@ pub(crate) fn handle_history_previous(repl: &mut Repl<'_>) {
         return;
     }
 
-    // Magic Up Arrow: fish-style contains history search
-    if let Some(history_arc) = &repl.shell.cmd_history {
-        // Try to lock history (non-blocking)
-        if let Some(mut history) = history_arc.try_lock() {
-            let input_str = repl.input.as_str().to_string();
+    if let Some(history_arc) = &repl.shell.cmd_history
+        && let Some(mut history) = history_arc.try_lock()
+    {
+        if repl.history_draft.is_none() {
+            history.reset_index();
+            let input = repl.input.as_str();
+            history.search_word = (!input.is_empty()).then(|| input.to_owned());
+        }
 
-            // Check if input is empty to reset search word
-            if input_str.is_empty() {
-                history.search_word = None;
-            }
-
-            // If we are at the start of history navigation (bottom), initialize search
-            // Use at_end() to check if we are at the "newest" position
-            if history.at_end() && !input_str.is_empty() {
-                history.search_word = Some(input_str);
-            }
-
-            if let Some(cmd) = history.back() {
-                let search_word = history.search_word.clone();
-                apply_history_command(&mut repl.input, cmd, search_word.as_deref());
-            }
+        if let Some(cmd) = history.back() {
+            let draft = repl.history_draft.get_or_insert_with(|| {
+                HistoryDraft::save(&mut repl.input, &mut repl.state.multiline_buffer)
+            });
+            apply_history_command(&mut repl.input, cmd, history.search_word.as_deref());
+            draft.recalled_revision = repl.input.edit_revision();
         }
     }
 }
@@ -129,30 +124,15 @@ pub(crate) fn handle_history_next(repl: &mut Repl<'_>) {
         return;
     }
 
-    // Magic Down Arrow
-    if let Some(history_arc) = &repl.shell.cmd_history
+    if let Some(draft) = repl.history_draft.as_mut()
+        && let Some(history_arc) = &repl.shell.cmd_history
         && let Some(mut history) = history_arc.try_lock()
     {
-        let input_str = repl.input.as_str().to_string();
-
-        // Check if input is empty to reset search word
-        if input_str.is_empty() {
-            history.search_word = None;
-        }
-
-        // If already at end, we can't go forward
-        if history.at_end() {
-            return;
-        }
-
         if let Some(cmd) = history.forward() {
-            let search_word = history.search_word.clone();
-            apply_history_command(&mut repl.input, cmd, search_word.as_deref());
-        } else {
-            // If forward() returns None, we are back at the prompt line (future)
-            // Restore the original search prefix or clear input
-            let saved_input = history.search_word.clone().unwrap_or_default();
-            repl.input.reset(saved_input);
+            apply_history_command(&mut repl.input, cmd, history.search_word.as_deref());
+            draft.recalled_revision = repl.input.edit_revision();
+        } else if let Some(draft) = repl.history_draft.take() {
+            draft.restore(&mut repl.input, &mut repl.state.multiline_buffer);
             history.search_word = None;
         }
     }
@@ -163,18 +143,15 @@ pub(crate) async fn handle_cursor_left(
     _prev_cursor_disp: usize,
 ) -> Result<ReplControlFlow> {
     if repl.input.cursor() > 0 {
-        repl.input.completion = None;
+        let previous_cursor = repl.input.cursor();
         let prev_pos = repl
             .input
             .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
         repl.input.move_by(-1);
-        let new_pos = repl
-            .input
-            .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
         repl.completion_ui.completion.clear();
 
         let mut renderer = TerminalRenderer::new();
-        repl.move_cursor_relative(&mut renderer, prev_pos, new_pos);
+        repl.move_cursor_relative(&mut renderer, prev_pos, previous_cursor);
         queue!(renderer, cursor::Show).ok();
         queue!(renderer, cursor::Show).ok(); // Duplicate in original, keeping it?
         renderer.flush().ok();
@@ -189,17 +166,15 @@ pub(crate) async fn handle_cursor_right(
     _prev_cursor_disp: usize,
 ) -> Result<ReplControlFlow> {
     if repl.input.cursor() < repl.input.len() {
+        let previous_cursor = repl.input.cursor();
         let prev_pos = repl
             .input
             .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
         repl.input.move_by(1);
-        let new_pos = repl
-            .input
-            .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
         repl.completion_ui.completion.clear();
 
         let mut renderer = TerminalRenderer::new();
-        repl.move_cursor_relative(&mut renderer, prev_pos, new_pos);
+        repl.move_cursor_relative(&mut renderer, prev_pos, previous_cursor);
         queue!(renderer, cursor::Show).ok();
         renderer.flush().ok();
         Ok(ReplControlFlow::Continue)
@@ -212,17 +187,15 @@ pub(crate) async fn handle_cursor_word_left(
     repl: &mut Repl<'_>,
     _prev_cursor_disp: usize,
 ) -> Result<ReplControlFlow> {
+    let previous_cursor = repl.input.cursor();
     let prev_pos = repl
         .input
         .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
     repl.input.move_word_left();
-    let new_pos = repl
-        .input
-        .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
     repl.completion_ui.completion.clear();
 
     let mut renderer = TerminalRenderer::new();
-    repl.move_cursor_relative(&mut renderer, prev_pos, new_pos);
+    repl.move_cursor_relative(&mut renderer, prev_pos, previous_cursor);
     queue!(renderer, cursor::Show).ok();
     renderer.flush().ok();
     Ok(ReplControlFlow::Continue)
@@ -232,17 +205,15 @@ pub(crate) async fn handle_cursor_word_right(
     repl: &mut Repl<'_>,
     _prev_cursor_disp: usize,
 ) -> Result<ReplControlFlow> {
+    let previous_cursor = repl.input.cursor();
     let prev_pos = repl
         .input
         .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
     repl.input.move_word_right();
-    let new_pos = repl
-        .input
-        .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
     repl.completion_ui.completion.clear();
 
     let mut renderer = TerminalRenderer::new();
-    repl.move_cursor_relative(&mut renderer, prev_pos, new_pos);
+    repl.move_cursor_relative(&mut renderer, prev_pos, previous_cursor);
     queue!(renderer, cursor::Show).ok();
     renderer.flush().ok();
     Ok(ReplControlFlow::Continue)
@@ -252,16 +223,14 @@ pub(crate) async fn handle_cursor_to_begin(
     repl: &mut Repl<'_>,
     _prev_cursor_disp: usize,
 ) -> Result<ReplControlFlow> {
+    let previous_cursor = repl.input.cursor();
     let prev_pos = repl
         .input
         .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
     repl.input.move_to_begin();
-    let new_pos = repl
-        .input
-        .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
 
     let mut renderer = TerminalRenderer::new();
-    repl.move_cursor_relative(&mut renderer, prev_pos, new_pos);
+    repl.move_cursor_relative(&mut renderer, prev_pos, previous_cursor);
     renderer.flush().ok();
     Ok(ReplControlFlow::Continue)
 }
@@ -270,16 +239,14 @@ pub(crate) async fn handle_cursor_to_end(
     repl: &mut Repl<'_>,
     _prev_cursor_disp: usize,
 ) -> Result<ReplControlFlow> {
+    let previous_cursor = repl.input.cursor();
     let prev_pos = repl
         .input
         .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
     repl.input.move_to_end();
-    let new_pos = repl
-        .input
-        .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
 
     let mut renderer = TerminalRenderer::new();
-    repl.move_cursor_relative(&mut renderer, prev_pos, new_pos);
+    repl.move_cursor_relative(&mut renderer, prev_pos, previous_cursor);
     renderer.flush().ok();
     Ok(ReplControlFlow::Continue)
 }

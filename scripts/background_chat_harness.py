@@ -78,7 +78,8 @@ class Shell:
         (root / '.git').mkdir()
         (root / 'file').write_text('original')
         env = {'PATH': str(root / 'bin') + ':/usr/bin:/bin', 'TERM': 'xterm-256color', 'HOME': str(root), 'XDG_CONFIG_HOME': str(root / 'config'), 'XDG_STATE_HOME': str(root / 'state'), 'XDG_CACHE_HOME': str(root / 'cache'), 'XDG_DATA_HOME': str(root / 'data'), 'AI_CHAT_API_KEY': 'local-stub-key', 'AI_CHAT_PROVIDER': 'api_key', 'AI_CHAT_MODEL': 'local-stub', 'AI_CHAT_BASE_URL': f'http://127.0.0.1:{server.server_port}/v1', 'AI_CHAT_ALLOW_INSECURE_HTTP': '1', 'AI_CHAT_STREAM': '0', 'AI_CHAT_PROJECT_INSTRUCTIONS': 'off', 'AI_CHAT_PROJECT_SKILLS': '0', 'AI_CHAT_SESSION_TTL_SECS': '0'}
-        env.update(TASK_TEST_ENV='frozen', UNSELECTED_TEST_ENV='ambient-value')
+        # Stub.do_POST reads messages and returns Chat Completions tool calls.
+        env.update(AI_CHAT_API='chat_completions', TASK_TEST_ENV='frozen', UNSELECTED_TEST_ENV='ambient-value')
         env.update(env_overrides or {})
         self.env = env
         self.pid, self.fd = pty.fork()

@@ -1,4 +1,6 @@
+use super::scoped_path::ScopedPathScan;
 use super::worker::{CompletionWorkerPool, Job};
+use crate::completion::generators::system::SystemCommandScanStatus;
 use parking_lot::RwLock;
 use std::sync::OnceLock;
 use tokio::sync::mpsc::UnboundedSender;
@@ -34,6 +36,12 @@ impl Default for CompletionWorkerCounts {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PathScanReceipt {
+    Session(SystemCommandScanStatus),
+    Scoped(SystemCommandScanStatus),
+}
+
 pub(crate) struct CompletionRuntime {
     worker_counts: CompletionWorkerCounts,
     command_workers: OnceLock<CompletionWorkerPool>,
@@ -41,7 +49,8 @@ pub(crate) struct CompletionRuntime {
     fish_workers: OnceLock<CompletionWorkerPool>,
     notifier: RwLock<Option<UnboundedSender<()>>>,
     refresh_tx: tokio::sync::watch::Sender<u64>,
-    path_request: RwLock<Option<crate::completion::generators::system::SystemCommandScanStatus>>,
+    path_request: RwLock<Option<PathScanReceipt>>,
+    pub(super) scoped_path: RwLock<ScopedPathScan>,
     pub(super) diagnostics: RwLock<super::DynamicCompletionDiagnostics>,
 }
 
@@ -59,21 +68,21 @@ impl CompletionRuntime {
             notifier: RwLock::new(None),
             refresh_tx: tokio::sync::watch::channel(0).0,
             path_request: RwLock::new(None),
+            scoped_path: RwLock::default(),
             diagnostics: RwLock::new(super::DynamicCompletionDiagnostics::default()),
         }
     }
 
-    pub(crate) fn take_path_request(
-        &self,
-    ) -> Option<crate::completion::generators::system::SystemCommandScanStatus> {
+    pub(crate) fn take_path_request(&self) -> Option<PathScanReceipt> {
         self.path_request.write().take()
     }
 
-    pub(crate) fn record_path_request(
-        &self,
-        status: crate::completion::generators::system::SystemCommandScanStatus,
-    ) {
-        *self.path_request.write() = Some(status);
+    pub(crate) fn record_path_request(&self, status: SystemCommandScanStatus) {
+        *self.path_request.write() = Some(PathScanReceipt::Session(status));
+    }
+
+    pub(super) fn record_scoped_path_request(&self, status: SystemCommandScanStatus) {
+        *self.path_request.write() = Some(PathScanReceipt::Scoped(status));
     }
 
     pub(crate) fn set_notifier(&self, sender: UnboundedSender<()>) {

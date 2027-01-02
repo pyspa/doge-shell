@@ -26,15 +26,18 @@ mod engine;
 mod exec_parse;
 mod external;
 mod git;
+pub(crate) use git::GitTarget;
 mod inventory;
 mod kubernetes;
 mod linux;
 mod local;
+mod pacman;
 mod platform;
 mod project;
 mod registry;
 mod runner;
 mod runtime;
+mod scoped_path;
 mod specs;
 mod system;
 mod task_refresh;
@@ -49,7 +52,7 @@ use inventory::*;
 use system::*;
 
 use external::pacman_sync_mode;
-pub(crate) use runtime::CompletionRuntime;
+pub(crate) use runtime::{CompletionRuntime, PathScanReceipt};
 use specs::CORE_LOCAL_SPECS;
 
 use cache::{
@@ -342,6 +345,7 @@ impl DynamicCompletionProvider {
         parsed_command_line: &ParsedCommandLine,
         current_dir: &Path,
         cache_policy: CachePolicy,
+        git_target: Option<&GitTarget>,
     ) -> Vec<EnhancedCandidate> {
         self.try_collect_declared_dynamic_candidates(
             provider,
@@ -349,6 +353,7 @@ impl DynamicCompletionProvider {
             parsed_command_line,
             current_dir,
             cache_policy,
+            git_target,
         )
         .unwrap_or_else(|| {
             warn!("Unknown dynamic completion provider: {provider}");
@@ -363,6 +368,7 @@ impl DynamicCompletionProvider {
         parsed_command_line: &ParsedCommandLine,
         current_dir: &Path,
         cache_policy: CachePolicy,
+        git_target: Option<&GitTarget>,
     ) -> Option<Vec<EnhancedCandidate>> {
         let registration = registry::registration(provider)?;
         // Only trusted built-in collectors receive this matching view. Configured
@@ -381,6 +387,7 @@ impl DynamicCompletionProvider {
             parsed_command_line: &matching_view,
             current_dir,
             cache_policy,
+            git_target,
         };
         registration.collect(self, &request)
     }

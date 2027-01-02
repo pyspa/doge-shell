@@ -1,14 +1,21 @@
+//! Session block inspection, comparison and export.
+
 use super::{BuiltinFuture, ShellProxy};
 use dsh_types::command_block::CommandBlock;
 use dsh_types::{Context, ExitStatus};
 use serde_json::json;
 
 mod ai;
+pub mod diff;
 mod export;
 use ai::{explain_block_async, fix_block, fix_block_ai};
 use export::{export_blocks, export_blocks_ai};
 #[cfg(test)]
 use export::{parse_numbered_descriptions, select_blocks_for_export};
+
+fn write_output(ctx: &Context, text: &str) -> ExitStatus {
+    crate::text::output_status(ctx, "blocks", ctx.write_stdout(text))
+}
 
 pub fn description() -> &'static str {
     "List and inspect session command blocks"
@@ -32,6 +39,11 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             json,
             scope,
         } => list_blocks(ctx, proxy, limit, failed, watched, json, scope),
+        BlocksMode::Diff {
+            selection,
+            output,
+            tail,
+        } => diff::compare(ctx, proxy, selection, output, tail),
         BlocksMode::Show { index, output } => show_block(ctx, proxy, index, output),
         BlocksMode::Export {
             selection,
@@ -62,10 +74,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         }
         BlocksMode::Clear => clear_blocks(ctx, proxy),
         BlocksMode::Tui => open_tui(ctx, proxy),
-        BlocksMode::Help => {
-            let _ = ctx.write_stdout(help_text());
-            ExitStatus::ExitedWith(0)
-        }
+        BlocksMode::Help => write_output(ctx, help_text()),
     }
 }
 
@@ -92,6 +101,11 @@ pub fn command_async<'a>(
                 json,
                 scope,
             } => list_blocks(ctx, proxy, limit, failed, watched, json, scope),
+            BlocksMode::Diff {
+                selection,
+                output,
+                tail,
+            } => diff::compare(ctx, proxy, selection, output, tail),
             BlocksMode::Show { index, output } => show_block(ctx, proxy, index, output),
             BlocksMode::Export {
                 selection,
@@ -117,10 +131,7 @@ pub fn command_async<'a>(
             BlocksMode::Explain(index) => explain_block_async(ctx, proxy, index).await,
             BlocksMode::Clear => clear_blocks(ctx, proxy),
             BlocksMode::Tui => open_tui(ctx, proxy),
-            BlocksMode::Help => {
-                let _ = ctx.write_stdout(help_text());
-                ExitStatus::ExitedWith(0)
-            }
+            BlocksMode::Help => write_output(ctx, help_text()),
         }
     })
 }
@@ -167,14 +178,19 @@ enum BlocksMode {
         ai: bool,
         title: Option<String>,
     },
+    Diff {
+        selection: diff::Selection,
+        tail: bool,
+        output: OutputSelection,
+    },
     Show {
-        index: usize,
+        index: Selector,
         output: OutputSelection,
     },
     Command(usize),
     Rerun(usize),
     Fix {
-        index: usize,
+        index: Selector,
         json: bool,
         ai: bool,
     },
@@ -211,6 +227,7 @@ fn parse_options(args: &[String]) -> Result<BlocksOptions, String> {
         }),
         "list" | "-l" | "--list" => parse_list_options(&args[1..]),
         "--scope" | "--json" => parse_list_options(args),
+        "diff" => diff::parse(&args[1..]),
         "show" => parse_show_options(&args[1..]),
         "export" => parse_export_options(&args[1..]),
         "command" => parse_index_mode(&args[1..], BlocksMode::Command),
@@ -238,7 +255,7 @@ fn parse_options(args: &[String]) -> Result<BlocksOptions, String> {
             let index = parse_positive_usize(index, "index")?;
             Ok(BlocksOptions {
                 mode: BlocksMode::Show {
-                    index,
+                    index: Selector::Position(index),
                     output: OutputSelection::All,
                 },
             })
@@ -351,10 +368,7 @@ fn parse_fix_options(args: &[String]) -> Result<BlocksOptions, String> {
             "--ai" => ai = true,
             value if value.starts_with('-') => return Err(format!("unknown fix option: {value}")),
             value => {
-                if index_value
-                    .replace(parse_positive_usize(value, "index")?)
-                    .is_some()
-                {
+                if index_value.replace(Selector::parse(value)?).is_some() {
                     return Err("fix accepts only one index".to_string());
                 }
             }
@@ -407,6 +421,11 @@ fn parse_list_options(args: &[String]) -> Result<BlocksOptions, String> {
         index += 1;
     }
 
+    // The persistent event ledger has no watch state.
+    if watched && scope == BlockScope::Persistent {
+        return Err("--watched requires session scope".to_string());
+    }
+
     Ok(BlocksOptions {
         mode: BlocksMode::List {
             limit,
@@ -429,10 +448,7 @@ fn parse_show_options(args: &[String]) -> Result<BlocksOptions, String> {
             "--all" => output = OutputSelection::All,
             value if value.starts_with('-') => return Err(format!("unknown show option: {value}")),
             value => {
-                if index_value
-                    .replace(parse_positive_usize(value, "index")?)
-                    .is_some()
-                {
+                if index_value.replace(Selector::parse(value)?).is_some() {
                     return Err("show accepts only one index".to_string());
                 }
             }
@@ -500,12 +516,14 @@ fn list_blocks(
     }
     let blocks = proxy.get_command_blocks();
     if blocks.is_empty() {
-        let _ = ctx.write_stdout(if json_output {
-            "[]"
-        } else {
-            "No command blocks available."
-        });
-        return ExitStatus::ExitedWith(0);
+        return write_output(
+            ctx,
+            if json_output {
+                "[]"
+            } else {
+                "No command blocks available."
+            },
+        );
     }
 
     if json_output {
@@ -529,15 +547,16 @@ fn list_blocks(
                 })
             })
             .collect::<Vec<_>>();
-        let _ =
-            ctx.write_stdout(&serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_string()));
-        return ExitStatus::ExitedWith(0);
+        return write_output(
+            ctx,
+            &serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_string()),
+        );
     }
 
     let mut lines = vec![
         "Command Blocks:".to_string(),
-        "Index  Exit  Time(ms)  Watch  Command / Preview".to_string(),
-        "-----  ----  --------  -----  -----------------".to_string(),
+        "Index      ID  Exit  Time(ms)  Watch  Command / Preview".to_string(),
+        "-----  ------  ----  --------  -----  -----------------".to_string(),
     ];
 
     for (offset, block) in blocks
@@ -554,8 +573,9 @@ fn list_blocks(
             format!(" -- {preview}")
         };
         lines.push(format!(
-            "{:>5}  {:>4}  {:>8}  {:>5}  {}{}",
+            "{:>5}  {:>6}  {:>4}  {:>8}  {:>5}  {}{}",
             offset + 1,
+            format!("@{}", block.id),
             block.exit_code,
             block.duration_ms,
             if block.watched { "yes" } else { "no" },
@@ -564,33 +584,60 @@ fn list_blocks(
         ));
     }
 
-    let _ = ctx.write_stdout(&lines.join("\n"));
-    ExitStatus::ExitedWith(0)
+    write_output(ctx, &lines.join("\n"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selector {
+    Position(usize),
+    Id(u64),
+}
+
+impl Selector {
+    fn parse(value: &str) -> Result<Self, String> {
+        if let Some(raw) = value.strip_prefix('@') {
+            return raw
+                .parse::<u64>()
+                .ok()
+                .filter(|id| *id != 0 && raw.bytes().all(|c| c.is_ascii_digit()))
+                .map(Self::Id)
+                .ok_or_else(|| format!("invalid block id: {value}"));
+        }
+        parse_positive_usize(value, "index").map(Self::Position)
+    }
+
+    fn resolve(self, ctx: &Context, proxy: &dyn ShellProxy) -> Option<(usize, CommandBlock)> {
+        let mut blocks = proxy.get_command_blocks().into_iter().enumerate();
+        let found = match self {
+            Self::Position(n) => blocks.nth(n - 1),
+            Self::Id(id) => blocks.find(|(_, block)| block.id == id),
+        };
+        if found.is_none() {
+            let reason = match self {
+                Self::Position(n) => format!("no block at index {n}"),
+                Self::Id(id) => format!("no session block @{id}"),
+            };
+            let _ = ctx.write_stderr(&format!("blocks: {reason}"));
+        }
+        found.map(|(i, block)| (i + 1, block))
+    }
 }
 
 fn show_block(
     ctx: &Context,
     proxy: &mut dyn ShellProxy,
-    index: usize,
+    selector: Selector,
     output: OutputSelection,
 ) -> ExitStatus {
-    let Some(block) = get_block(proxy, index) else {
-        let _ = ctx.write_stderr(&format!("blocks: no block at index {index}"));
+    let Some((index, block)) = selector.resolve(ctx, proxy) else {
         return ExitStatus::ExitedWith(1);
     };
 
     match output {
-        OutputSelection::Stdout => {
-            let _ = ctx.write_stdout(&block.stdout);
-        }
-        OutputSelection::Stderr => {
-            let _ = ctx.write_stdout(&block.stderr);
-        }
-        OutputSelection::All => {
-            let _ = ctx.write_stdout(&format_block(index, &block));
-        }
+        OutputSelection::Stdout => write_output(ctx, &block.stdout),
+        OutputSelection::Stderr => write_output(ctx, &block.stderr),
+        OutputSelection::All => write_output(ctx, &format_block(index, &block)),
     }
-    ExitStatus::ExitedWith(0)
 }
 
 fn print_command(ctx: &Context, proxy: &mut dyn ShellProxy, index: usize) -> ExitStatus {
@@ -598,8 +645,7 @@ fn print_command(ctx: &Context, proxy: &mut dyn ShellProxy, index: usize) -> Exi
         let _ = ctx.write_stderr(&format!("blocks: no block at index {index}"));
         return ExitStatus::ExitedWith(1);
     };
-    let _ = ctx.write_stdout(&block.command);
-    ExitStatus::ExitedWith(0)
+    write_output(ctx, &block.command)
 }
 
 fn rerun_block(ctx: &Context, proxy: &mut dyn ShellProxy, index: usize) -> ExitStatus {
@@ -709,13 +755,19 @@ fn help_text() -> &'static str {
         "\n",
         "Commands:\n",
         "  list [--limit N] [--failed] [--watched] [--json] [--scope session|persistent]\n",
-        "  show <N> [--stdout|--stderr|--all]        Show a command block\n",
+        "    --watched is only available in session scope.\n",
+        "    N is a position (newest = 1). @ID is fixed for a retained block in this session.\n",
+        "  show <N|@ID> [--stdout|--stderr|--all]        Show a command block\n",
+        "  diff --previous [A] [--tail]            Compare with the previous identical command in the same cwd\n",
+        "  diff --last-success [A] [--tail]        Compare with the last matching exit 0 (default A = 1)\n",
+        "  diff A B [--tail]                       Compare two blocks (positions or @IDs)\n",
+        "    All diff modes accept --stdout, --stderr or --all. --tail compares captured ends.\n",
         "  export [--range N..M|--ids A,B|--last N] [-o FILE] [--title T] [--ai]\n",
         "                                            Export blocks as a Markdown runbook\n",
         "                                            (replayable with notebook-play; --ai adds step notes)\n",
         "  command <N>                               Print the command only\n",
         "  rerun <N>                                 Rerun a command block\n",
-        "  fix <N> [--json] [--ai]                  Suggest a fix without running it\n",
+        "  fix <N|@ID> [--json] [--ai]                  Suggest a fix without running it\n",
         "  explain <N>                               Ask AI to explain a block\n",
         "  tui                                       Browse blocks full-screen (also Ctrl-O)\n",
         "  clear                                     Clear command blocks\n",
@@ -725,6 +777,7 @@ fn help_text() -> &'static str {
         "  blocks\n",
         "  blocks list --failed\n",
         "  blocks show 2 --stderr\n",
+        "  blocks diff 4 1 --stderr\n",
         "  blocks command 1\n",
         "  blocks export --range 1..5 -o runbook.md\n",
         "  blocks tui\n",

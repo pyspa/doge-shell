@@ -62,7 +62,14 @@
       "Bash(scripts/claude-post-edit.sh)",
       "Bash(scripts/install-runtime-skills.sh --list:*)",
       "Bash(scripts/install-runtime-skills.sh --status:*)",
-      "Bash(scripts/install-runtime-skills.sh --dry-run:*)"
+      "Bash(scripts/install-runtime-skills.sh --dry-run:*)",
+      "Bash(python3 scripts/cargo-test-summary.py:*)",
+      "Bash(python3 scripts/test-cargo-test-summary.py)",
+      "Bash(python3 scripts/check-agent-eval-fixtures.py:*)",
+      "Bash(python3 scripts/agent-task.py status)",
+      "Bash(python3 scripts/agent-task.py validate)",
+      "Bash(./scripts/check.sh)",
+      "Bash(touch dsh/src/completion/json_loader.rs)"
     ]
   },
   "hooks": {

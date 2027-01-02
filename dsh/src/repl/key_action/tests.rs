@@ -151,6 +151,19 @@ fn ctrl_z_on_empty_buffer_resumes_job() {
 }
 
 #[test]
+fn ctrl_z_on_an_empty_continuation_leaves_the_job_stopped() {
+    let ctx = KeyContext {
+        input_empty: true,
+        multiline_active: true,
+        ..ctx_default()
+    };
+    assert_eq!(
+        determine_key_action(&key(KeyCode::Char('z'), CTRL), &ctx),
+        KeyAction::Unsupported
+    );
+}
+
+#[test]
 fn ctrl_z_with_text_is_unsupported() {
     // Left free so a future undo binding can claim it.
     let ctx = KeyContext {
@@ -634,7 +647,7 @@ fn test_down_is_history_next_outside_completion_mode() {
 
 #[test]
 fn test_backtab_triggers_completion() {
-    let k = key(KeyCode::BackTab, NONE);
+    let k = key(KeyCode::BackTab, KeyModifiers::SHIFT);
     assert_eq!(
         determine_key_action(&k, &ctx_default()),
         KeyAction::TriggerCompletion

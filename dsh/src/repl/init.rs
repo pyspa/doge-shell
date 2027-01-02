@@ -10,6 +10,9 @@ pub(super) fn history_picker_backend_is_skim() -> bool {
 
 impl<'a> Repl<'a> {
     pub fn new(shell: &'a mut Shell) -> Self {
+        // Load overrides before the first interactive Tab. Column completion only reads the cache.
+        crate::output_schema::loader::database();
+
         // Initialize Command Palette actions
         crate::command_palette::register_builtin_actions();
 
@@ -28,7 +31,18 @@ impl<'a> Repl<'a> {
                     std::path::PathBuf::from("/")
                 })
         });
-        let prompt = Prompt::new(current.clone(), "🐕 < ".to_string());
+        let private = shell.environment.read().invocation().private;
+        let mark = if private {
+            "[private] 🐕 < "
+        } else {
+            "🐕 < "
+        };
+        let prompt = Prompt::new(current.clone(), mark.to_string());
+        let timing = if private {
+            Arc::new(RwLock::new(command_timing::CommandTiming::new()))
+        } else {
+            command_timing::create_shared_timing()
+        };
 
         let prompt = Arc::new(RwLock::new(prompt));
         shell
@@ -97,22 +111,6 @@ impl<'a> Repl<'a> {
         // Set github_status in shell as well for proxy access
         shell.github_status = Some(status_for_github);
 
-        // The cron store lives on disk, independent of any one session, so a
-        // session merely opens it (or, if that fails, simply runs without an
-        // in-session driver — jobs still fire from an external tick).
-        let cron_task = match crate::cron::store::SqliteCronStore::open(
-            &dsh_builtin::config_paths::cron_state_dir(),
-        ) {
-            Ok(store) => Some(tokio::spawn(crate::cron::runner::cron_runner_task(
-                Arc::new(store),
-                shell.environment.read().cron_health.clone(),
-            ))),
-            Err(error) => {
-                warn!("cron: session driver disabled, could not open its store: {error}");
-                None
-            }
-        };
-
         let prompt_mark_cache = prompt.read().mark.clone();
         let prompt_mark_width = display_width(&prompt_mark_cache);
 
@@ -176,7 +174,7 @@ impl<'a> Repl<'a> {
         shell.completion_runtime = Some(integrated_completion.runtime());
         // Legacy path completion still uses its own cache; keep it connected
         // until that cache is moved behind CompletionRuntime as well.
-        completion_lib::set_completion_notifier(completion_tx);
+        completion_lib::set_completion_notifier(completion_tx.clone());
         let event_loop = event_loop::ReplEventLoop::new(
             AI_SUGGESTION_REFRESH_MS,
             git_rx,
@@ -188,12 +186,14 @@ impl<'a> Repl<'a> {
         Repl {
             shell,
             input: Input::new(input_config),
-            history_search: None,
+            history_draft: None,
+            input_stash: None,
+            restored_input_revision: None,
             pending_chord: Vec::new(),
             state: ReplState::new(current.clone()),
             services: ReplServices::new(
                 ai_service,
-                command_timing::create_shared_timing(),
+                timing,
                 Arc::clone(&prompt),
                 Arc::clone(&envronment),
             ),
@@ -209,13 +209,16 @@ impl<'a> Repl<'a> {
                 last_drawn_cursor_y: 0,
                 last_preprompt_plain: None,
                 status_line: status_line::shared(input_preferences.status_line),
+                bracketed_paste_enabled: false,
             },
             completion_ui: CompletionUiState {
                 start_completion: false,
                 path_feedback: Default::default(),
+                executable_ghost: executable_ghost::ExecutableGhost::new(completion_tx),
                 completion: Completion::new(),
                 integrated_completion,
-                cache: HistoryCache::new(Duration::from_millis(300)),
+                dismissed_suggestion_revision: None,
+                history_prediction: false,
             },
             ai_ui: AiUiState {
                 suggestion_manager,
@@ -229,14 +232,14 @@ impl<'a> Repl<'a> {
                 ai_tx,
                 explanation_dirty: false,
                 last_analyzed_input: String::new(),
-                last_analysis_result: None,
+                forced_suggestion_revision: None,
             },
             background_tasks: BackgroundTasks {
                 last_git_update: None,
                 git_task_inflight: Arc::new(AtomicBool::new(false)),
                 history_sync_last_check: Instant::now(),
                 github_task: Some(github_task),
-                cron_task,
+                cron_task: None,
                 io: background_io,
             },
             event_loop,

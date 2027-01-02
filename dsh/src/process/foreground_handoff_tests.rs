@@ -35,6 +35,7 @@ thread_local! {
 /// This runs in the parent, never in the raw fork child.
 pub(super) fn record_launch_wait(pid: Pid, state: ProcessState) {
     if SCRATCH_TERMINAL.get() {
+        eprintln!("launch wait: {pid} {state:?}");
         LAUNCH_OBSERVATIONS
             .with_borrow_mut(|events| events.push(LaunchObservation::Wait(pid, state)));
     }
@@ -43,6 +44,7 @@ pub(super) fn record_launch_wait(pid: Pid, state: ProcessState) {
 /// Called only after the actual startup SIGSTOP propagation operation.
 pub(super) fn record_startup_stop() {
     if SCRATCH_TERMINAL.get() {
+        eprintln!("propagated startup SIGSTOP");
         LAUNCH_OBSERVATIONS.with_borrow_mut(|events| events.push(LaunchObservation::StartupStop));
     }
 }
@@ -178,15 +180,21 @@ pub(super) fn admission_ready_checkpoint() {
         return;
     }
     let mode = std::env::var("DSH_HANDOFF_CASE").unwrap();
-    if mode == "normal" || mode == "handoff-abort" {
+    if matches!(
+        mode.as_str(),
+        "normal" | "handoff-abort" | "output-only-pipeline"
+    ) {
+        let stdin = unsafe { BorrowedFd::borrow_raw(0) };
         assert!(
             !std::path::Path::new("exec-started").exists(),
             "ready child crossed unreleased gate"
         );
-        assert_eq!(
-            nix::unistd::tcgetpgrp(unsafe { BorrowedFd::borrow_raw(0) }).unwrap(),
-            getpgrp()
-        );
+        assert_eq!(nix::unistd::tcgetpgrp(stdin).unwrap(), getpgrp());
+        if mode == "output-only-pipeline" {
+            // The reader must work even if no typeahead survives terminal handoff.
+            use nix::sys::termios::{FlushArg, tcflush};
+            tcflush(stdin, FlushArg::TCIFLUSH).unwrap();
+        }
         ADMISSION_CHECKED.set(true);
         eprintln!(
             "all stage readiness acknowledged; terminal still shell-owned; exec marker absent"
@@ -200,6 +208,23 @@ pub(super) fn scratch_terminal_enabled() -> bool {
 
 pub(super) fn reject_handoff() -> bool {
     REJECT_HANDOFF.get()
+}
+
+// The selected child cannot exec until the supervisor drops the hold pipe.
+// Publish its PID only once the two peers have retired their exec reports.
+pub(super) fn observe_released_pipeline(job: &Job) {
+    if !SCRATCH_TERMINAL.get() || job.exec_reports.len() != 1 {
+        return;
+    }
+    if std::env::var("DSH_HANDOFF_CASE")
+        .unwrap()
+        .starts_with("preexec-direct-")
+        && !std::path::Path::new("peers-ready").exists()
+    {
+        let pid = job.exec_reports[0].pid.unwrap();
+        std::fs::write("peers-pending", pid.as_raw().to_ne_bytes()).unwrap();
+        std::fs::rename("peers-pending", "peers-ready").unwrap();
+    }
 }
 
 pub(super) fn preexec_before_ack() -> bool {
@@ -246,6 +271,35 @@ pub(super) unsafe fn hold_before_exec(ready: i32, hold: i32) {
         }
         libc::close(hold);
     }
+}
+
+fn assert_direct_stop(job: &Job, mode: &str) {
+    use nix::sys::signal::Signal::SIGSTOP;
+
+    assert_eq!(job.exec_reports.len(), 1);
+    let target = job.exec_reports[0].pid.unwrap();
+    LAUNCH_OBSERVATIONS.with_borrow(|events| {
+        let [
+            LaunchObservation::Wait(pid, ProcessState::Stopped(_, SIGSTOP)),
+            LaunchObservation::StartupStop,
+            ..,
+        ] = events.as_slice()
+        else {
+            panic!("expected direct stop then propagation: {events:?}");
+        };
+        assert_eq!(*pid, target);
+    });
+    let mut stage = job.process.as_deref();
+    for position in ["first", "middle", "tail"] {
+        let process = stage.expect("missing direct-stop pipeline stage");
+        assert_eq!(process.get_pid() == Some(target), mode.ends_with(position));
+        assert!(matches!(
+            process.get_state(),
+            ProcessState::Stopped(_, SIGSTOP)
+        ));
+        stage = process.next_process();
+    }
+    assert!(stage.is_none());
 }
 
 #[test]
@@ -573,6 +627,9 @@ fn scratch_session() {
             assert_eq!(job.final_exit_status(), None);
             let stop_signal = if mode.starts_with("preexec-admission") || mode.starts_with("preexec-direct") { nix::sys::signal::Signal::SIGSTOP } else { nix::sys::signal::Signal::SIGTSTP };
             assert_launch_stop_evidence(&job, stop_signal);
+            if mode.starts_with("preexec-direct-") {
+                assert_direct_stop(&job, &mode);
+            }
             assert!(matches!(&result, Ok(super::launch_outcome::JobLaunchOutcome::Process(state)) if *state == job.lifecycle_state()),
                 "launch outcome must preserve the canonical summary: {result:?}");
             assert_eq!(job.has_unreleased_admission(), mode.starts_with("preexec-admission"));
@@ -684,14 +741,17 @@ fn scratch_session() {
             assert_eq!(first, ProcessState::Completed(status as u8, None));
             assert_eq!(job.final_exit_status(), Some(status));
         }
-        if mode == "normal" || mode == "handoff-abort" {
+        if matches!(mode.as_str(), "normal" | "handoff-abort" | "output-only-pipeline") {
             assert!(ADMISSION_CHECKED.get(), "new admission fence must be exercised");
-            assert_eq!(std::path::Path::new("exec-started").exists(), mode == "normal");
+            assert_eq!(std::path::Path::new("exec-started").exists(), mode != "handoff-abort");
         }
         assert!(job.is_process_tree_completed());
         let mut stage = job.process.as_deref();
         while let Some(process) = stage {
             let pid = process.get_pid().unwrap();
+            if mode.starts_with("preexec-direct-") {
+                assert_eq!(process.get_state(), ProcessState::exited(0));
+            }
             assert_eq!(
                 nix::sys::wait::waitpid(pid, Some(nix::sys::wait::WaitPidFlag::WNOHANG)),
                 Err(nix::errno::Errno::ECHILD)

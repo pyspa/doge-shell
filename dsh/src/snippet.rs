@@ -1,6 +1,7 @@
 use crate::db::Db;
 use anyhow::Result;
 use chrono::Local;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 /// Represents a command snippet
@@ -55,25 +56,16 @@ impl SnippetManager {
         SnippetManager { db: Some(db) }
     }
 
-    /// Opens the manager backed by the shell's snippet database.
-    ///
-    /// Returns `None` (with a warning) when the data directory or the database
-    /// cannot be opened; callers degrade to "no snippets" rather than failing.
+    pub(crate) fn try_open_default() -> Result<Self> {
+        let path = crate::environment::get_data_file(SNIPPET_DB_FILE)?;
+        Ok(Self::with_db(Db::new(path)?))
+    }
+
+    /// Best-effort access for callers that can operate without snippets.
     pub fn open_default() -> Option<Self> {
-        let path = match crate::environment::get_data_file(SNIPPET_DB_FILE) {
-            Ok(path) => path,
-            Err(err) => {
-                tracing::warn!("Failed to locate snippet database: {}", err);
-                return None;
-            }
-        };
-        match Db::new(path) {
-            Ok(db) => Some(Self::with_db(db)),
-            Err(err) => {
-                tracing::warn!("Failed to open snippet database: {}", err);
-                None
-            }
-        }
+        Self::try_open_default()
+            .inspect_err(|err| tracing::warn!("Failed to open snippet database: {err}"))
+            .ok()
     }
 
     /// Add a new snippet
@@ -121,7 +113,7 @@ impl SnippetManager {
                         use_count: row.get(7)?,
                     })
                 })
-                .ok();
+                .optional()?;
 
             return Ok(snippet);
         }
@@ -151,8 +143,8 @@ impl SnippetManager {
                 })
             })?;
 
-            for row in rows.flatten() {
-                snippets.push(row);
+            for row in rows {
+                snippets.push(row?);
             }
         }
         Ok(snippets)

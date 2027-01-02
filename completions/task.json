@@ -4,7 +4,7 @@
   "global_options": [
     { "short": "-l", "long": "--list", "description": "List detected tasks" },
     { "long": "--json", "description": "List detected tasks as JSON" },
-    { "short": "-s", "long": "--source", "description": "Filter by task source", "takes_value": true, "value_type": { "type": "Choice", "data": ["npm", "pnpm", "yarn", "bun", "cargo", "gradle", "make", "just", "deno", "mise", "taskfile", "turbo", "nx"] } },
+    { "short": "-s", "long": "--source", "description": "Filter by task source", "takes_value": true, "value_type": { "type": "Choice", "data": ["npm", "pnpm", "yarn", "bun", "cargo", "go", "gradle", "make", "just", "deno", "mise", "taskfile", "turbo", "nx"] } },
     { "short": "-h", "long": "--help", "description": "Show help" }
   ],
   "arguments": [

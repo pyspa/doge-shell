@@ -11,6 +11,7 @@ use std::io::Write;
 use unicode_width::UnicodeWidthChar;
 
 mod metrics;
+pub(crate) use metrics::visual_position;
 mod render;
 mod words;
 
@@ -43,6 +44,7 @@ pub struct Input {
     indices: Vec<usize>,
     /// Cached display width of the full input string (updated on modification)
     cached_display_width: usize,
+    edit_revision: u64,
 
     /// Text removed by the most recent kill (Ctrl-K / Ctrl-U / Ctrl-W),
     /// re-insertable with Ctrl-Y.
@@ -70,6 +72,7 @@ impl Input {
             input: String::with_capacity(INITIAL_CAP),
             indices: Vec::with_capacity(INITIAL_CAP),
             cached_display_width: 0,
+            edit_revision: 0,
             kill_ring: String::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -87,6 +90,7 @@ impl Input {
     /// Consecutive inserts coalesce into one step; any other edit starts a new
     /// one. Recording an edit invalidates the redo stack, as usual.
     fn record_undo(&mut self, kind: EditKind) {
+        self.edit_revision = self.edit_revision.wrapping_add(1);
         if self.suppress_undo {
             return;
         }
@@ -107,6 +111,7 @@ impl Input {
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
+        self.edit_revision = self.edit_revision.wrapping_add(1);
         self.input = snapshot.input;
         self.update_indices();
         self.recalculate_display_width();
@@ -161,6 +166,38 @@ impl Input {
         true
     }
 
+    /// Move the whole edit session out without leaving an undo path to it.
+    pub(crate) fn take_draft(&mut self) -> Input {
+        // Typing after restore starts a separate undo step.
+        self.last_edit_kind = None;
+        let mut empty = Input::new(self.config.clone());
+        empty.edit_revision = self.edit_revision.wrapping_add(1);
+        std::mem::replace(self, empty)
+    }
+
+    /// Keep revisions monotonic so late completions cannot match an obsolete draft.
+    pub(crate) fn restore_draft(&mut self, mut original: Input) {
+        original.edit_revision = self.edit_revision.wrapping_add(1);
+        original.completion = None;
+        *self = original;
+    }
+
+    /// Promote a continuation line and its edit history into a full command.
+    pub(crate) fn prepend_continuation(&mut self, prefix: &str) {
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+        let chars = prefix.chars().count();
+        for snapshot in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+            snapshot.input.insert_str(0, prefix);
+            snapshot.cursor += chars;
+        }
+        self.input.insert_str(0, prefix);
+        self.cursor += chars;
+        self.update_indices();
+        self.recalculate_display_width();
+        self.color_ranges = None;
+        self.completion = None;
+    }
+
     pub fn reset(&mut self, input: String) {
         self.record_undo(EditKind::Other);
         self.input = input;
@@ -191,7 +228,16 @@ impl Input {
         self.cursor
     }
 
+    pub(crate) fn edit_revision(&self) -> u64 {
+        self.edit_revision
+    }
+
+    pub(crate) fn cursor_at_end(&self) -> bool {
+        self.cursor == self.len()
+    }
+
     pub fn clear(&mut self) {
+        self.edit_revision = self.edit_revision.wrapping_add(1);
         self.cursor = 0;
         self.input.clear();
         self.indices.clear();
@@ -205,11 +251,11 @@ impl Input {
     }
 
     pub fn move_to_begin(&mut self) {
-        self.cursor = 0;
+        self.move_to(0);
     }
 
     pub fn move_to_end(&mut self) {
-        self.cursor = self.len();
+        self.move_to(self.len());
     }
 
     pub fn insert(&mut self, ch: char) {
@@ -278,10 +324,15 @@ impl Input {
             self.indices[end]
         };
 
+        let cursor = start + replacement.chars().count();
+        if self.input[start_byte..end_byte] == *replacement && self.cursor == cursor {
+            return true;
+        }
+        self.record_undo(EditKind::Other);
         self.input.replace_range(start_byte..end_byte, replacement);
         self.update_indices();
         self.recalculate_display_width();
-        self.cursor = start + replacement.chars().count();
+        self.cursor = cursor;
         self.color_ranges = None;
         true
     }
@@ -317,15 +368,15 @@ impl Input {
 
     /// Moves the cursor to an absolute char offset, clamped to the buffer.
     pub fn move_to(&mut self, position: usize) {
-        self.cursor = min(self.len(), position);
+        let target = position.min(self.len());
+        if self.cursor != target {
+            self.last_edit_kind = None;
+            self.cursor = target;
+        }
     }
 
     pub fn move_by(&mut self, offset: isize) {
-        if offset < 0 {
-            self.cursor = self.cursor.saturating_sub(offset.unsigned_abs());
-        } else {
-            self.cursor = min(self.len(), self.cursor + offset.unsigned_abs());
-        }
+        self.move_to(self.cursor.saturating_add_signed(offset));
     }
 
     pub fn delete_word_backward(&mut self) {
@@ -435,7 +486,7 @@ impl Input {
             idx -= 1;
         }
 
-        self.cursor = idx;
+        self.move_to(idx);
     }
 
     pub fn move_word_right(&mut self) {
@@ -457,10 +508,10 @@ impl Input {
             idx += 1;
         }
 
-        self.cursor = idx;
+        self.move_to(idx);
     }
 
-    fn byte_index(&self) -> usize {
+    pub(crate) fn byte_index(&self) -> usize {
         if self.cursor == self.indices.len() {
             self.input.len()
         } else {

@@ -1,9 +1,12 @@
+//! Top-level evaluation, including list gates, status publication and
+//! replay of captured and structured command output.
+use crate::parser::check::SHELL_WHITESPACE;
 use crate::process::{Job, JobLaunchOutcome, ListOp, ProcessState};
 use crate::shell::{
     Shell,
     authorize::{AuthorizationDecision, is_authorization_cancelled},
     materialize::{MaterializeOutcome, materialize_job},
-    parse::parse_execution_plan,
+    parse::parse_logical_input,
     plan::ListExecutionMode,
 };
 use crate::terminal::title;
@@ -11,9 +14,8 @@ use anyhow::Result;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use dsh_builtin::execute_chat_message;
 use dsh_types::{Context, ExitStatus};
-use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
 use std::io::Write;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::sync::Arc;
 use tracing::debug;
 
@@ -24,6 +26,30 @@ mod subshell;
 use async_spawn::{spawn_async_list_job, spawn_whole_plan_background};
 pub(crate) use plan_eval::{PlanEvaluationEnvironment, evaluate_plan_in};
 pub use subshell::execute_with_capture;
+
+/// A delivery failure is local to this job. Retain a more specific failure
+/// from the producer and let the caller finish history, hooks and tty cleanup.
+fn replay(stream: impl Write + AsFd, text: &str, status: &mut i32) {
+    if !text.is_empty()
+        && let Err(err) = crate::terminal::renderer::write_unbuffered(stream, text.as_bytes(), None)
+    {
+        debug!("Failed to replay captured output: {err}");
+        if *status == 0 {
+            *status = 1;
+        }
+    }
+}
+
+fn save_capture(shell: &Shell, job: &Job, stdout: String, stderr: String, exit: i32) {
+    use dsh_types::output_history::OutputEntry;
+    let entry = OutputEntry::new(job.cmd.clone(), stdout, stderr, exit);
+    shell
+        .environment
+        .write()
+        .session_output_state
+        .output_history
+        .push(entry);
+}
 
 pub(crate) struct TitleGuard {
     active: bool,
@@ -50,7 +76,7 @@ impl Drop for TitleGuard {
 pub async fn eval_str(
     shell: &mut Shell,
     ctx: &mut Context,
-    input: String,
+    mut input: String,
     force_background: bool,
 ) -> Result<i32> {
     // Every `enable_raw_mode()` below is gated on `ctx.interactive`, but the
@@ -60,27 +86,16 @@ pub async fn eval_str(
     // exit with the terminal left raw.
     let _raw_mode = crate::repl::terminal_state::RawModeRestore::new();
 
-    if ctx.save_history
-        && let Some(ref mut history) = shell.cmd_history
-    {
-        // Apply secret filtering before saving to history
-        let filtered_cmd = shell
-            .environment
-            .read()
-            .policy_state
-            .secret_manager
-            .process_for_history(&input);
-
-        if let Some(cmd_to_save) = filtered_cmd {
-            let mut history = history.lock();
-            if let Err(e) = history.write_history(&cmd_to_save) {
-                debug!("Failed to write history: {}", e);
-            }
-        } else {
-            debug!("Command skipped from history due to secret detection");
-        }
+    if ctx.save_history {
+        shell.record_command_input(&input);
     }
 
+    // Keep the physical input in history. Only the prefix is shell syntax
+    // for a chat shortcut; the prompt after its marker stays literal.
+    let skipped = input.len() - crate::parser::check::after_leading_continuations(&input).len();
+    if skipped != 0 {
+        input.drain(..skipped);
+    }
     if let Some(task_input) = crate::ai_task_input::classify(&input) {
         let result = crate::background_task::shortcut::execute(shell, ctx, task_input);
         publish_exit_status(shell, if result.is_ok() { 0 } else { 1 });
@@ -88,29 +103,21 @@ pub async fn eval_str(
         return Ok(0);
     }
 
-    if let Some(rest) = input.trim_start().strip_prefix('!') {
-        if let Err(e) = disable_raw_mode() {
-            tracing::error!("Failed to disable raw mode: {}", e);
-        } else {
-            tracing::info!("Raw mode disabled successfully");
+    if let Some(rest) = crate::ai_task_input::chat_prompt(&input) {
+        // !& has its own mandatory TTY check. Bare ! retains the local
+        // "message content required" diagnostic without contacting AI.
+        if shell.reject_chat_shortcuts && !rest.trim_start().is_empty() {
+            return Err(super::BatchInputError(
+                "leading ! is not shell negation in dogesh; use --allow-chat before -c or piped input for chat".into(),
+            ).into());
         }
-
-        // Force enable ISIG to ensure Ctrl+C generates SIGINT
-        // This addresses issues where crossterm might not fully restore terminal flags
-        if let Ok(mut termios) =
-            tcgetattr(unsafe { BorrowedFd::borrow_raw(std::io::stdin().as_raw_fd()) })
-            && !termios.local_flags.contains(LocalFlags::ISIG)
-        {
-            termios.local_flags.insert(LocalFlags::ISIG);
-            if let Err(e) = tcsetattr(
-                unsafe { BorrowedFd::borrow_raw(std::io::stdin().as_raw_fd()) },
-                SetArg::TCSANOW,
-                &termios,
-            ) {
-                tracing::error!("Failed to force enable ISIG: {}", e);
-            }
-        }
-
+        let _raw_pause = ctx
+            .interactive
+            .then(crate::repl::terminal_state::RawModePause::new);
+        // On drop, restore the cooked ISIG bit before RawModePause re-enters raw mode.
+        let stdin = std::io::stdin();
+        let _signal_keys = (ctx.interactive && crate::terminal::terminal_control_enabled())
+            .then(|| crate::repl::terminal_state::ChatSignalKeys::enable(stdin.as_fd()));
         // Ensure signals are set correctly before AI execution
         shell.set_signals();
 
@@ -130,10 +137,6 @@ pub async fn eval_str(
             ExitStatus::Break | ExitStatus::Continue | ExitStatus::Return => 0,
         };
         publish_exit_status(shell, code);
-        // Only re-enable raw mode in interactive context
-        if ctx.interactive {
-            enable_raw_mode().ok();
-        }
         return Ok(code);
     }
 
@@ -149,6 +152,9 @@ pub async fn eval_str(
         }
     };
 
+    if plan.lists.is_empty() && !is_smart_pipe_input(&input) {
+        return Ok(shell.environment.read().last_exit_status);
+    }
     let mut last_exit_code = 0_i32;
     // Every list starts from the stdio the caller handed us. Launching
     // a job rewires `ctx` (pipes, capture, redirections) and nothing put it back,
@@ -177,6 +183,10 @@ pub async fn eval_str(
     }
 
     'lists: for list in &plan.lists {
+        // `exit` ends evaluation: nothing after it on the line runs.
+        if shell.exited.is_some() {
+            break 'lists;
+        }
         ctx.infile = base_infile;
         ctx.outfile = base_outfile;
         ctx.errfile = base_errfile;
@@ -195,6 +205,9 @@ pub async fn eval_str(
         // The gate resets per AND-OR list: `;`/`&` never carry `&&`/`||` forward.
         let mut gate_op = ListOp::None;
         for planned in &list.jobs {
+            if shell.exited.is_some() {
+                break 'lists;
+            }
             // `list_op` is stored on the *previous* job by the parser.
             // We keep it here before moving `job` into wait_jobs.
             let next_gate_op = planned.list_op.clone();
@@ -268,9 +281,10 @@ pub async fn eval_str(
                 }
                 Err(err)
                     if crate::shell::parameter_expand::is_parameter_expansion_error(&err)
-                        || crate::shell::arithmetic::is_arithmetic_expansion_error(&err) =>
+                        || crate::shell::arithmetic::is_arithmetic_expansion_error(&err)
+                        || err.is::<super::substitution::InvalidSubstitutionOutput>() =>
                 {
-                    // Fatal `${VAR:?}` / `$((...))` expansion: publish logical status 1,
+                    // Fatal word expansion: publish logical status 1,
                     // abort the current evaluation (no `||` continuation),
                     // and return for one user-facing diagnostic.
                     publish_exit_status(shell, 1);
@@ -285,8 +299,15 @@ pub async fn eval_str(
                 shell,
                 &mut job,
                 had_dynamic,
+                planned.pick.is_some(),
                 crate::repl::confirmation::confirm_action,
-                crate::output_schema::lookup,
+                |argv| {
+                    if planned.struct_pipe_input.is_some() {
+                        None
+                    } else {
+                        crate::output_schema::lookup(argv)
+                    }
+                },
             )?;
             match decision {
                 AuthorizationDecision::Allow => {}
@@ -329,39 +350,17 @@ pub async fn eval_str(
                 job.foreground,
             );
 
-            // Handle capture mode with |>
-            if job.capture_output {
+            // Even malformed structured stages are runtime expressions.
+            // Evaluate them before |> can publish any output.
+            if job.capture_output && job.struct_pipe_exprs.is_empty() {
                 let (exit, stdout, stderr) = execute_with_capture(shell, ctx, &mut job).await?;
                 last_exit_code = exit;
 
-                // Save to output history
-                {
-                    use dsh_types::output_history::OutputEntry;
-                    let entry =
-                        OutputEntry::new(job.cmd.clone(), stdout.clone(), stderr.clone(), exit);
-                    shell
-                        .environment
-                        .write()
-                        .session_output_state
-                        .output_history
-                        .push(entry);
-                    debug!(
-                        "Captured output for '{}': {} bytes stdout, {} bytes stderr",
-                        job.cmd,
-                        stdout.len(),
-                        stderr.len()
-                    );
-                }
-
-                // Also print to terminal
-                if !stdout.is_empty() {
-                    print!("{}", stdout);
-                    std::io::stdout().flush().ok();
-                }
-                if !stderr.is_empty() {
-                    eprint!("{}", stderr);
-                    std::io::stderr().flush().ok();
-                }
+                // Always attempt both streams. History describes the producer,
+                // even when the caller can no longer receive its output.
+                replay(std::io::stdout().lock(), &stdout, &mut last_exit_code);
+                replay(std::io::stderr().lock(), &stderr, &mut last_exit_code);
+                save_capture(shell, &job, stdout, stderr, exit);
 
                 // Execute post-exec hooks
                 if let Err(e) = shell.exec_post_exec_hooks(&job.cmd, last_exit_code) {
@@ -379,7 +378,7 @@ pub async fn eval_str(
 
             // Handle struct_pipe mode with |: (Lisp expressions on command output)
             if !job.struct_pipe_exprs.is_empty() {
-                use crate::lisp::{Symbol, Value};
+                use crate::lisp::Value;
 
                 if !job.has_process() {
                     debug!("Struct pipe: no executable process, skipping");
@@ -394,18 +393,21 @@ pub async fn eval_str(
                 );
 
                 // Execute command through regular job launch path and capture output.
+                let input = planned.struct_pipe_input;
                 let (exit_code, output, stderr_output) =
-                    execute_with_capture(shell, ctx, &mut job).await?;
+                    subshell::capture_bytes(shell, ctx, &mut job, input.is_some()).await?;
                 last_exit_code = exit_code;
 
                 // Output stderr to terminal (struct_pipe only processes stdout)
-                if !stderr_output.is_empty() {
-                    eprint!("{}", stderr_output);
-                    std::io::stderr().flush().ok();
-                }
+                replay(
+                    std::io::stderr().lock(),
+                    &stderr_output,
+                    &mut last_exit_code,
+                );
 
-                // If command failed and no output, skip Lisp evaluation
-                if last_exit_code != 0 && output.is_empty() {
+                // Explicit readers decide whether empty input is valid (e.g.
+                // an empty JSON Lines stream still has a count of zero).
+                if input.is_none() && exit_code != 0 && output.is_empty() {
                     debug!("Struct pipe: command failed with no output, skipping Lisp eval");
                     if ctx.interactive {
                         enable_raw_mode().ok();
@@ -415,71 +417,33 @@ pub async fn eval_str(
                     continue;
                 }
 
-                // With a matching schema and a successful run, hand the Lisp side
-                // a typed table in `$_`. Parse failures fall back to the plain
-                // string: a schema must never break the pipeline.
-                let table = (last_exit_code == 0)
-                    .then_some(schema_spec.as_ref())
-                    .flatten()
-                    .and_then(
-                        |spec| match crate::output_schema::parse_with_spec(spec, &output) {
-                            Ok(table) => Some(table),
-                            Err(err) => {
-                                debug!("Struct pipe: schema parse failed, using raw string: {err}");
-                                None
-                            }
-                        },
-                    );
-
-                // `$RAW` is the raw text of *this* command. The Lisp root
-                // environment outlives the pipeline, so it is rebound on every run
-                // — leaving a previous command's output in place would silently
-                // feed stale data to a later `|:`.
-                {
-                    let engine = shell.lisp_engine.borrow();
-                    engine
-                        .env
-                        .borrow_mut()
-                        .define(Symbol::from("$RAW"), Value::String(output.clone()));
-                }
-
-                // Evaluate Lisp expressions in sequence, passing output through $_
-                let mut current_value = match table {
-                    Some(table) => {
-                        Value::Table(crate::lisp::TableRc::new(std::cell::RefCell::new(table)))
-                    }
-                    None => Value::String(output),
-                };
-
-                for lisp_expr in &job.struct_pipe_exprs {
-                    debug!("Struct pipe: evaluating Lisp expression: {}", lisp_expr);
-
-                    // Bind $_ to current value
-                    {
-                        let engine = shell.lisp_engine.borrow();
-                        engine
-                            .env
-                            .borrow_mut()
-                            .define(Symbol::from("$_"), current_value.clone());
-                    }
-
-                    // Evaluate the Lisp expression
-                    match shell.lisp_engine.borrow().run(lisp_expr) {
-                        Ok(result) => {
-                            debug!("Struct pipe: Lisp result: {:?}", result);
-                            current_value = result;
+                let schema = schema_spec.as_ref().filter(|_| exit_code == 0);
+                let result =
+                    struct_pipe::evaluate(shell, output, input, schema, &job.struct_pipe_exprs)
+                        .and_then(|value| match &planned.pick {
+                            Some(pick) => pick.run(
+                                value,
+                                ctx.interactive && ctx.foreground && job.foreground,
+                                schema,
+                            ),
+                            None => Ok(value),
+                        });
+                match result {
+                    Ok(value) if value == Value::NIL => {}
+                    Ok(value) => {
+                        let rendered = format!("{value}\n");
+                        replay(std::io::stdout().lock(), &rendered, &mut last_exit_code);
+                        if job.capture_output {
+                            save_capture(shell, &job, rendered, stderr_output, exit_code);
                         }
-                        Err(e) => {
-                            eprintln!("Struct pipe error: {}", e);
+                    }
+                    Err(err) => {
+                        // A diagnostic write cannot supersede the evaluation error.
+                        let _ = writeln!(std::io::stderr().lock(), "Struct pipe error: {err}");
+                        if exit_code == 0 || input.is_none() {
                             last_exit_code = 1;
-                            break;
                         }
                     }
-                }
-
-                // Print final result (unless it's NIL)
-                if current_value != Value::NIL {
-                    println!("{}", current_value);
                 }
 
                 // Execute post-exec hooks
@@ -520,7 +484,7 @@ pub async fn eval_str(
                     // lifecycle summary. Process-bearing jobs must resolve
                     // via the frozen policy; the tail copy survives only
                     // for process-less jobs.
-                    let exit = crate::shell::job::completed_job_status(&job, state)?;
+                    let exit = crate::shell::job::completed_job_status(ctx, &job, state)?;
                     debug!("job '{}' completed exit_code: {:?}", job.cmd, exit);
                     last_exit_code = exit;
 
@@ -604,7 +568,8 @@ pub fn get_jobs(shell: &mut Shell, input: &str) -> Result<Vec<Job>> {
 /// the `|>` capture syntax and not the `||` OR operator. Leading whitespace
 /// is allowed.
 pub(crate) fn is_smart_pipe_input(input: &str) -> bool {
-    let trimmed = input.trim_start();
+    let joined = crate::parser::check::join_continued_lines(input);
+    let trimmed = joined.trim_start_matches(SHELL_WHITESPACE);
     trimmed.starts_with('|') && !trimmed.starts_with("|>") && !trimmed.starts_with("||")
 }
 
@@ -616,27 +581,29 @@ pub(crate) fn parse_plan_with_smart_pipe(
     environment: Arc<parking_lot::RwLock<crate::environment::Environment>>,
 ) -> Result<crate::shell::plan::ExecutionPlan> {
     use crate::shell::plan::PlannedPipelineSource;
+    let joined = crate::parser::check::join_continued_lines(input);
+    let input = joined.as_ref();
     if !is_smart_pipe_input(input) {
-        return parse_execution_plan(input, environment);
+        return parse_logical_input(input, environment);
     }
-    let trimmed = input.trim_start();
+    let trimmed = input.trim_start_matches(SHELL_WHITESPACE);
     // SAFETY: `is_smart_pipe_input` verified the leading `|`.
-    let downstream = trimmed[1..].trim_start();
+    let downstream = trimmed[1..].trim_start_matches(SHELL_WHITESPACE);
     if downstream.is_empty() {
-        // A bare `|` is a no-op success, consistent with an empty line:
+        // A bare `|` is an explicit no-op success:
         // there is no downstream command to materialize. This differs from
         // `| FOO=bar`, which has a downstream stage that expands to no
         // command and is rejected as a pipeline failure.
         return Ok(crate::shell::plan::ExecutionPlan::default());
     }
-    let mut plan = parse_execution_plan(downstream, environment)?;
+    let mut plan = parse_logical_input(downstream, environment)?;
     if let Some(first) = plan.first_job_mut() {
         first.pipeline_source = Some(PlannedPipelineSource::PreviousOutput);
         // User-facing source keeps the line-head pipe, but only for this
         // job: with `| grep foo; echo hi` the second job must stay `echo hi`,
         // not inherit the whole line (which would pollute history, safety
         // messages, and exact-source allowlist matching).
-        first.source = format!("| {}", first.source.trim_start());
+        first.source = format!("| {}", first.source);
     }
     debug!(
         "Smart Pipe: downstream={downstream:?} lists={}",
@@ -650,6 +617,7 @@ mod tests {
     use super::*;
     use crate::environment::Environment;
     use crate::shell::Shell;
+    use std::os::fd::AsRawFd;
 
     #[tokio::test]
     async fn task_shortcut_rejects_redirected_context_without_starting_a_task() {
@@ -699,6 +667,9 @@ mod tests {
 
     #[test]
     fn test_smart_pipe_detection() {
+        assert!(is_smart_pipe_input("\\\n|"));
+        assert!(!is_smart_pipe_input("|\\\n| true"));
+        assert!(!is_smart_pipe_input("|\\\n> output"));
         assert!(!is_smart_pipe_input("ls -la"));
         assert!(!is_smart_pipe_input("echo hello"));
         assert!(!is_smart_pipe_input("|| echo fail"));

@@ -17,6 +17,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use wait_timeout::ChildExt;
 
+mod explain;
+mod registry;
+use registry::RegistryUpdate;
 mod activate;
 use activate::*;
 mod runtime;
@@ -27,7 +30,7 @@ use status::*;
 const PROJECTS_FILE: &str = "projects.json";
 
 pub fn description() -> &'static str {
-    "Manage projects (init, status, add, list, remove, work, activate)"
+    "Manage projects (init, status, explain, verify, add, list, remove, work, activate)"
 }
 
 pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
@@ -58,6 +61,20 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             Ok(_) => ExitStatus::ExitedWith(0),
             Err(e) => {
                 let _ = ctx.write_stderr(&format!("pm init error: {}", e));
+                ExitStatus::ExitedWith(1)
+            }
+        },
+        "verify" => match task::verification::show(ctx, &argv[2..], proxy) {
+            Ok(()) => ExitStatus::ExitedWith(0),
+            Err(e) => {
+                let _ = ctx.write_stderr(&format!("pm verify: {e}"));
+                ExitStatus::ExitedWith(1)
+            }
+        },
+        "explain" => match explain::show(ctx, &argv[2..], proxy) {
+            Ok(()) => ExitStatus::ExitedWith(0),
+            Err(e) => {
+                let _ = ctx.write_stderr(&format!("pm explain: {e}"));
                 ExitStatus::ExitedWith(1)
             }
         },
@@ -119,16 +136,18 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
 
 fn help_text() -> &'static str {
     concat!(
-        "Usage: pm <init|status|add|list|remove|work|jump|activate> [args]\n",
+        "Usage: pm <init|status|explain|verify|add|list|remove|work|jump|activate> [args]\n",
         "\n",
         "Subcommands:\n",
         "  init [name]          Register the current project root and show onboarding status\n",
+        "  verify [test|lint|build SOURCE:TASK | --clear | --json]  Track verification in this session\n",
+        "  explain <node|python|python3> [--json]  Explain resolution without running the tool\n",
         "  status [--json]      Show project, provider, trust, lockfile, tools, and tasks\n",
         "  add [path] [name]    Register a project path\n",
         "  list | ls            List registered projects\n",
         "  remove | rm <name>   Remove a project\n",
         "  work <name>          Switch to a project\n",
-        "  jump                 Select and switch to a project interactively\n",
+        "  jump [name]          Select a project or switch by name\n",
         "  activate [--provider auto|native|mise] [--dry-run]\n",
         "\n",
         "Aliases:\n",
@@ -148,13 +167,7 @@ fn get_config_path() -> Result<PathBuf> {
 }
 
 fn load_projects() -> Result<Vec<Project>> {
-    let path = get_config_path()?;
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let content = fs::read_to_string(path)?;
-    let projects: Vec<Project> = serde_json::from_str(&content)?;
-    Ok(projects)
+    registry::read(&get_config_path()?)
 }
 
 pub fn list_projects() -> Result<Vec<Project>> {
@@ -186,16 +199,6 @@ pub fn find_project_by_path(path: &Path) -> Result<Option<Project>> {
     Ok(best_match)
 }
 
-fn save_projects(projects: &[Project]) -> Result<()> {
-    let path = get_config_path()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(projects)?;
-    fs::write(path, content)?;
-    Ok(())
-}
-
 fn init(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()> {
     if args.len() > 1 {
         return Err(anyhow::anyhow!("Usage: pm init [name]"));
@@ -209,11 +212,12 @@ fn init(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()
         .cloned()
         .unwrap_or_else(|| project_name_from_path(&root));
 
-    let mut projects = load_projects()?;
+    let (update, mut projects) = RegistryUpdate::begin(&get_config_path()?)?;
     if let Some(existing) = projects
         .iter()
         .find(|project| same_path(&project.path, &root))
     {
+        drop(update);
         let _ = ctx.write_stdout(&format!(
             "Project '{}' is already registered at {}.",
             existing.name,
@@ -228,7 +232,7 @@ fn init(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()
         }
 
         projects.push(Project::new(name.clone(), root.clone()));
-        save_projects(&projects)?;
+        update.save(&projects)?;
         let _ = ctx.write_stdout(&format!(
             "Project '{}' initialized at {}.",
             name,
@@ -255,6 +259,9 @@ fn same_path(left: &Path, right: &Path) -> bool {
 }
 
 fn add(ctx: &Context, args: &[String]) -> Result<()> {
+    if args.len() > 2 {
+        return Err(anyhow::anyhow!("Usage: pm add [path] [name]"));
+    }
     let path = if args.is_empty() {
         std::env::current_dir()?
     } else {
@@ -270,7 +277,7 @@ fn add(ctx: &Context, args: &[String]) -> Result<()> {
             .to_string()
     };
 
-    let mut projects = load_projects()?;
+    let (update, mut projects) = RegistryUpdate::begin(&get_config_path()?)?;
 
     // Check for duplicates
     if projects.iter().any(|p| p.name == name) {
@@ -285,7 +292,7 @@ fn add(ctx: &Context, args: &[String]) -> Result<()> {
 
     let project = Project::new(name.clone(), path.clone());
     projects.push(project);
-    save_projects(&projects)?;
+    update.save(&projects)?;
 
     let _ = ctx.write_stdout(&format!("Project '{}' added at {}", name, path.display()));
     Ok(())
@@ -316,12 +323,12 @@ fn list(ctx: &Context, _proxy: &mut dyn ShellProxy) -> Result<()> {
 }
 
 fn remove(ctx: &Context, args: &[String]) -> Result<()> {
-    if args.is_empty() {
+    if args.len() != 1 {
         return Err(anyhow::anyhow!("Usage: pm remove <name>"));
     }
     let name = &args[0];
 
-    let mut projects = load_projects()?;
+    let (update, mut projects) = RegistryUpdate::begin(&get_config_path()?)?;
     let len_before = projects.len();
     projects.retain(|p| &p.name != name);
 
@@ -329,18 +336,18 @@ fn remove(ctx: &Context, args: &[String]) -> Result<()> {
         return Err(anyhow::anyhow!("Project '{}' not found", name));
     }
 
-    save_projects(&projects)?;
+    update.save(&projects)?;
     let _ = ctx.write_stdout(&format!("Project '{}' removed", name));
     Ok(())
 }
 
 fn work(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()> {
-    if args.is_empty() {
+    if args.len() != 1 {
         return Err(anyhow::anyhow!("Usage: pm work <name>"));
     }
     let name = &args[0];
 
-    let mut projects = load_projects()?;
+    let (update, mut projects) = RegistryUpdate::begin(&get_config_path()?)?;
     let project_idx = projects
         .iter()
         .position(|p| &p.name == name)
@@ -349,7 +356,7 @@ fn work(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()
     // Update timestamp
     projects[project_idx].update_timestamp();
     let project = projects[project_idx].clone();
-    save_projects(&projects)?;
+    update.save(&projects)?;
 
     // Change directory
     // Change directory
@@ -363,6 +370,9 @@ fn work(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()
 }
 
 fn jump(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()> {
+    if args.len() > 1 {
+        return Err(anyhow::anyhow!("Usage: pm jump [name] or pj [name]"));
+    }
     // If exact name provided, delegate to work
     if !args.is_empty() {
         return work(ctx, args, proxy);

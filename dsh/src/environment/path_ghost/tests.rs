@@ -13,6 +13,23 @@ fn environment(path: &str) -> Arc<RwLock<Environment>> {
     }
     env
 }
+
+#[test]
+fn only_a_populated_projection_for_the_current_path_can_skip_parallel_prewarm() {
+    let env = environment("/first");
+    let mut e = env.write();
+    assert!(!e.has_ready_path_names());
+    e.set_executable_names(Vec::new());
+    assert!(!e.has_ready_path_names());
+    e.set_executable_names(vec!["cached-command".into()]);
+    assert!(e.has_ready_path_names());
+    e.variable_state.paths = vec!["/second".into()];
+    assert!(!e.has_ready_path_names());
+    e.variable_state.paths = vec!["/first".into()];
+    e.completion_state.path_ghost.lock().phase = Phase::Pending;
+    assert!(!e.has_ready_path_names());
+}
+
 #[test]
 fn pending_search_returns_before_the_scan_barrier_and_ready_empty_stays_ready() {
     if crate::completion::isolation_tests::run_isolated(
@@ -163,6 +180,9 @@ fn cold_and_ready_keep_their_documented_order_exact_and_symlink_semantics() {
     }
     symlink("compat-z", a.path().join("link-target")).unwrap();
     symlink("missing", a.path().join("broken-link")).unwrap();
+    std::fs::write(a.path().join("plain"), "").unwrap();
+    symlink("plain", a.path().join("link-not-executable")).unwrap();
+    symlink(".", a.path().join("link-directory")).unwrap();
     let env = environment(a.path().to_str().unwrap());
     env.write()
         .variable_state
@@ -187,10 +207,9 @@ fn cold_and_ready_keep_their_documented_order_exact_and_symlink_semantics() {
         env.read().search_prefix("link-"),
         Some("link-target".into())
     );
-    assert_eq!(
-        env.read().search_prefix("broken-"),
-        Some("broken-link".into())
-    );
+    for prefix in ["broken-", "link-not-", "link-dir"] {
+        assert_eq!(env.read().search_prefix(prefix), None);
+    }
     env.write().variable_state.paths = vec![".".into()];
     assert_eq!(
         env.read().search_prefix("compat-"),

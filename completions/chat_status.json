@@ -1,0 +1,5 @@
+{
+  "command": "chat_status",
+  "description": "Show the carried AI chat conversation",
+  "global_options": []
+}

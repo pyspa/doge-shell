@@ -1,0 +1,5 @@
+{
+  "command": "eview",
+  "description": "Pipe content to external editor",
+  "global_options": []
+}

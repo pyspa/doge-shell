@@ -1,9 +1,9 @@
+//! Draw the interactive prompt, input, and notices in terminal coordinates.
 use super::Repl;
-use super::input_analysis::{CachedInputAnalysis, InputAnalysis};
 use crate::input::{ColorType, display_width};
 use crate::parser::{self, HighlightKind, Rule};
 use anyhow::Result;
-use crossterm::cursor::{self, MoveLeft};
+use crossterm::cursor;
 use crossterm::queue;
 use crossterm::style::{Color, Print, ResetColor, Stylize};
 use crossterm::terminal::{self, Clear, ClearType};
@@ -11,24 +11,14 @@ use pest::iterators::Pairs;
 use std::io::Write;
 use tracing::debug;
 
-pub(crate) fn restore_cursor_position<W: Write>(repl: &Repl<'_>, out: &mut W, extra_lines: usize) {
-    let (cursor_x, cursor_y) = repl
-        .input
-        .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
-
-    let mut cursor_display_pos = cursor_x;
-
-    if repl.terminal_ui.columns > 0 {
-        cursor_display_pos = cursor_display_pos.min(repl.terminal_ui.columns.saturating_sub(1));
-    } else {
-        cursor_display_pos = cursor_display_pos.min(1000);
-    }
-
-    let input_lines = repl
-        .input
-        .line_count(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
-    let current_y = (input_lines.saturating_sub(1)) + extra_lines;
-    let move_up = current_y.saturating_sub(cursor_y);
+fn restore_cursor_position(
+    out: &mut impl Write,
+    cursor: (usize, usize),
+    columns: usize,
+    drawn_row: usize,
+) {
+    let cursor_display_pos = cursor.0.min(columns.checked_sub(1).unwrap_or(1000));
+    let move_up = drawn_row.saturating_sub(cursor.1);
 
     if move_up > 0 {
         queue!(out, cursor::MoveUp(move_up as u16)).ok();
@@ -44,11 +34,29 @@ pub(crate) fn restore_cursor_position<W: Write>(repl: &Repl<'_>, out: &mut W, ex
 
 /// Move cursor relatively on the input line given previous and new display positions
 pub(crate) fn move_cursor_relative(
-    _repl: &Repl<'_>,
+    repl: &mut Repl<'_>,
     out: &mut impl Write,
     prev_pos: (usize, usize),
-    new_pos: (usize, usize),
+    previous_cursor: usize,
 ) {
+    let input = repl.input.as_str();
+    let at_end = repl.input.cursor_at_end();
+    let crossed_end = at_end != (previous_cursor == repl.input.len());
+    let refresh_ghost = crossed_end
+        && (at_end
+            || repl.input.completion.is_some()
+            || repl.ai_ui.suggestion_manager.active.is_some());
+    if refresh_ghost
+        || ((input.contains("|?") || input.contains("??"))
+            && input_hint(repl, previous_cursor) != input_hint(repl, repl.input.cursor()))
+    {
+        repl.terminal_ui.last_drawn_cursor_y = prev_pos.1;
+        print_input(repl, out, false, refresh_ghost && at_end);
+        return;
+    }
+    let new_pos = repl
+        .input
+        .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
     let (prev_col, prev_y) = prev_pos;
     let (new_col, new_y) = new_pos;
 
@@ -61,6 +69,7 @@ pub(crate) fn move_cursor_relative(
     if new_col != prev_col {
         queue!(out, cursor::MoveToColumn(new_col as u16)).ok();
     }
+    repl.terminal_ui.last_drawn_cursor_y = new_y;
 }
 
 /// Number of terminal rows an already-ANSI-stripped preprompt occupies at
@@ -254,20 +263,8 @@ pub(crate) fn print_above_prompt<W: Write>(repl: &mut Repl<'_>, out: &mut W, lin
         return;
     }
 
-    // Move back over the whole prompt so it can be re-emitted below the notice.
-    // The preprompt wraps when it is wider than the terminal, so ask for the
-    // row count at the current width rather than assuming a single line.
-    let up = repl.terminal_ui.last_drawn_cursor_y + repl.preprompt_rows();
-
-    queue!(out, cursor::Hide, cursor::MoveToColumn(0)).ok();
-    if up > 0 {
-        queue!(out, cursor::MoveUp(up as u16)).ok();
-    }
-    queue!(out, Clear(ClearType::FromCursorDown)).ok();
-    // ED is not bounded by the DECSTBM scroll region, so that just wiped the
-    // status line's reserved row too. Drop its dedup cache so the next refresh
-    // repaints instead of deciding nothing changed.
-    repl.terminal_ui.status_line.borrow_mut().invalidate();
+    queue!(out, cursor::Hide).ok();
+    erase_prompt(repl, out);
 
     for line in lines {
         out.write_all(line.as_bytes()).ok();
@@ -278,6 +275,27 @@ pub(crate) fn print_above_prompt<W: Write>(repl: &mut Repl<'_>, out: &mut W, lin
     redraw_prompt(repl, out);
     // `refresh_suggestion = false`: a timer tick must not kick off AI backfill.
     print_input(repl, out, false, false);
+}
+
+/// Clear the displayed draft before a notice or an interactive terminal handoff.
+pub(super) fn erase_prompt(repl: &mut Repl<'_>, out: &mut impl Write) {
+    if repl.terminal_ui.columns == 0 {
+        return;
+    }
+    // Move back over the whole prompt so it can be re-emitted below the notice.
+    // The preprompt wraps when it is wider than the terminal, so ask for the
+    // row count at the current width rather than assuming a single line.
+    let up = repl.terminal_ui.last_drawn_cursor_y + repl.preprompt_rows();
+
+    queue!(out, cursor::MoveToColumn(0)).ok();
+    if up > 0 {
+        queue!(out, cursor::MoveUp(up as u16)).ok();
+    }
+    queue!(out, Clear(ClearType::FromCursorDown)).ok();
+    // ED is not bounded by the DECSTBM scroll region, so that just wiped the
+    // status line's reserved row too. Drop its dedup cache so the next refresh
+    // repaints instead of deciding nothing changed.
+    repl.terminal_ui.status_line.borrow_mut().invalidate();
 
     // The argument explanation is drawn below the input via
     // SavePosition/RestorePosition and was wiped by the Clear above. Nulling the
@@ -307,41 +325,25 @@ pub fn print_input(
         (!ranges.is_empty()).then_some(ranges)
     });
 
-    let mut completion: Option<String> = None;
-    if is_empty || reset_completion {
+    if refresh_suggestion || !reset_completion {
+        repl.refresh_inline_suggestion(refresh_suggestion);
+    } else {
         repl.input.completion = None;
+    }
+
+    if is_empty {
         repl.input.color_ranges = None;
         repl.input.can_execute = false;
         repl.ai_ui.last_analyzed_input.clear();
-        repl.ai_ui.last_analysis_result = None;
-    } else {
-        // Safe to use &mut repl now because input_string is owned
-        completion = repl.get_completion_from_history(&input_string);
-
-        if repl.ai_ui.last_analyzed_input == input_string
-            && let Some(analysis) = repl.ai_ui.last_analysis_result.as_ref()
-        {
-            let completion_full = analysis.completion_full.clone();
-            let analysis_completion = analysis.completion.clone();
-            apply_cached_analysis(repl, &mut completion, completion_full, analysis_completion);
-        } else {
-            let analysis = repl.analyze_input(&input_string, completion.clone());
-            apply_fresh_analysis(repl, &mut completion, analysis);
-            repl.ai_ui.last_analyzed_input.clear();
-            repl.ai_ui.last_analyzed_input.push_str(&input_string);
-        }
+    } else if reset_completion || repl.ai_ui.last_analyzed_input != input_string {
+        let analysis = repl.analyze_input(&input_string);
+        repl.input.color_ranges = analysis.color_ranges;
+        repl.input.can_execute = analysis.can_execute;
+        repl.ai_ui.last_analyzed_input.clone_from(&input_string);
     }
 
     if let Some(ranges) = history_match_ranges {
         merge_history_match_ranges(&mut repl.input.color_ranges, ranges);
-    }
-
-    if completion.is_none() {
-        if refresh_suggestion {
-            repl.refresh_inline_suggestion();
-        }
-    } else {
-        repl.ai_ui.suggestion_manager.clear();
     }
 
     // Auto-fix ghost text: the replacement (if any) plus a right-aligned
@@ -358,13 +360,7 @@ pub fn print_input(
         None
     };
 
-    let ghost_suffix = if completion.is_none() {
-        repl.ai_ui.suggestion_manager.suffix(&input_string)
-    } else {
-        None
-    };
-
-    let ai_pending_now = repl.ai_ui.suggestion_manager.engine.ai_pending();
+    let ai_pending_now = repl.inline_ai_pending();
 
     // Clear the current line and redraw prompt mark + input
     if repl.terminal_ui.last_drawn_cursor_y > 0 {
@@ -381,23 +377,51 @@ pub fn print_input(
     queue!(out, Print(repl.terminal_ui.prompt_mark_cache.as_str())).ok();
 
     // Set new cursor Y
-    let (_, new_y) = repl
+    let cursor_pos = repl
         .input
         .cursor_pos(repl.terminal_ui.columns, repl.terminal_ui.prompt_mark_width);
-    repl.terminal_ui.last_drawn_cursor_y = new_y;
+    repl.terminal_ui.last_drawn_cursor_y = cursor_pos.1;
 
-    // Print the input
-    repl.input.print(out, ghost_suffix.as_deref());
+    // Draw exactly the suffix that the acceptance key would use, in place
+    // while a terminal at its right margin still has a pending wrap.
+    let inline = auto_fix
+        .as_ref()
+        .and_then(|(fix, _)| fix.as_deref())
+        .map(|text| (text, Color::DarkGrey))
+        .or_else(|| {
+            repl.inline_suggestion_suffix().map(|suffix| {
+                let color = if repl.completion_suffix().is_some() {
+                    repl.input.completion_color()
+                } else {
+                    repl.input.ghost_color()
+                };
+                (suffix, color)
+            })
+        });
+    repl.input.print_with_suffix(out, inline);
+    let suffix = inline.map_or("", |(text, _)| text);
+    let columns = repl.terminal_ui.columns;
+    let (end_column, end_row) = if repl.input.cursor_at_end() {
+        cursor_pos
+    } else {
+        crate::input::editor::visual_position(
+            &input_string,
+            columns,
+            repl.terminal_ui.prompt_mark_width,
+        )
+    };
+    let (suffix_column, suffix_rows) =
+        crate::input::editor::visual_position(suffix, columns, end_column);
+    let mut drawn_row = end_row + suffix_rows;
+    let pending = if ai_pending_now { " ⧗" } else { "" };
+    let hint_extra_width = display_width(suffix) + display_width(pending);
+    if ai_pending_now {
+        queue!(out, Print(pending)).ok();
+        drawn_row += crate::input::editor::visual_position(pending, columns, suffix_column).1;
+    }
 
-    if let Some((replacement, annotation)) = auto_fix.as_ref() {
-        let mut ghost_width = 0usize;
-        if let Some(ai_fix) = replacement.as_deref() {
-            // Render AI suggestion with a distinct color
-            queue!(out, Print(ai_fix.with(Color::DarkGrey))).ok();
-            ghost_width = display_width(ai_fix);
-            queue!(out, MoveLeft(ghost_width as u16)).ok();
-        }
-        render_hint_if_room(repl, out, annotation, ghost_width);
+    if let Some((_, annotation)) = auto_fix.as_ref() {
+        render_hint_if_room(repl, out, annotation, hint_extra_width);
     }
 
     let path_hint = if repl.completion_ui.path_feedback.is_active() {
@@ -409,104 +433,33 @@ pub fn print_input(
                 .read()
                 .completion_state
                 .path_generation,
-            crate::completion::generators::system::system_command_scan_status(),
+            if repl.completion_ui.path_feedback.uses_scoped_scan() {
+                repl.completion_ui
+                    .integrated_completion
+                    .runtime()
+                    .scoped_path_status()
+            } else {
+                crate::completion::generators::system::system_command_scan_status()
+            },
         )
     } else {
         None
     };
-    if let Some(hint) = input_hint(&input_string) {
-        let ghost_width = ghost_suffix.as_deref().map(display_width).unwrap_or(0);
-        render_hint_if_room(repl, out, hint.text(), ghost_width);
+    if let Some(hint) = input_hint(repl, repl.input.cursor()) {
+        render_hint_if_room(repl, out, hint.text(), hint_extra_width);
     } else if auto_fix.is_none()
         && !ai_pending_now
         && let Some(hint) = path_hint
+        && !input_string.contains('\n')
+        && suffix_rows == 0
     {
-        // Completion/history suffixes are drawn after the cursor is restored;
-        // reserve their cells too. Multiline ghosts own their following rows.
-        let suffix = completion
-            .as_deref()
-            .or(ghost_suffix.as_deref())
-            .unwrap_or("");
-        if !input_string.contains('\n') && !suffix.contains('\n') {
-            render_hint_if_room(repl, out, hint, display_width(suffix));
-        }
-    }
-
-    if ai_pending_now {
-        queue!(out, Print(" ⧗")).ok();
+        render_hint_if_room(repl, out, hint, hint_extra_width);
     }
 
     repl.ai_ui.ai_pending_shown = ai_pending_now;
 
-    let ghost_extra_lines = if let Some(suffix) = ghost_suffix.as_deref() {
-        suffix.chars().filter(|&c| c == '\n').count()
-    } else {
-        0
-    };
-
-    restore_cursor_position(repl, out, ghost_extra_lines);
-
-    if let Some(completion) = completion {
-        let comp_extra_lines = completion.chars().filter(|&c| c == '\n').count();
-        let rest_of_input_extra_lines = repl
-            .input
-            .split_current_pos()
-            .map(|(_, post)| post)
-            .unwrap_or("")
-            .chars()
-            .filter(|&c| c == '\n')
-            .count();
-        let total_extra_lines = comp_extra_lines + rest_of_input_extra_lines;
-
-        repl.input.print_candidates(out, completion);
-        restore_cursor_position(repl, out, total_extra_lines);
-    }
+    restore_cursor_position(out, cursor_pos, columns, drawn_row);
     queue!(out, cursor::Show).ok();
-}
-
-fn apply_cached_analysis(
-    repl: &mut Repl<'_>,
-    completion: &mut Option<String>,
-    completion_full: Option<String>,
-    analysis_completion: Option<String>,
-) {
-    if let Some(suffix) = analysis_completion {
-        *completion = Some(suffix);
-    }
-    // Derive acceptance from the suffix that will actually be displayed,
-    // including cached history when the current history query could not lock.
-    repl.input.completion = completion_full.or_else(|| {
-        completion
-            .as_ref()
-            .map(|suffix| format!("{}{suffix}", repl.input.as_str()))
-    });
-}
-
-fn apply_fresh_analysis(
-    repl: &mut Repl<'_>,
-    completion: &mut Option<String>,
-    analysis: InputAnalysis,
-) {
-    let InputAnalysis {
-        completion_full,
-        completion: analysis_completion,
-        color_ranges,
-        can_execute,
-    } = analysis;
-
-    apply_cached_analysis(
-        repl,
-        completion,
-        completion_full.clone(),
-        analysis_completion.clone(),
-    );
-
-    repl.input.color_ranges = color_ranges;
-    repl.input.can_execute = can_execute;
-    repl.ai_ui.last_analysis_result = Some(CachedInputAnalysis {
-        completion_full,
-        completion: analysis_completion,
-    });
 }
 
 fn merge_history_match_ranges(
@@ -545,7 +498,7 @@ fn merge_history_match_ranges(
     *color_ranges = (!merged.is_empty()).then_some(merged);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum InputHint {
     Expand,
     Analyze,
@@ -560,49 +513,22 @@ impl InputHint {
     }
 }
 
-fn input_hint(input: &str) -> Option<InputHint> {
-    if has_smart_pipe_query(input) || has_generative_query(input) {
+fn input_hint(repl: &Repl<'_>, line_cursor: usize) -> Option<InputHint> {
+    use crate::ai_task_input::{TabAction, tab_action};
+    let input = repl.state.logical_input(repl.input.as_str());
+    let cursor = repl.state.multiline_buffer.chars().count() + line_cursor;
+    if matches!(
+        tab_action(&input, cursor),
+        TabAction::Generate(_) | TabAction::ExpandPipe { .. }
+    ) {
         Some(InputHint::Expand)
-    } else if has_ai_pipe_query(input) {
+    } else if crate::ai_task_input::output_pipe(&input).is_some()
+        && crate::ai_task_input::classify(&input).is_none()
+    {
         Some(InputHint::Analyze)
     } else {
         None
     }
-}
-
-fn has_smart_pipe_query(input: &str) -> bool {
-    input
-        .rfind("|?")
-        .is_some_and(|idx| !input[idx + 2..].trim().is_empty())
-}
-
-fn has_generative_query(input: &str) -> bool {
-    input
-        .trim_start()
-        .strip_prefix("??")
-        .is_some_and(|query| !query.trim().is_empty())
-}
-
-fn has_ai_pipe_query(input: &str) -> bool {
-    let Some(idx) = input.rfind("|!") else {
-        return false;
-    };
-
-    let command = input[..idx].trim();
-    if command.is_empty() {
-        return false;
-    }
-
-    let query_part = input[idx + 2..].trim();
-    let query = if (query_part.starts_with('"') && query_part.ends_with('"')
-        || query_part.starts_with('\'') && query_part.ends_with('\''))
-        && query_part.len() > 1
-    {
-        &query_part[1..query_part.len() - 1]
-    } else {
-        query_part
-    };
-    !query.is_empty()
 }
 
 /// Draw a right-aligned DarkGrey hint when it fits. `ghost_width` is the

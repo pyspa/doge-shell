@@ -1,0 +1,264 @@
+{
+  "command": "rustc",
+  "description": "The Rust compiler",
+  "global_options": [
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Display this message"
+    },
+    {
+      "long": "--cfg",
+      "description": "Configure the compilation environment",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--check-cfg",
+      "description": "Provide list of expected cfgs for checking",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-L",
+      "description": "Add a directory to the library search path",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-l",
+      "description": "Link the given native library",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--emit",
+      "description": "Emit output of the given type (comma-separated)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--print",
+      "description": "Compiler information to print",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "all-target-specs-json",
+          "cfg",
+          "check-cfg",
+          "file-names",
+          "host-tuple",
+          "link-args",
+          "relocation-models",
+          "split-debuginfo",
+          "sysroot",
+          "target-list",
+          "target-spec-json",
+          "tls-models"
+        ]
+      },
+      "multiple": true
+    },
+    {
+      "long": "--crate-type",
+      "description": "Comma-separated list of crate types to emit",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "bin",
+          "lib",
+          "rlib",
+          "dylib",
+          "cdylib",
+          "staticlib",
+          "proc-macro"
+        ]
+      }
+    },
+    {
+      "long": "--crate-name",
+      "description": "Specify the name of the crate being built",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--edition",
+      "description": "Rust edition",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "2015",
+          "2018",
+          "2021",
+          "2024",
+          "future"
+        ]
+      }
+    },
+    {
+      "short": "-g",
+      "description": "Equivalent to -C debuginfo=2"
+    },
+    {
+      "short": "-O",
+      "description": "Equivalent to -C opt-level=3"
+    },
+    {
+      "short": "-o",
+      "description": "Write output to FILENAME",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--out-dir",
+      "description": "Write output to DIR",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      }
+    },
+    {
+      "long": "--explain",
+      "description": "Provide a detailed explanation of an error message",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "long": "--test",
+      "description": "Build a test harness"
+    },
+    {
+      "long": "--target",
+      "description": "Target tuple for which the code is compiled",
+      "takes_value": true,
+      "value_type": {
+        "type": "Dynamic",
+        "data": {
+          "provider": "rustup.target"
+        }
+      }
+    },
+    {
+      "short": "-A",
+      "long": "--allow",
+      "description": "Set lint allowed",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-W",
+      "long": "--warn",
+      "description": "Set lint warned",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--force-warn",
+      "description": "Set lint force-warned",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-D",
+      "long": "--deny",
+      "description": "Set lint denied",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-F",
+      "long": "--forbid",
+      "description": "Set lint forbidden",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--cap-lints",
+      "description": "Cap lints at the given level",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "allow",
+          "warn",
+          "deny",
+          "forbid"
+        ]
+      }
+    },
+    {
+      "short": "-C",
+      "long": "--codegen",
+      "description": "Set a codegen option",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-V",
+      "long": "--version",
+      "description": "Print version info and exit"
+    },
+    {
+      "short": "-v",
+      "long": "--verbose",
+      "description": "Use verbose output"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "input",
+      "description": "Input source file",
+      "required": true,
+      "type": {
+        "type": "File",
+        "data": {
+          "extensions": [
+            ".rs"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -432,6 +432,18 @@ fn an_always_answer_uses_the_same_write_key_as_edit() {
     assert!(p.agent_session_allowlist.contains(&key), "{key}");
 }
 
+#[test]
+fn measure_tree_counts_files_beyond_the_open_directory_limit() {
+    let dir = tempdir().unwrap();
+    // Exceed a 32-descriptor test process limit without changing it for other tests.
+    let leaf = dir.path().join("sub/".repeat(40));
+    std::fs::create_dir_all(&leaf).unwrap();
+    std::fs::write(dir.path().join("SKILL.md"), "demo").unwrap();
+    std::fs::write(leaf.join("notes.md"), "notes").unwrap();
+
+    assert_eq!(measure_tree(dir.path()).unwrap(), (2, 9));
+}
+
 /// A standing "always write this file" must not quietly authorise removing
 /// the skill it belongs to.
 #[test]

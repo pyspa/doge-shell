@@ -5,12 +5,16 @@
 
 mod builtin;
 mod external;
+pub(crate) mod resume;
 
 mod agent_policy;
+mod command_blocks;
+mod command_lookup;
 mod effective_config;
 #[cfg(test)]
 mod effective_config_tests;
 mod process_environment;
+mod saved_entries;
 mod shell_options;
 mod shell_proxy;
 #[cfg(test)]
@@ -84,6 +88,7 @@ fn to_wire_snippet(snippet: crate::snippet::Snippet) -> dsh_types::snippet::Snip
 pub use builtin::jobs::parse_job_spec;
 pub use builtin::reload::format_reload_error;
 pub use builtin::z::parse_z_args;
+pub(crate) use builtin::z::z_history_operand;
 
 #[cfg(test)]
 pub(crate) use builtin::jobs::finalize_background_resume;

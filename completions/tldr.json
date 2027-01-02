@@ -1,0 +1,129 @@
+{
+  "command": "tldr",
+  "description": "Display an example page for a command from the tldr project (Python tldr client)",
+  "global_options": [
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    },
+    {
+      "short": "-v",
+      "long": "--version",
+      "description": "Show program's version number and exit"
+    },
+    {
+      "long": "--search",
+      "description": "Search for a specific command from a query",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-u",
+      "long": "--update",
+      "description": "Update the local cache of pages and exit"
+    },
+    {
+      "long": "--update-cache",
+      "description": "Update the local cache of pages and exit"
+    },
+    {
+      "short": "-k",
+      "long": "--clear-cache",
+      "description": "Delete the local cache of pages and exit"
+    },
+    {
+      "short": "-p",
+      "long": "--platform",
+      "description": "Override the operating system",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "android",
+          "freebsd",
+          "linux",
+          "netbsd",
+          "openbsd",
+          "osx",
+          "sunos",
+          "windows",
+          "common"
+        ]
+      }
+    },
+    {
+      "short": "-l",
+      "long": "--list",
+      "description": "List all available commands for the operating system"
+    },
+    {
+      "short": "-s",
+      "long": "--source",
+      "description": "Override the default page source",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-c",
+      "long": "--color",
+      "description": "Override color stripping"
+    },
+    {
+      "short": "-r",
+      "long": "--render",
+      "description": "Render local markdown files"
+    },
+    {
+      "short": "-L",
+      "long": "--language",
+      "description": "Override the default language",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-m",
+      "long": "--markdown",
+      "description": "Just print the plain page file"
+    },
+    {
+      "long": "--short-options",
+      "description": "Display shortform options over longform"
+    },
+    {
+      "long": "--long-options",
+      "description": "Display longform options over shortform"
+    },
+    {
+      "long": "--print-completion",
+      "description": "Print shell completion script",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": [
+          "bash",
+          "zsh",
+          "tcsh",
+          "fish",
+          "powershell"
+        ]
+      }
+    }
+  ],
+  "arguments": [
+    {
+      "name": "command",
+      "description": "Command to look up",
+      "required": true,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

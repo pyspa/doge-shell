@@ -13,6 +13,7 @@
     },
     {
       "short": "-C",
+      "inherit": false,
       "description": "Run as if git was started in <path>",
       "takes_value": true,
       "value_type": {
@@ -22,6 +23,7 @@
     },
     {
       "short": "-c",
+      "inherit": false,
       "description": "Pass a configuration parameter to command",
       "takes_value": true,
       "value_type": {
@@ -64,15 +66,31 @@
     },
     {
       "long": "--git-dir",
+      "inherit": false,
+      "takes_value": true,
+      "value_type": { "type": "File", "data": { "extensions": [".git"] } },
       "description": "Set the path to the repository"
     },
     {
       "long": "--work-tree",
+      "inherit": false,
+      "takes_value": true,
+      "value_type": { "type": "Directory" },
       "description": "Set the path to the working tree"
     },
     {
       "long": "--namespace",
+      "inherit": false,
+      "takes_value": true,
+      "value_type": { "type": "String" },
       "description": "Set the git namespace"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "alias",
+      "description": "Git alias",
+      "type": { "type": "Dynamic", "data": { "provider": "git.alias" } }
     }
   ],
   "subcommands": [
@@ -80,6 +98,20 @@
       "name": "commit",
       "description": "Record changes to the repository",
       "options": [
+        {
+          "short": "-C",
+          "long": "--reuse-message",
+          "description": "Reuse the message and authorship of a commit",
+          "takes_value": true,
+          "value_type": { "type": "Dynamic", "data": { "provider": "git.revision", "scope": "project" } }
+        },
+        {
+          "short": "-c",
+          "long": "--reedit-message",
+          "description": "Edit the message of a previous commit",
+          "takes_value": true,
+          "value_type": { "type": "Dynamic", "data": { "provider": "git.revision", "scope": "project" } }
+        },
         {
           "short": "-a",
           "long": "--all",
@@ -264,9 +296,76 @@
     {
       "name": "switch",
       "description": "Switch branches",
+      "options": [
+        {
+          "short": "-f",
+          "long": "--force",
+          "description": "Discard local changes when switching branches"
+        },
+        {
+          "short": "-q",
+          "long": "--quiet",
+          "description": "Suppress feedback messages"
+        },
+        {
+          "long": "--conflict",
+          "description": "Choose a merge conflict style",
+          "takes_value": true,
+          "value_type": { "type": "Choice", "data": ["merge", "diff3", "zdiff3"] }
+        },
+        {
+          "short": "-m",
+          "long": "--merge",
+          "description": "Perform a three-way merge when switching branches"
+        },
+        {
+          "short": "-t",
+          "long": "--track",
+          "description": "Set up upstream tracking",
+          "takes_value": true,
+          "value_attached_only": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--no-track",
+          "description": "Do not set up upstream tracking"
+        },
+        {
+          "long": "--orphan",
+          "description": "Create a new orphan branch",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-d",
+          "long": "--detach",
+          "multiple": true,
+          "description": "Switch to a commit for inspection"
+        },
+        {
+          "long": "--no-detach",
+          "multiple": true,
+          "description": "Cancel an earlier --detach and switch to a branch"
+        },
+        {
+          "short": "-c",
+          "long": "--create",
+          "description": "Create and switch to a new branch",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-C",
+          "long": "--force-create",
+          "description": "Create or reset a branch and switch to it",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        }
+      ],
       "arguments": [
         {
           "name": "branch",
+          "stop_after": true,
           "description": "Branch to switch to",
           "type": {
             "type": "Dynamic",
@@ -281,6 +380,89 @@
     {
       "name": "checkout",
       "description": "Switch branches or restore working tree files",
+      "options": [
+        {
+          "short": "-U",
+          "long": "--unified",
+          "description": "Number of context lines in patch mode",
+          "takes_value": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "long": "--inter-hunk-context",
+          "description": "Lines of context between hunks",
+          "takes_value": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "long": "--pathspec-from-file",
+          "description": "Read pathspecs from a file",
+          "takes_value": true,
+          "value_type": { "type": "File", "data": {} }
+        },
+        {
+          "short": "-b",
+          "description": "Create and check out a new branch",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-B",
+          "description": "Create or reset a branch and check it out",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-f",
+          "long": "--force",
+          "description": "Discard local changes when switching branches"
+        },
+        {
+          "short": "-q",
+          "long": "--quiet",
+          "description": "Suppress feedback messages"
+        },
+        {
+          "long": "--conflict",
+          "description": "Choose a merge conflict style",
+          "takes_value": true,
+          "value_type": { "type": "Choice", "data": ["merge", "diff3", "zdiff3"] }
+        },
+        {
+          "short": "-m",
+          "long": "--merge",
+          "description": "Perform a three-way merge when switching branches"
+        },
+        {
+          "short": "-t",
+          "long": "--track",
+          "description": "Set up upstream tracking",
+          "takes_value": true,
+          "value_attached_only": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--no-track",
+          "description": "Do not set up upstream tracking"
+        },
+        {
+          "long": "--orphan",
+          "description": "Create a new orphan branch",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-d",
+          "long": "--detach",
+          "multiple": true,
+          "description": "Check out a commit for inspection"
+        },
+        {
+          "long": "--no-detach",
+          "multiple": true,
+          "description": "Cancel an earlier --detach and allow branch or path checkout"
+        }
+      ],
       "arguments": [
         {
           "name": "branch_or_file",
@@ -921,6 +1103,20 @@
     {
       "name": "log",
       "description": "Show commit logs",
+      "options": [
+        {
+          "short": "-C",
+          "long": "--find-copies",
+          "description": "Detect copies, optionally specifying a similarity threshold",
+          "takes_value": true,
+          "value_attached_only": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "short": "-c",
+          "description": "Show a combined diff for merge commits"
+        }
+      ],
       "arguments": [
         {
           "name": "revision",
@@ -940,6 +1136,24 @@
     {
       "name": "diff",
       "description": "Show changes between commits, commit and working tree, etc",
+      "options": [
+        {
+          "long": "--no-index",
+          "description": "Compare two paths on disk"
+        },
+        {
+          "short": "-C",
+          "long": "--find-copies",
+          "description": "Detect copies, optionally specifying a similarity threshold",
+          "takes_value": true,
+          "value_attached_only": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "short": "-c",
+          "description": "Show a combined diff for merge commits"
+        }
+      ],
       "arguments": [
         {
           "name": "revision",
@@ -959,6 +1173,20 @@
     {
       "name": "show",
       "description": "Show various types of objects",
+      "options": [
+        {
+          "short": "-C",
+          "long": "--find-copies",
+          "description": "Detect copies, optionally specifying a similarity threshold",
+          "takes_value": true,
+          "value_attached_only": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "short": "-c",
+          "description": "Show a combined diff for merge commits"
+        }
+      ],
       "arguments": [
         {
           "name": "object",
@@ -978,6 +1206,28 @@
     {
       "name": "reset",
       "description": "Reset current HEAD to the specified state",
+      "options": [
+        {
+          "long": "--soft",
+          "description": "Move HEAD and leave the index and working tree unchanged"
+        },
+        {
+          "long": "--mixed",
+          "description": "Reset the index and leave the working tree unchanged"
+        },
+        {
+          "long": "--hard",
+          "description": "Reset the index and working tree, discarding tracked changes"
+        },
+        {
+          "long": "--merge",
+          "description": "Reset the index and preserve unstaged changes where possible"
+        },
+        {
+          "long": "--keep",
+          "description": "Abort if the reset would overwrite local changes"
+        }
+      ],
       "arguments": [
         {
           "name": "commit",
@@ -998,6 +1248,15 @@
       "name": "branch",
       "description": "List, create, or delete branches",
       "options": [
+        {
+          "short": "-c",
+          "long": "--copy",
+          "description": "Copy a branch and its configuration and reflog"
+        },
+        {
+          "short": "-C",
+          "description": "Copy a branch even if the target exists"
+        },
         {
           "short": "-d",
           "long": "--delete",
@@ -1406,12 +1665,14 @@
           ]
         },
         {
+          "aliases": ["rm"],
           "name": "remove",
           "description": "Remove a remote",
           "arguments": [
             {
               "name": "name",
               "description": "Remote to remove",
+              "stop_after": true,
               "type": {
                 "type": "Dynamic",
                 "data": {
@@ -1444,12 +1705,14 @@
           ]
         },
         {
+          "options": [{ "short": "-n", "description": "Use cached information" }],
           "name": "show",
           "description": "Show information about remotes",
           "arguments": [
             {
               "name": "remote",
               "description": "Remote to show",
+              "multiple": true,
               "type": {
                 "type": "Dynamic",
                 "data": {
@@ -1467,6 +1730,7 @@
             {
               "name": "remote",
               "description": "Remote to show the URL for",
+              "stop_after": true,
               "type": {
                 "type": "Dynamic",
                 "data": {
@@ -1509,13 +1773,153 @@
       "description": "Clone a repository into a new directory",
       "options": [
         {
+          "short": "-c",
+          "long": "--config",
+          "description": "Set a configuration variable in the new repository",
+          "takes_value": true,
+          "multiple": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-q",
+          "long": "--quiet",
+          "description": "Suppress progress reporting"
+        },
+        {
+          "short": "-v",
+          "long": "--verbose",
+          "description": "Show detailed progress"
+        },
+        {
+          "short": "-n",
+          "long": "--no-checkout",
+          "description": "Skip the initial checkout"
+        },
+        {
+          "short": "-s",
+          "long": "--shared",
+          "description": "Share objects with the source repository"
+        },
+        {
+          "short": "-l",
+          "long": "--local",
+          "description": "Use local cloning optimizations"
+        },
+        {
+          "long": "--server-option",
+          "description": "Send an option to the server",
+          "multiple": true,
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--bundle-uri",
+          "description": "Fetch a bundle before cloning",
+          "takes_value": true,
+          "value_type": { "type": "Url" }
+        },
+        {
+          "long": "--revision",
+          "description": "Clone a single revision",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--ref-format",
+          "description": "Choose the reference storage format",
+          "takes_value": true,
+          "value_type": { "type": "Choice", "data": ["files", "reftable"] }
+        },
+        {
+          "long": "--object-storage-format",
+          "description": "Choose the object storage format",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--ref-storage-format",
+          "description": "Choose the reference storage format",
+          "takes_value": true,
+          "value_type": { "type": "Choice", "data": ["files", "reftable"] }
+        },
+        {
+          "short": "-o",
+          "long": "--origin",
+          "description": "Name the remote",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-u",
+          "long": "--upload-pack",
+          "description": "Use the specified upload-pack on the remote",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "short": "-j",
+          "long": "--jobs",
+          "description": "Number of parallel submodule fetches",
+          "takes_value": true,
+          "value_type": { "type": "Number" }
+        },
+        {
+          "long": "--filter",
+          "description": "Limit the objects fetched by a partial clone",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--reference",
+          "description": "Borrow objects from a local repository",
+          "takes_value": true,
+          "multiple": true,
+          "value_type": { "type": "Directory" }
+        },
+        {
+          "long": "--reference-if-able",
+          "description": "Borrow objects if the local repository exists",
+          "takes_value": true,
+          "multiple": true,
+          "value_type": { "type": "Directory" }
+        },
+        {
+          "long": "--separate-git-dir",
+          "description": "Store the Git directory at this path",
+          "takes_value": true,
+          "value_type": { "type": "Directory" }
+        },
+        {
+          "long": "--template",
+          "description": "Use this directory as a template",
+          "takes_value": true,
+          "value_type": { "type": "Directory" }
+        },
+        {
+          "long": "--shallow-since",
+          "description": "Fetch history after this date",
+          "takes_value": true,
+          "value_type": { "type": "String" }
+        },
+        {
+          "long": "--shallow-exclude",
+          "description": "Exclude history reachable from this revision",
+          "takes_value": true,
+          "multiple": true,
+          "value_type": { "type": "String" }
+        },
+        {
           "long": "--depth",
-          "description": "Create shallow clone with specified depth"
+          "description": "Create shallow clone with specified depth",
+          "takes_value": true,
+          "value_type": { "type": "Number" }
         },
         {
           "short": "-b",
           "long": "--branch",
-          "description": "Branch to checkout"
+          "description": "Branch to checkout",
+          "takes_value": true,
+          "value_type": { "type": "String" }
         },
         {
           "long": "--single-branch",
@@ -1533,6 +1937,7 @@
         },
         {
           "name": "directory",
+          "stop_after": true,
           "description": "Directory to clone into",
           "type": {
             "type": "Directory"

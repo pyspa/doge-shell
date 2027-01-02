@@ -35,10 +35,10 @@ fn pipe_to_editor(ctx: &Context, proxy: &mut dyn ShellProxy) -> Result<()> {
 
     result.context("failed to read from stdin")?;
 
-    let content_str = String::from_utf8_lossy(&content);
+    let content_str = std::str::from_utf8(&content).context("input is not valid UTF-8")?;
 
     // 2. Open editor
-    let edited = proxy.open_editor(&content_str, "txt")?;
+    let edited = proxy.open_editor(content_str, "txt")?;
 
     // 3. Write result to stdout (ctx.outfile)
     // Also ensuring we output a newline if one is missing, acting like cat/echo
@@ -71,7 +71,32 @@ mod tests {
     use std::os::fd::AsRawFd;
 
     #[test]
+    fn invalid_text_fails_before_opening_the_editor() -> Result<()> {
+        let (read_in, write_in) = pipe()?;
+        File::from(write_in).write_all(b"bad\xff\n")?;
+        let pid = nix::unistd::getpid();
+        let mut ctx = Context::new_safe(pid, pid, false);
+        ctx.infile = read_in.as_raw_fd();
+        let mut proxy = TestShellProxy::default();
+        let error = pipe_to_editor(&ctx, &mut proxy).unwrap_err();
+        assert!(error.to_string().contains("UTF-8"));
+        assert!(proxy.open_editor_calls.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn test_eview_pipe() -> Result<()> {
+        for (edited, expected) in [
+            ("edited content", "edited content\n"),
+            ("abc\n\n\n", "abc\n\n\n"),
+            ("", "\n"),
+        ] {
+            check_eview(edited, expected)?;
+        }
+        Ok(())
+    }
+
+    fn check_eview(edited: &str, expected: &str) -> Result<()> {
         // Setup input pipe
         let (read_in, write_in) = pipe()?;
 
@@ -90,7 +115,7 @@ mod tests {
 
         // Setup proxy
         let mut proxy = TestShellProxy {
-            open_editor_response: Some("edited content".to_string()),
+            open_editor_response: Some(edited.to_string()),
             ..TestShellProxy::default()
         };
 
@@ -111,7 +136,7 @@ mod tests {
         let mut output_content = String::new();
         output_reader.read_to_string(&mut output_content)?;
 
-        assert_eq!(output_content, "edited content\n");
+        assert_eq!(output_content, expected);
 
         Ok(())
     }

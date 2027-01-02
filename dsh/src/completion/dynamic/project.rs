@@ -10,7 +10,7 @@ use super::{
     archive_file_candidates, canonicalize_path, dedup_sorted, format_ssh_host_candidate_text,
     format_task_description, load_man_page_names, load_ssh_hosts, man_page_roots, matches_prefix,
     run_command_lines, selected_tar_archive, selected_unzip_archive, shell_state_candidates,
-    ssh_config_scope, tar_reads_archive,
+    ssh_config_scope,
 };
 use crate::completion::parser::{CompletionContext, ParsedCommandLine};
 use dsh_builtin::task;
@@ -75,7 +75,7 @@ pub(super) fn collect(
             parsed_command_line.command.as_str(),
             request.cache_policy,
         ),
-        "shell.abbr" => collector.collect_shell_abbr_candidates(current_token),
+        "shell.abbr" => collector.collect_shell_abbr_candidates(parsed_command_line),
         "shell.alias" => collector.collect_shell_alias_candidates(current_token),
         "shell.env_var" => collector.collect_shell_env_var_candidates(current_token),
         // Live shell-owned state is supplied by the integrated engine.
@@ -154,11 +154,12 @@ impl DynamicCompletionProvider {
             }
         };
 
+        let source = task_source(parsed_command_line);
         tasks
             .into_iter()
             .filter(|task| sources.contains(&task.source.as_str()))
             .filter_map(|task| {
-                let text = candidate_text_for_task(&task, candidate_text);
+                let text = task_text(&task, candidate_text, source)?;
                 matches_prefix(current_token, &text).then_some((task, text))
             })
             .map(|(task, text)| EnhancedCandidate {
@@ -190,11 +191,24 @@ impl DynamicCompletionProvider {
             }
         };
 
+        let source = task_source(parsed_command_line);
         tasks
             .into_iter()
-            .filter(|task| matches_prefix(current_token, &task.name))
-            .map(|task| EnhancedCandidate {
-                text: task.name,
+            .filter_map(|task| {
+                let text = if parsed_command_line.command == "pm"
+                    && parsed_command_line
+                        .subcommand_path
+                        .first()
+                        .is_some_and(|s| s == "verify")
+                {
+                    task.id.clone()
+                } else {
+                    task_text(&task, ProjectTaskCandidateText::Name, source)?
+                };
+                matches_prefix(current_token, &text).then_some((task, text))
+            })
+            .map(|(task, text)| EnhancedCandidate {
+                text,
                 description: Some(format_task_description(&task.source, &task.command)),
                 candidate_type: CandidateType::Argument,
                 priority: 90,
@@ -212,16 +226,31 @@ impl DynamicCompletionProvider {
             .collect::<Vec<_>>();
         shell_state_candidates(values, current_token, "shell alias")
     }
-    fn collect_shell_abbr_candidates(&self, current_token: &str) -> Vec<EnhancedCandidate> {
-        let values = self
-            .environment
-            .read()
-            .variable_state
-            .abbreviations
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        shell_state_candidates(values, current_token, "shell abbreviation")
+    fn collect_shell_abbr_candidates(&self, parsed: &ParsedCommandLine) -> Vec<EnhancedCandidate> {
+        use crate::completion::context::abbr::{AbbrOperand, abbr_operand, abbr_query};
+        let env = self.environment.read();
+        let vars = &env.variable_state;
+        let definitions = match abbr_operand(parsed) {
+            Some(AbbrOperand::Name(Some(command))) => vars.command_abbreviations.get(&command),
+            Some(
+                AbbrOperand::Name(None)
+                | AbbrOperand::Options {
+                    global_names: true, ..
+                },
+            ) => Some(&vars.abbreviations),
+            _ if parsed.command != "abbr" => Some(&vars.abbreviations),
+            _ => None,
+        };
+        let values = definitions
+            .into_iter()
+            .flat_map(|map| map.keys().cloned())
+            .collect();
+        let query = if parsed.command == "abbr" {
+            abbr_query(parsed)
+        } else {
+            parsed.completion_query()
+        };
+        shell_state_candidates(values, &query, "shell abbreviation")
     }
     fn collect_shell_env_var_candidates(&self, current_token: &str) -> Vec<EnhancedCandidate> {
         let values = self
@@ -314,9 +343,7 @@ impl DynamicCompletionProvider {
     ) -> Vec<EnhancedCandidate> {
         let command_name = parsed_command_line.command.as_str();
         let archive = match command_name {
-            "tar" if tar_reads_archive(parsed_command_line) => {
-                selected_tar_archive(parsed_command_line, current_dir)
-            }
+            "tar" => selected_tar_archive(parsed_command_line, current_dir),
             "unzip" => selected_unzip_archive(parsed_command_line, current_dir),
             _ => None,
         };
@@ -375,7 +402,7 @@ pub(super) fn completion_config(
         "turbo" => Some(TURBO_PROJECT_TASK_SOURCES),
         "nx" => Some(NX_PROJECT_TASK_SOURCES),
         "mise" => Some(MISE_PROJECT_TASK_SOURCES),
-        "task" => Some(TASKFILE_PROJECT_TASK_SOURCES),
+        "task" => Some(&["taskfile", "go"][..]),
         "just" => Some(JUST_PROJECT_TASK_SOURCES),
         "make" => Some(MAKE_PROJECT_TASK_SOURCES),
         "gradle" | "gradlew" => Some(GRADLE_PROJECT_TASK_SOURCES),
@@ -409,11 +436,39 @@ fn candidate_text_for_scope(scope: Option<&str>) -> ProjectTaskCandidateText {
     }
 }
 
+fn task_source(parsed: &ParsedCommandLine) -> Option<&str> {
+    if parsed.command != "task" {
+        return None;
+    }
+    let mut args = parsed.raw_args.iter().map(String::as_str);
+    let mut source = None;
+    while let Some(arg) = args.next() {
+        match arg {
+            "--" => break,
+            "-s" | "--source" => source = args.next(),
+            _ => {}
+        }
+    }
+    source
+}
+
+fn task_text(
+    task: &task::TaskInfo,
+    mode: ProjectTaskCandidateText,
+    source: Option<&str>,
+) -> Option<String> {
+    match source {
+        Some(source) => (task.source == source).then(|| task.name.clone()),
+        None => Some(candidate_text_for_task(task, mode)),
+    }
+}
+
 pub(super) fn candidate_text_for_task(
     task: &task::TaskInfo,
     candidate_text: ProjectTaskCandidateText,
 ) -> String {
     match candidate_text {
+        ProjectTaskCandidateText::Name if task.source == "go" => task.id.clone(),
         ProjectTaskCandidateText::Name => task.name.clone(),
         ProjectTaskCandidateText::NxRunArgument => task
             .command

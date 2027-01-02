@@ -1,8 +1,9 @@
+//! Discover project tasks and route requests to listing, selection or execution.
+
 use super::ShellProxy;
 use crate::project_context;
 use anyhow::Result;
 use dsh_types::{Context, ExitStatus};
-use regex::Regex;
 use serde::Serialize;
 use skim::prelude::*;
 use std::borrow::Cow;
@@ -18,6 +19,7 @@ mod capture;
 mod detect;
 mod providers;
 pub mod runtime;
+pub mod verification;
 use detect::detect_tasks_in_dir;
 #[cfg(test)]
 use detect::parse_gradle_task_names;
@@ -142,8 +144,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     };
 
     if opts.help {
-        let _ = ctx.write_stdout(help_text());
-        return ExitStatus::ExitedWith(0);
+        return write_output(ctx, help_text().trim_end());
     }
 
     let tasks = match detect_tasks(proxy, opts.source.as_deref()) {
@@ -154,13 +155,16 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         }
     };
 
-    if tasks.is_empty() {
-        let _ = ctx.write_stdout(if opts.json {
-            "[]"
-        } else {
-            "No tasks detected in current directory.\n"
-        });
-        return ExitStatus::ExitedWith(0);
+    // Named runs must reach the same not-found path even with no candidates.
+    if tasks.is_empty() && (opts.target.is_none() || opts.list) {
+        return write_output(
+            ctx,
+            if opts.json {
+                "[]"
+            } else {
+                "No tasks detected in current directory."
+            },
+        );
     }
 
     if opts.list || opts.json {
@@ -201,17 +205,19 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     let filtered = filtered_tasks(&tasks, opts.source.as_deref(), None);
     if filtered.is_empty() {
         if let Some(source) = opts.source {
-            let _ = ctx.write_stdout(&format!("No tasks detected for source '{source}'."));
-        } else {
-            let _ = ctx.write_stdout("No tasks detected in current directory.");
+            return write_output(ctx, &format!("No tasks detected for source '{source}'."));
         }
-        return ExitStatus::ExitedWith(0);
+        return write_output(ctx, "No tasks detected in current directory.");
     }
 
     if !ctx.interactive {
-        let _ = ctx.write_stdout(
+        let status = write_output(
+            ctx,
             "Non-interactive mode; listing tasks. Use `task <source>:<name>` to run one.",
         );
+        if status != ExitStatus::ExitedWith(0) {
+            return status;
+        }
         return print_tasks(ctx, &filtered, false);
     }
 
@@ -242,18 +248,10 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         .unwrap_or_default();
 
     if let Some(item) = selected.first() {
-        // Downcast back to Task - but SkimItem logic handles output()
-        let command = item.output().to_string();
-        // Print what we run
-        let _ = ctx.write_stdout(&format!("Running: {}", command));
-
-        match crate::dispatch_shell_command(ctx, proxy, command) {
-            Ok(_) => ExitStatus::ExitedWith(0),
-            Err(e) => {
-                let _ = ctx.write_stderr(&format!("Execution failed: {}", e));
-                ExitStatus::ExitedWith(1)
-            }
-        }
+        let Some(task) = item.as_ref().as_any().downcast_ref::<Task>() else {
+            return ExitStatus::ExitedWith(1);
+        };
+        execute_task(ctx, task, &opts.forward_args, proxy)
     } else {
         ExitStatus::ExitedWith(0)
     }
@@ -405,14 +403,15 @@ fn select_task<'a>(tasks: &'a [Task], source: Option<&str>, target: &str) -> Tas
     }
 }
 
+fn write_output(ctx: &Context, text: &str) -> ExitStatus {
+    crate::text::output_status(ctx, "task", ctx.write_stdout(text))
+}
+
 fn print_tasks(ctx: &Context, tasks: &[&Task], json: bool) -> ExitStatus {
     if json {
         let rows: Vec<Task> = tasks.iter().map(|task| (*task).clone()).collect();
         match serde_json::to_string_pretty(&rows) {
-            Ok(output) => {
-                let _ = ctx.write_stdout(&output);
-                return ExitStatus::ExitedWith(0);
-            }
+            Ok(output) => return write_output(ctx, &output),
             Err(err) => {
                 let _ = ctx.write_stderr(&format!("task: failed to serialize tasks: {err}"));
                 return ExitStatus::ExitedWith(1);
@@ -421,14 +420,17 @@ fn print_tasks(ctx: &Context, tasks: &[&Task], json: bool) -> ExitStatus {
     }
 
     if tasks.is_empty() {
-        let _ = ctx.write_stdout("No tasks matched.");
-        return ExitStatus::ExitedWith(0);
+        return write_output(ctx, "No tasks matched.");
     }
 
     let rows: Vec<Task> = tasks.iter().map(|task| (*task).clone()).collect();
-    let _ = ctx.write_stdout(&Table::new(rows).to_string());
-    ExitStatus::ExitedWith(0)
+    write_output(ctx, &Table::new(rows).to_string())
 }
+
+/// A completed child, distinct from a failure to launch the interpreter.
+#[derive(Debug, thiserror::Error)]
+#[error("Command exited with status: {0}")]
+pub struct ChildExit(pub std::process::ExitStatus);
 
 fn execute_task(
     ctx: &Context,
@@ -441,8 +443,14 @@ fn execute_task(
         "Running [{}] {} -> {}",
         task.source, task.name, command
     ));
+    let pending = verification::start(proxy, task, forward_args);
     match crate::dispatch_shell_command(ctx, proxy, command) {
-        Ok(_) => ExitStatus::ExitedWith(0),
+        Ok(status) => {
+            if let (Some(run), ExitStatus::ExitedWith(code)) = (pending, &status) {
+                run.finish(*code);
+            }
+            status
+        }
         Err(e) => {
             let _ = ctx.write_stderr(&format!("Execution failed: {}", e));
             ExitStatus::ExitedWith(1)
@@ -451,6 +459,10 @@ fn execute_task(
 }
 
 fn task_execution_command(task: &Task, forward_args: &[String]) -> String {
+    let forward_args = match forward_args {
+        [sep, rest @ ..] if task.source == "npm" && sep == "--" => rest,
+        args => args,
+    };
     let args = forward_args
         .iter()
         .map(|arg| shell_quote(arg))
@@ -458,6 +470,8 @@ fn task_execution_command(task: &Task, forward_args: &[String]) -> String {
         .join(" ");
     let command = if args.is_empty() {
         task.command.clone()
+    } else if task.source == "go" {
+        format!("go {} {args} ./...", task.name)
     } else if task.source == "npm" {
         format!("{} -- {args}", task.command)
     } else {
@@ -471,9 +485,10 @@ fn task_execution_command(task: &Task, forward_args: &[String]) -> String {
 }
 
 fn shell_quote(value: &str) -> String {
-    if value
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | ':'))
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | ':'))
     {
         value.to_string()
     } else {
@@ -607,9 +622,6 @@ fn command_output_worker(
         .spawn()?;
     capture::collect(child, timeout)
 }
-
-static JSONC_COMMENT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)//[^\n]*|/\*.*?\*/").expect("Invalid JSONC comment regex"));
 
 #[cfg(test)]
 mod tests;

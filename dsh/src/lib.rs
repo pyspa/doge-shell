@@ -55,6 +55,7 @@ pub mod safety;
 pub mod secrets;
 pub mod shell;
 pub mod snippet;
+mod stream_mask;
 mod subcommands;
 pub mod suggestion;
 pub mod terminal;
@@ -156,25 +157,107 @@ impl std::fmt::Display for ShellExit {
 impl std::error::Error for ShellExit {}
 
 pub fn lib_main() -> ExitCode {
-    let background_worker = std::env::args_os().any(|arg| arg == "--__dsh-background-worker");
-    if !background_worker && let Err(err) = init_tracing() {
+    use clap::Parser;
+    let cli = cli::Cli::parse();
+    // The syntax checker needs neither a writable log directory nor a runtime.
+    if let Some(file) = &cli.check {
+        return run_modes::check_input(file, cli.command.as_deref());
+    }
+    let background_worker = cli.background_worker;
+    if !background_worker
+        && !cli.private
+        && let Err(err) = init_tracing()
+    {
         eprintln!("Failed to initialize tracing: {err}");
         return ExitCode::FAILURE;
     }
 
-    // Set up panic handler
-    if background_worker {
-        std::panic::set_hook(Box::new(|_| eprintln!("background worker failed")));
-    } else {
-        setup_panic_handler();
-    }
+    install_panic_hook(background_worker, cli.private);
 
-    let rt = match tokio::runtime::Runtime::new() {
+    let invocation = run_modes::Invocation::from_cli(cli);
+    let rt = match bootstrap::build_runtime(invocation.interactive_input) {
         Ok(rt) => rt,
         Err(err) => {
             eprintln!("Failed to create Tokio runtime: {err}");
             return ExitCode::FAILURE;
         }
     };
-    rt.block_on(run_shell())
+    rt.block_on(run_modes::run_with_cli(invocation))
+}
+
+fn install_panic_hook(background_worker: bool, private: bool) {
+    if background_worker {
+        std::panic::set_hook(Box::new(|_| {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr().lock(), "background worker failed");
+        }));
+    } else if private {
+        std::panic::set_hook(Box::new(|_| {
+            use std::io::Write;
+            let _ = crossterm::terminal::disable_raw_mode();
+            let _ = writeln!(std::io::stderr().lock(), "dogesh: panic in private mode");
+        }));
+    } else {
+        setup_panic_handler();
+    }
+}
+
+#[cfg(test)]
+mod panic_tests {
+    use super::install_panic_hook;
+    #[test]
+    fn stability_panic_hooks() {
+        use std::process::{Command, Stdio};
+        const CHILD: &str = "DOGESH_TEST_PANIC_CHILD";
+        if let Ok(mode) = std::env::var(CHILD) {
+            install_panic_hook(mode == "worker", mode == "private");
+            assert!(std::thread::spawn(|| panic!("hook probe")).join().is_err());
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        for mode in ["worker", "private", "shell"] {
+            for broken in [true, false] {
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.args([
+                    "--exact",
+                    "panic_tests::stability_panic_hooks",
+                    "--nocapture",
+                ])
+                .current_dir(root.path())
+                .env(CHILD, mode)
+                .env("HOME", root.path())
+                .env("XDG_STATE_HOME", root.path())
+                .stdin(Stdio::null());
+                if broken {
+                    let (r, w) = std::io::pipe().unwrap();
+                    drop(r);
+                    cmd.stderr(Stdio::from(w));
+                }
+                let child = cmd.output().unwrap();
+                if mode == "private" {
+                    assert!(!root.path().join("dogesh/panic.log").exists());
+                    assert!(!root.path().join("dogesh/debug.log").exists());
+                }
+                assert!(
+                    child.status.success(),
+                    "{mode} broken={broken}: {:?}",
+                    child.status
+                );
+                if !broken {
+                    let message = String::from_utf8_lossy(&child.stderr);
+                    if mode == "worker" {
+                        assert_eq!(message, "background worker failed\n");
+                    } else if mode == "private" {
+                        assert_eq!(message, "dogesh: panic in private mode\n");
+                    } else {
+                        assert!(
+                            message.contains(
+                                "=== doge-shell PANIC ===\nMessage: hook probe\nLocation: "
+                            )
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

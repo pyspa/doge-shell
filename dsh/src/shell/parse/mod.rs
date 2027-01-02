@@ -14,25 +14,30 @@
 
 use super::plan::{
     ExecutionPlan, ListExecutionMode, PlannedAndOrList, PlannedAssignment, PlannedCommand,
-    PlannedJob, PlannedLiteral, PlannedRedirect, PlannedRedirectOp, PlannedSubstitution,
-    PlannedSubstitutionKind, PlannedWord, ProcessSubstitutionDirection, QuoteMode, WordPart,
+    PlannedJob, PlannedLiteral, PlannedSubstitution, PlannedSubstitutionKind, PlannedWord,
+    ProcessSubstitutionDirection, QuoteMode, WordPart,
 };
 use super::struct_pipe;
 use crate::environment::Environment;
+use crate::parser::check::SHELL_WHITESPACE;
 use crate::parser::{self, Rule, ShellParser};
-use crate::process::{ListOp, Redirect, SubshellType};
-use anyhow::{Context as _, Result};
-use nix::libc::{STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO};
+use crate::process::{ListOp, SubshellType};
+use anyhow::Result;
 use parking_lot::RwLock;
 use pest::Parser as _;
 use pest::iterators::Pair;
-use std::os::unix::io::RawFd;
 use std::sync::Arc;
 use tracing::{debug, warn};
 
 mod arithmetic;
+mod check;
+pub(crate) use check::{accepts_argument, check_input, paste_advice};
 mod control;
 mod parameter;
+mod redirect;
+
+use redirect::parse_redirect;
+pub(crate) use redirect::planned_to_concrete;
 
 /// Pure parse context: nesting flags only, no shell handle.
 ///
@@ -67,21 +72,34 @@ pub fn parse_execution_plan(
     input: &str,
     environment: Arc<RwLock<Environment>>,
 ) -> Result<ExecutionPlan> {
-    // 1. Validate exactly what the user supplied BEFORE rewriting can discard
-    // an unparsed suffix.
-    validate_complete_commands(input)?;
+    parse_logical_input(&parser::check::join_continued_lines(input), environment)
+}
 
-    // 2. Syntax-time alias rewrite only; runtime expansion happens later.
-    let aliased = parser::rewrite_aliases(input, environment)?;
-    if let std::borrow::Cow::Owned(_) = aliased {
-        validate_complete_commands(aliased.as_ref())?;
-    }
-
-    // 3. Parse the (possibly rewritten) line strictly.
-    if aliased.trim().is_empty() {
+pub(super) fn parse_logical_input(
+    input: &str,
+    environment: Arc<RwLock<Environment>>,
+) -> Result<ExecutionPlan> {
+    if input.trim_matches(SHELL_WHITESPACE).is_empty() {
         return Ok(ExecutionPlan::default());
     }
-    let mut pairs = parse_commands_strict(aliased.as_ref())?;
+    // Validate before rewriting so an alias cannot hide an unparsed suffix.
+    // Cloning the iterator shares pest's tokens and leaves the planner's
+    // cursor untouched when no static command name needs rewriting.
+    let original = parse_commands_strict(input)?;
+    let rewritten =
+        parser::expansion::rewrite_aliases_from_pairs(input, original.clone(), &environment);
+    let joined;
+    let mut pairs = if let Some(alias) = rewritten.as_deref() {
+        // Release the original token buffer before allocating a new one.
+        drop(original);
+        joined = parser::check::join_continued_lines(alias);
+        if joined.trim_matches(SHELL_WHITESPACE).is_empty() {
+            return Ok(ExecutionPlan::default());
+        }
+        parse_commands_strict(&joined)?
+    } else {
+        original
+    };
 
     let mut ctx = ParseContext::new();
     let Some(pair) = pairs.next() else {
@@ -96,9 +114,22 @@ pub fn parse_execution_plan(
 /// `Rule::commands` itself stays tolerant (REPL highlighting and completion
 /// rely on partial parses); only the execution path uses this helper.
 fn parse_commands_strict(input: &str) -> Result<pest::iterators::Pairs<'_, Rule>> {
-    let pairs = ShellParser::parse(Rule::commands, input)
-        .map_err(|e| anyhow::anyhow!("syntax error: {e}"))?;
-
+    // Scan before strict parsing: even a leading redirect can fail to
+    // produce a commands pair. Quoted text, shifts and comments stay data.
+    if input.contains("<<")
+        && ShellParser::parse(Rule::comment_scan, input)
+            .is_ok_and(|pairs| pairs.flatten().any(|p| p.as_rule() == Rule::scan_heredoc))
+    {
+        return Err(super::BatchInputError(
+            "syntax error: unsupported here-document or here-string (<<)".into(),
+        )
+        .into());
+    }
+    let parsed = ShellParser::parse(Rule::commands, input);
+    // A failed or partial parse must not hide a rejected construct from
+    // the stdin reader.
+    control::validate(input, parsed.as_ref().ok().cloned())?;
+    let pairs = parsed.map_err(|e| anyhow::anyhow!("syntax error: {e}"))?;
     let consumed = pairs
         .clone()
         .next()
@@ -109,12 +140,7 @@ fn parse_commands_strict(input: &str) -> Result<pest::iterators::Pairs<'_, Rule>
         anyhow::bail!("syntax error: unexpected input {tail:?}");
     }
 
-    control::validate(pairs.clone())?;
     Ok(pairs)
-}
-
-fn validate_complete_commands(input: &str) -> Result<()> {
-    parse_commands_strict(input).map(|_| ())
 }
 
 /// Parse one `NAME=value` into a planned assignment (pure, no resolution).
@@ -131,116 +157,42 @@ fn parse_assignment(pair: Pair<Rule>, ctx: &ParseContext) -> Result<(String, Pla
     Ok((name, value.unwrap_or_else(PlannedWord::empty)))
 }
 
-/// Build the redirections one `redirect` pair stands for (pure, no resolution).
-fn parse_redirect(pair: Pair<Rule>, ctx: &ParseContext) -> Result<Vec<PlannedRedirect>> {
-    let mut direction = None;
-
-    for inner in pair.into_inner() {
-        match inner.as_rule() {
-            Rule::fd_dup => return parse_fd_dup(inner),
-            Rule::stdout_redirect_direction
-            | Rule::stderr_redirect_direction
-            | Rule::stdouterr_redirect_direction
-            | Rule::stdin_redirect_direction => {
-                direction = inner.into_inner().next().map(|rule| rule.as_rule());
-            }
-            Rule::span => {
-                let target = parse_word(inner, ctx)?;
-                return Ok(match direction {
-                    Some(Rule::stdout_redirect_direction_out) => {
-                        vec![PlannedRedirect {
-                            fd: STDOUT_FILENO,
-                            op: PlannedRedirectOp::WriteFile(target),
-                        }]
-                    }
-                    Some(Rule::stdout_redirect_direction_append) => {
-                        vec![PlannedRedirect {
-                            fd: STDOUT_FILENO,
-                            op: PlannedRedirectOp::AppendFile(target),
-                        }]
-                    }
-                    Some(Rule::stderr_redirect_direction_out) => {
-                        vec![PlannedRedirect {
-                            fd: STDERR_FILENO,
-                            op: PlannedRedirectOp::WriteFile(target),
-                        }]
-                    }
-                    Some(Rule::stderr_redirect_direction_append) => {
-                        vec![PlannedRedirect {
-                            fd: STDERR_FILENO,
-                            op: PlannedRedirectOp::AppendFile(target),
-                        }]
-                    }
-                    Some(Rule::stdouterr_redirect_direction_out) => vec![PlannedRedirect {
-                        fd: STDOUT_FILENO,
-                        op: PlannedRedirectOp::BothWrite(target),
-                    }],
-                    Some(Rule::stdouterr_redirect_direction_append) => vec![PlannedRedirect {
-                        fd: STDOUT_FILENO,
-                        op: PlannedRedirectOp::BothAppend(target),
-                    }],
-                    Some(Rule::stdin_redirect_direction_in) => vec![PlannedRedirect {
-                        fd: STDIN_FILENO,
-                        op: PlannedRedirectOp::ReadFile(target),
-                    }],
-                    _ => Vec::new(),
-                });
-            }
-            _ => {}
-        }
-    }
-
-    Ok(Vec::new())
+/// Parse a complete assignment word without evaluating its value.
+pub(crate) fn plan_assignment_word(input: &str) -> Option<PlannedWord> {
+    plan_assignment(input).map(|(_, value)| value)
 }
 
-/// `2>&1`, `>&2`, `2>&-`.
-fn parse_fd_dup(pair: Pair<Rule>) -> Result<Vec<PlannedRedirect>> {
-    let Some(form) = pair.into_inner().next() else {
-        return Ok(Vec::new());
-    };
-    let default_fd = match form.as_rule() {
-        Rule::fd_dup_in => STDIN_FILENO,
-        _ => STDOUT_FILENO,
-    };
-
-    let mut fd = default_fd;
-    let mut target = None;
-    for inner in form.into_inner() {
-        match inner.as_rule() {
-            Rule::fd_number => fd = parse_fd(inner.as_str())?,
-            Rule::fd_dup_target => target = Some(inner.as_str().to_string()),
-            _ => {}
-        }
+fn plan_assignment(input: &str) -> Option<(String, PlannedWord)> {
+    let assignment = ShellParser::parse(Rule::assignment, input).ok()?.next()?;
+    if assignment.as_span().end() != input.len() {
+        return None;
     }
+    parse_assignment(assignment, &ParseContext::new()).ok()
+}
 
-    let Some(target) = target else {
-        return Ok(Vec::new());
-    };
-    Ok(vec![if target == "-" {
-        PlannedRedirect {
-            fd,
-            op: PlannedRedirectOp::Close,
-        }
+/// Recognize assignment syntax before expanding an export operand. A
+/// variable that merely expands to `NAME=value` remains an ordinary argument.
+pub(super) fn export_assignment(
+    argv: &[String],
+    word: &PlannedWord,
+) -> Option<(String, PlannedWord)> {
+    // assemble_job removes one leading nopty before builtin dispatch.
+    let command_index = usize::from(argv.first().is_some_and(|cmd| cmd == "nopty"));
+    let command_index = command_index + dsh_builtin::command_prefix_len(&argv[command_index..]);
+    if argv.get(command_index).is_some_and(|cmd| cmd == "export") && word.source.contains('=') {
+        plan_assignment(&word.source)
     } else {
-        PlannedRedirect {
-            fd,
-            op: PlannedRedirectOp::DupFrom(parse_fd(&target)?),
-        }
-    }])
-}
-
-fn parse_fd(text: &str) -> Result<RawFd> {
-    text.parse::<RawFd>()
-        .with_context(|| format!("dsh: invalid file descriptor '{text}'"))
-}
-
-/// Convert a concrete planned redirect back for dry assembly.
-pub(crate) fn planned_to_concrete(redirect: &PlannedRedirect, target: String) -> Vec<Redirect> {
-    match &redirect.op {
-        PlannedRedirectOp::DupFrom(from) => vec![Redirect::dup(redirect.fd, *from)],
-        PlannedRedirectOp::Close => vec![Redirect::close(redirect.fd)],
-        _ => redirect.to_concrete(target),
+        None
     }
+}
+
+/// Plan a single complete shell word without evaluating expansions.
+pub(crate) fn plan_source_word(input: &str) -> Option<PlannedWord> {
+    let word = ShellParser::parse(Rule::span, input).ok()?.next()?;
+    if word.as_span().end() != input.len() {
+        return None;
+    }
+    parse_word(word, &ParseContext::new()).ok()
 }
 
 fn empty_command() -> PlannedCommand {
@@ -264,6 +216,8 @@ fn empty_job(source: String, ctx: &ParseContext) -> PlannedJob {
         stages: Vec::new(),
         list_op: ListOp::None,
         capture_output: false,
+        struct_pipe_input: None,
+        pick: None,
         struct_pipe_exprs: Vec::new(),
         subshell,
         pipeline_source: None,
@@ -354,39 +308,28 @@ fn substitution_from_wrapper(
     Ok(out)
 }
 
-fn unquoted_literal(part: Pair<Rule>, first: bool) -> PlannedLiteral {
-    let raw = part.as_str().to_string();
-    let text = parser::get_string(part).unwrap_or_default();
-    PlannedLiteral {
-        text,
-        raw: raw.clone(),
-        quote: QuoteMode::Unquoted,
-        pattern_active: false,
-        brace_active: false,
-        tilde_candidate: first && raw.starts_with('~'),
+/// The entire prefix up to the first unquoted slash (or end of word)
+/// must be in the initial literal. A following quote or expansion cannot
+/// complete it, even if that part evaluates to an empty string.
+fn has_tilde_prefix(initial: &str, word: &str) -> bool {
+    if !initial.starts_with('~') {
+        return false;
     }
-}
-
-fn active_literal(part: Pair<Rule>, first: bool) -> PlannedLiteral {
-    let raw = part.as_str().to_string();
-    let text = parser::get_string(part).unwrap_or_default();
-    PlannedLiteral {
-        text,
-        raw: raw.clone(),
-        quote: QuoteMode::Unquoted,
-        pattern_active: true,
-        brace_active: true,
-        tilde_candidate: first && raw.starts_with('~'),
-    }
+    let prefix = match initial.split_once('/') {
+        Some((prefix, _)) => prefix,
+        None if initial == word => initial,
+        None => return false,
+    };
+    !prefix.contains('\\')
 }
 
 /// One `span` becomes one [`PlannedWord`]; runtime values are never resolved.
 fn parse_word(span: Pair<Rule>, ctx: &ParseContext) -> Result<PlannedWord> {
     let source = span.as_str().to_string();
     let mut parts = Vec::new();
-    let mut first = true;
-    for part in span.into_inner() {
-        parse_word_part(part, ctx, &mut parts, &mut first)?;
+    for (index, part) in span.into_inner().enumerate() {
+        let tilde_candidate = index == 0 && has_tilde_prefix(part.as_str(), &source);
+        parse_word_part(part, ctx, &mut parts, tilde_candidate)?;
     }
     Ok(PlannedWord { source, parts })
 }
@@ -394,17 +337,25 @@ fn parse_word(span: Pair<Rule>, ctx: &ParseContext) -> Result<PlannedWord> {
 /// One top-level `word_part` alternative becomes zero or more `WordPart`s.
 ///
 /// Side-effect-free: only builds plan data, never reads variables or runs
-/// substitutions. `first` tracks the leading-part tilde candidate.
+/// substitutions.
 fn parse_word_part(
     part: Pair<Rule>,
     ctx: &ParseContext,
     parts: &mut Vec<WordPart>,
-    first: &mut bool,
+    tilde_candidate: bool,
 ) -> Result<()> {
     match part.as_rule() {
-        Rule::word => parts.push(WordPart::Literal(unquoted_literal(part, *first))),
-        Rule::glob_word | Rule::brace_word => {
-            parts.push(WordPart::Literal(active_literal(part, *first)));
+        Rule::word | Rule::glob_word | Rule::brace_word => {
+            let active = part.as_rule() != Rule::word;
+            let raw = part.as_str().to_string();
+            parts.push(WordPart::Literal(PlannedLiteral {
+                text: parser::get_string(part).unwrap_or_default(),
+                raw,
+                quote: QuoteMode::Unquoted,
+                pattern_active: active,
+                brace_active: active,
+                tilde_candidate,
+            }));
         }
         Rule::arithmetic_expansion => {
             parts.push(arithmetic::parse_arithmetic_expansion(
@@ -487,13 +438,13 @@ fn parse_word_part(
             }
         }
     }
-    *first = false;
     Ok(())
 }
 
 /// Double-quoted content shared by top-level words and parameter operands.
 ///
 /// Every part carries `QuoteMode::Double`; nested `${...}` stays structured.
+/// Empty quotes yield one empty literal so the word keeps its field.
 pub(super) fn parse_double_quoted_parts(
     d_quoted: Pair<Rule>,
     ctx: &ParseContext,
@@ -516,7 +467,7 @@ pub(super) fn parse_double_quoted_parts(
                 source: inner.as_str().to_string(),
                 quote: QuoteMode::Double,
             }),
-            Rule::parameter_expansion => {
+            Rule::quoted_parameter_expansion => {
                 parts.push(parameter::parse_parameter_expansion(
                     inner,
                     ctx,
@@ -546,6 +497,17 @@ pub(super) fn parse_double_quoted_parts(
                 }));
             }
         }
+    }
+    if parts.is_empty() {
+        // `""` is an explicit empty field, not the absence of a word.
+        parts.push(WordPart::Literal(PlannedLiteral {
+            text: String::new(),
+            raw: String::new(),
+            quote: QuoteMode::Double,
+            pattern_active: false,
+            brace_active: false,
+            tilde_candidate: false,
+        }));
     }
     Ok(parts)
 }
@@ -597,7 +559,7 @@ fn build_commands(ctx: &mut ParseContext, pair: Pair<Rule>) -> Result<ExecutionP
                 Rule::and_or_list => {
                     let mut list = PlannedAndOrList {
                         source: parser::source_without_comments(pair.clone())
-                            .trim()
+                            .trim_matches(SHELL_WHITESPACE)
                             .to_string(),
                         jobs: Vec::new(),
                         execution: ListExecutionMode::Foreground,
@@ -680,7 +642,7 @@ fn build_jobs(ctx: &mut ParseContext, pair: Pair<Rule>, jobs: &mut Vec<PlannedJo
     // A continued pipeline can contain comments inside its source span. Keep
     // ignored quotes/operators out of the later raw-source safety check too.
     let job_str = parser::source_without_comments(pair.clone())
-        .trim()
+        .trim_matches(SHELL_WHITESPACE)
         .to_string();
 
     for inner_pair in pair.into_inner() {
@@ -720,22 +682,41 @@ fn build_jobs(ctx: &mut ParseContext, pair: Pair<Rule>, jobs: &mut Vec<PlannedJo
                 }
             }
             Rule::struct_pipe_command => {
+                if jobs.is_empty() {
+                    let mut job = empty_job(job_str.clone(), ctx);
+                    mark_nested_job(&mut job, ctx);
+                    jobs.push(job);
+                }
+                let job = jobs.last_mut().expect("structured pipeline has a job");
                 for expr_pair in inner_pair.into_inner() {
+                    let expr = expr_pair.as_str();
+                    if !matches!(expr_pair.as_rule(), Rule::struct_pipe_dsl | Rule::lisp_expr) {
+                        continue;
+                    }
+                    // As with other DSL mistakes, fail only this job at runtime.
+                    if job.pick.is_some() {
+                        job.pick = Some(struct_pipe::Pick::Invalid);
+                        continue;
+                    }
+                    let expr = if expr_pair.as_rule() == Rule::struct_pipe_dsl {
+                        let (prefix, pick) = struct_pipe::Pick::split(expr);
+                        job.pick = pick;
+                        prefix
+                    } else {
+                        expr
+                    };
                     let lisp_expr = match expr_pair.as_rule() {
-                        Rule::lisp_expr => expr_pair.as_str().to_string(),
-                        Rule::struct_pipe_dsl => {
-                            struct_pipe::desugar_or_error_call(expr_pair.as_str())
+                        Rule::struct_pipe_dsl if expr.is_empty() => "$_".to_owned(),
+                        Rule::lisp_expr => expr.to_string(),
+                        Rule::struct_pipe_dsl if job.struct_pipe_exprs.is_empty() => {
+                            let (input, lisp) = struct_pipe::plan_first_dsl(expr);
+                            job.struct_pipe_input = input;
+                            lisp
                         }
+                        Rule::struct_pipe_dsl => struct_pipe::desugar_or_error_call(expr),
                         _ => continue,
                     };
-                    if let Some(job) = jobs.last_mut() {
-                        job.struct_pipe_exprs.push(lisp_expr);
-                    } else {
-                        let mut job = empty_job(job_str.clone(), ctx);
-                        mark_nested_job(&mut job, ctx);
-                        job.struct_pipe_exprs.push(lisp_expr);
-                        jobs.push(job);
-                    }
+                    job.struct_pipe_exprs.push(lisp_expr);
                 }
             }
             _ => {
@@ -743,6 +724,23 @@ fn build_jobs(ctx: &mut ParseContext, pair: Pair<Rule>, jobs: &mut Vec<PlannedJo
                     "missing rule {:?} {:?}",
                     inner_pair.as_rule(),
                     inner_pair.as_str()
+                );
+            }
+        }
+    }
+    // Validate here, including nested plans, before executing any prefix.
+    if let Some(job) = jobs.last() {
+        for stage in &job.stages {
+            if stage.group().is_some()
+                && (stage.argv.len() != 1
+                    || !stage.redirects.is_empty()
+                    || !stage.env_overrides.is_empty()
+                    || job.stages.len() != 1
+                    || job.capture_output
+                    || !job.struct_pipe_exprs.is_empty())
+            {
+                anyhow::bail!(
+                    "syntax error: only standalone (list) groups are supported; use $(...) for substitution"
                 );
             }
         }

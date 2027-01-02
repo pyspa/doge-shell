@@ -1,0 +1,15 @@
+{
+  "command": "add_path",
+  "description": "Add paths to the PATH environment variable",
+  "global_options": [],
+  "arguments": [
+    {
+      "name": "directory",
+      "description": "Directory to add to PATH",
+      "required": true,
+      "type": {
+        "type": "Directory"
+      }
+    }
+  ]
+}

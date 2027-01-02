@@ -1,0 +1,20 @@
+{
+  "command": "z",
+  "description": "Jump to frequently used directories (use -i for interactive)",
+  "global_options": [
+    {
+      "short": "-i",
+      "description": "Interactive selection"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "keywords",
+      "description": "Directory query keywords",
+      "multiple": true,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

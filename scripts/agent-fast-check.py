@@ -40,6 +40,8 @@ def validate_schema(value, rule: dict, schema: dict, where: str = "$", depth: in
     if expected_types and not any(type_checks[name](value) for name in expected_types):
         return [f"{where}: expected {expected}"]
     errors = []
+    for branch in rule.get("allOf", []):
+        errors.extend(validate_schema(value, branch, schema, where, depth + 1))
     if "enum" in rule and value not in rule["enum"]:
         errors.append(f"{where}: value is outside enum")
     if isinstance(value, str):
@@ -86,6 +88,12 @@ def completion_errors(path: Path) -> list[str]:
             for item in value:
                 walk(item)
         elif isinstance(value, dict):
+            # Draft-07 cannot single out the last item of a variable-length array.
+            args = value.get("arguments")
+            if isinstance(args, list) and any(
+                isinstance(arg, dict) and arg.get("stop_after") is True for arg in args[:-1]
+            ):
+                errors.append(f"{path}: stop_after requires the last positional argument")
             kind = value.get("type")
             if kind == "Script":
                 errors.append(f"{path}: Script completion is forbidden")

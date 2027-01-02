@@ -1,0 +1,5 @@
+{
+  "command": "magit",
+  "description": "Open Magit status for the current directory",
+  "global_options": []
+}

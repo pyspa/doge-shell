@@ -1,0 +1,149 @@
+{
+  "command": "duckdb",
+  "description": "DuckDB database management system CLI",
+  "global_options": [
+    {
+      "short": "-c",
+      "description": "Run SQL and exit",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-cmd",
+      "description": "Run SQL before reading stdin",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-f",
+      "description": "Run SQL from a file and exit",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "short": "-init",
+      "description": "Run initialization commands from FILE instead of ~/.duckdbrc",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "short": "-readonly",
+      "description": "Open database in read-only mode"
+    },
+    {
+      "short": "-safe",
+      "description": "Enable safe mode"
+    },
+    {
+      "short": "-unsigned",
+      "description": "Allow loading of unsigned extensions"
+    },
+    {
+      "short": "-echo",
+      "description": "Show commands before execution"
+    },
+    {
+      "short": "-bail",
+      "description": "Stop after hitting an error"
+    },
+    {
+      "short": "-header",
+      "description": "Show column headers in list mode"
+    },
+    {
+      "short": "-noheader",
+      "description": "Do not show column headers in list mode"
+    },
+    {
+      "short": "-interactive",
+      "description": "Force interactive I/O"
+    },
+    {
+      "short": "-batch",
+      "description": "Force batch I/O"
+    },
+    {
+      "short": "-no-stdin",
+      "description": "Exit after processing options instead of reading stdin"
+    },
+    {
+      "short": "-separator",
+      "description": "Column separator in list mode",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-newline",
+      "description": "Row separator (newline) in list mode",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-nullvalue",
+      "description": "Text to use for NULL values",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-json",
+      "description": "Output results in JSON format"
+    },
+    {
+      "short": "-csv",
+      "description": "Output results in CSV format"
+    },
+    {
+      "short": "-table",
+      "description": "Output results as ASCII table"
+    },
+    {
+      "short": "-box",
+      "description": "Output results with box-drawing characters (default)"
+    },
+    {
+      "short": "-markdown",
+      "description": "Output results as Markdown table"
+    },
+    {
+      "short": "-line",
+      "description": "Output results in line mode (one value per line)"
+    },
+    {
+      "short": "-version",
+      "description": "Print version and exit"
+    },
+    {
+      "short": "-help",
+      "description": "Display available options"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "database",
+      "description": "Database file to open (in-memory if omitted)",
+      "required": false,
+      "type": {
+        "type": "File",
+        "data": {}
+      }
+    }
+  ]
+}

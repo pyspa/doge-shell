@@ -1,0 +1,5 @@
+{
+  "command": "chat_reset",
+  "description": "Forget the carried AI chat conversation",
+  "global_options": []
+}

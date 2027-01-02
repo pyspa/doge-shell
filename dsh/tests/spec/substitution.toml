@@ -121,3 +121,126 @@ script = "printf '[%s]' \"$(printf 'a\\r\\n')\""
 [case.expect]
 status = 0
 stdout_contains = ["[a\r]"]
+
+[[case]]
+id = "substitution.invalid-utf8-never-selects-replacement-path"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > 'report�.txt'
+echo new > "report$(printf '\377').txt" || echo unexpected
+'''
+
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["command substitution", "invalid UTF-8"]
+files = [{ path = "report�.txt", content_exact = "keep\n" }]
+
+[[case]]
+id = "substitution.nul-argument-rejected-before-truncation"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > report
+printf '%s' "$(printf 'a\000b')" > report
+'''
+
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["command substitution", "NUL"]
+files = [{ path = "report", content_exact = "keep\n" }]
+
+[[case]]
+id = "substitution.nested-error-discards-partial-filename"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > report
+echo new > "$(printf report; echo "$(printf '\377')")"
+'''
+
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["command substitution", "invalid UTF-8"]
+stderr_not_contains = ["internal exec"]
+files = [
+  { path = "report", content_exact = "keep\n" },
+  { path = "report�", exists = false },
+]
+
+[[case]]
+id = "substitution.nested-group-reports-nul-once"
+class = "dogesh"
+mode = "command"
+script = '''
+echo "$(printf stage; (echo "$(printf 'a\000b')"))" > result
+'''
+
+[case.expect]
+status = 1
+stderr_exact = "dsh: command substitution output contains a NUL byte\n"
+files = [{ path = "result", exists = false }]
+
+[[case]]
+id = "substitution.nul-in-pipeline-prevents-all-stages"
+class = "dogesh"
+mode = "command"
+script = '''
+touch started | cat $(printf 'a\000b') > result
+'''
+
+[case.expect]
+status = 1
+stderr_contains = ["command substitution", "NUL"]
+files = [
+  { path = "started", exists = false },
+  { path = "result", exists = false },
+]
+
+[[case]]
+id = "substitution.invalid-assignment-preserves-value-and-status"
+class = "dogesh"
+mode = "interactive"
+script = '''
+X=keep
+X=$(printf '\377')
+echo "AFTER:$?:$X"
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["AFTER:1:keep"]
+stderr_contains = ["command substitution", "invalid UTF-8"]
+
+[[case]]
+id = "substitution.background-failure-reaches-wait"
+class = "dogesh"
+mode = "command"
+script = '''
+echo "$(printf '\377')" > result & wait $!
+echo WAIT:$?
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "WAIT:1\n"
+stderr_exact = "dogesh: command substitution output contains invalid UTF-8\n"
+files = [{ path = "result", exists = false }]
+
+[[case]]
+id = "substitution.valid-replacement-character-is-data"
+class = "dogesh"
+mode = "command"
+script = '''
+echo value > "report$(printf '\357\277\275\n').txt"
+{{TRUE}} || echo "$(printf '\377')"
+cat 'report�.txt'
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "value\n"
+stderr_exact = ""

@@ -32,6 +32,40 @@ fn json_test_options(section: &str) -> DoctorOptions {
 }
 
 #[test]
+fn json_reports_render_non_utf8_paths_as_display_text() {
+    use std::ffi::OsStr;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    // A synthetic cwd exercises the JSON boundary even on filesystems
+    // that can't create such directory entries.
+    let cwd = Path::new(OsStr::from_bytes(b"/project-\xff"));
+    let mut proxy = TestProxy::default();
+    let sink = std::fs::File::create("/dev/null").unwrap();
+    let pid = nix::unistd::getpid();
+    let mut ctx = Context::new_safe(pid, pid, false);
+    ctx.outfile = sink.as_raw_fd();
+    for section in ["project", "safety", "skills"] {
+        let observer = ObservedOutput::shared(8192);
+        ctx.output_observer = Some(observer.clone());
+        let options = json_test_options(section);
+        assert_eq!(
+            print_json_report(&ctx, &mut proxy, cwd, &options),
+            ExitStatus::ExitedWith(0)
+        );
+        let report: serde_json::Value = serde_json::from_str(&observed_stdout(&observer)).unwrap();
+        assert_eq!(report["cwd"], "/project-\u{fffd}");
+        assert_eq!(report["section"], section);
+        if section == "safety" {
+            assert_eq!(
+                report["details"]["envrc"]["path"],
+                "/project-\u{fffd}/.envrc"
+            );
+        }
+    }
+}
+
+#[test]
 fn mask_secret_hides_prefix() {
     assert_eq!(mask_secret(Some("abcdef".to_string())), "***cdef");
     assert_eq!(mask_secret(None), "missing");
@@ -118,6 +152,36 @@ fn show_section_matches_new_aliases() {
     assert!(is_known_section("setup"));
     assert!(is_known_section("fix"));
     assert!(!is_known_section("unknown"));
+}
+
+#[test]
+fn setup_preserves_dangling_config_link_and_does_not_create_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.lisp");
+    let target = dir.path().join("elsewhere");
+    std::os::unix::fs::symlink(&target, &config).unwrap();
+    let (ctx, observer) = observed_context();
+    ensure_config_file(&ctx, &config, true);
+    assert!(!target.exists());
+    assert_eq!(config.read_link().unwrap(), target);
+    assert!(observed_stdout(&observer).contains("warn config"));
+}
+
+#[test]
+fn setup_creates_missing_config_only_on_fix_and_preserves_custom_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("new/config.lisp");
+    let (ctx, _) = observed_context();
+    ensure_config_file(&ctx, &config, false);
+    assert!(!config.exists());
+    ensure_config_file(&ctx, &config, true);
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        default_config_lisp()
+    );
+    std::fs::write(&config, "custom").unwrap();
+    ensure_config_file(&ctx, &config, true);
+    assert_eq!(std::fs::read_to_string(config).unwrap(), "custom");
 }
 
 #[test]
@@ -1166,11 +1230,26 @@ fn seed_last_request() {
     });
 }
 
+#[test]
+fn doctor_ai_prompt_size_keeps_parallel_chat_fixtures_separate() {
+    use crate::chatgpt::footprint;
+
+    seed_last_request();
+    let mut other = footprint::last_request().unwrap();
+    other.iteration = 1;
+    std::thread::spawn(move || {
+        footprint::record_request(other);
+        assert_eq!(footprint::last_request().unwrap().iteration, 1);
+    })
+    .join()
+    .unwrap();
+    assert_eq!(footprint::last_request().unwrap().iteration, 2);
+}
+
 /// `doctor ai --prompt-size` renders offline with no API key: the footprint
 /// section appears alongside the usual `warn api-key` line.
 #[test]
 fn doctor_ai_prompt_size_renders_offline_without_an_api_key() {
-    let _snapshot = crate::chatgpt::footprint::snapshot_test_guard();
     let dir = tempfile::tempdir().unwrap();
     let mut proxy = TestProxy {
         current_dir: dir.path().to_path_buf(),
@@ -1272,7 +1351,6 @@ fn doctor_prompt_size_is_rejected_outside_ai() {
 /// with real numbers - never stringified JSON.
 #[test]
 fn doctor_ai_prompt_size_json_reports_versioned_numbers() {
-    let _snapshot = crate::chatgpt::footprint::snapshot_test_guard();
     let dir = tempfile::tempdir().unwrap();
     for argv in [
         vec![

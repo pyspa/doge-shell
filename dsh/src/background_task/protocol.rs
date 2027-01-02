@@ -26,6 +26,8 @@ pub(super) enum WorkerMessage {
     Complete {
         ok: bool,
         tokens_used: u64,
+        requests: u64,
+        unknown_usage_requests: u64,
     },
 }
 
@@ -54,7 +56,9 @@ impl std::fmt::Debug for WorkerMessage {
                 .debug_struct("Confirm")
                 .field("serial", serial)
                 .finish_non_exhaustive(),
-            Self::Complete { ok, tokens_used } => f
+            Self::Complete {
+                ok, tokens_used, ..
+            } => f
                 .debug_struct("Complete")
                 .field("ok", ok)
                 .field("tokens_used", tokens_used)
@@ -292,7 +296,7 @@ mod tests {
         // A wire fixture independent of send() catches symmetric encoder /
         // decoder framing mistakes as well as escaped and adjacent frames.
         worker.stream.write_all(
-            b"{\"type\":\"tool\",\"serial\":7,\"name\":\"read_file\",\"arguments\":\"line1\\nline2\"}\n{\"type\":\"complete\",\"ok\":true,\"tokens_used\":12}\n"
+            b"{\"type\":\"tool\",\"serial\":7,\"name\":\"read_file\",\"arguments\":\"line1\\nline2\"}\n{\"type\":\"complete\",\"ok\":true,\"tokens_used\":12,\"requests\":2,\"unknown_usage_requests\":1}\n"
         ).unwrap();
         assert!(
             matches!(parent.receive::<WorkerMessage>(TIMEOUT).unwrap(), WorkerMessage::Tool { serial: 7, arguments, .. } if arguments == "line1\nline2")
@@ -301,7 +305,9 @@ mod tests {
             parent.receive::<WorkerMessage>(TIMEOUT).unwrap(),
             WorkerMessage::Complete {
                 ok: true,
-                tokens_used: 12
+                tokens_used: 12,
+                requests: 2,
+                unknown_usage_requests: 1
             }
         ));
         parent
@@ -458,7 +464,9 @@ mod tests {
                 .send(
                     &WorkerMessage::Complete {
                         ok: false,
-                        tokens_used: 0
+                        tokens_used: 0,
+                        requests: 0,
+                        unknown_usage_requests: 0
                     },
                     TIMEOUT
                 )

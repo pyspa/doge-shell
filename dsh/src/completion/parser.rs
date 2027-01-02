@@ -7,6 +7,7 @@ use super::shell_path::decode_literal_word;
 use super::shell_token::ShellTokenSpan;
 use std::collections::VecDeque;
 mod prefix;
+pub(super) use prefix::assignment_words;
 
 #[inline]
 fn is_option_token(token: &str) -> bool {
@@ -16,6 +17,26 @@ fn is_option_token(token: &str) -> bool {
 #[inline]
 fn is_long_option_token(token: &str) -> bool {
     decode_literal_word(token).starts_with("--")
+}
+
+pub(super) fn option_context(raw: &str) -> Option<(CompletionContext, &str)> {
+    if let Some((name, value)) = split_inline_long_option(raw) {
+        return Some((
+            CompletionContext::OptionValue {
+                option_name: decode_literal_word(name),
+                value_type: None,
+            },
+            value,
+        ));
+    }
+    let name = decode_literal_word(raw);
+    let body = name.strip_prefix('-')?;
+    let context = if body.len() == 1 && !body.starts_with('-') {
+        CompletionContext::ShortOption
+    } else {
+        CompletionContext::LongOption
+    };
+    Some((context, raw))
 }
 
 pub(crate) fn split_inline_long_option(token: &str) -> Option<(&str, &str)> {
@@ -120,6 +141,8 @@ pub enum CompletionContext {
         arg_index: usize,
         arg_type: Option<ArgumentType>,
     },
+    /// All positional arguments have been supplied for a closed signature.
+    Exhausted,
     /// Unknown (error state)
     Unknown,
 }
@@ -133,15 +156,61 @@ impl CommandLineParser {
         Self
     }
 
+    /// Return the complete plain word ending at the byte cursor and, for an
+    /// argument, its direct command. Keep the original spelling and use only
+    /// the lexical scan: expanding an abbreviation never runs a provider.
+    pub(crate) fn abbreviation_word(input: &str, cursor: usize) -> Option<(&str, Option<&str>)> {
+        use crate::parser::{Rule, ShellParser};
+        use command_segment::CompletionScope;
+        use pest::Parser;
+
+        let (input, cursor) = match command_segment::completion_scope(input, cursor) {
+            CompletionScope::Outer => (input, cursor),
+            CompletionScope::Substitution(body) => (&input[body.clone()], cursor - body.start),
+            CompletionScope::Opaque => return None,
+        };
+        let segment = command_segment::command_segment_at_cursor(input, cursor);
+        if segment.suppressed {
+            return None;
+        }
+        let local_cursor = cursor.checked_sub(segment.range.start)?;
+        let source = input.get(segment.range)?;
+        let spans = command_segment::words(source);
+        let index = spans
+            .iter()
+            .position(|word| word.byte_end == local_cursor)?;
+        let (command, malformed) = prefix::command_word(source, &spans);
+        let word = &spans[index];
+        if malformed
+            || index < command
+            || word.raw.starts_with('~')
+            || index
+                .checked_sub(1)
+                .is_some_and(|i| Self::is_redirect_operator(&spans[i].raw))
+        {
+            return None;
+        }
+        // The execution grammar distinguishes plain words from expansions,
+        // globs and operators. A word with escape_sequence children is quoted.
+        let plain = ShellParser::parse(Rule::word, &word.raw).ok()?.next()?;
+        if plain.as_str() != word.raw || plain.into_inner().next().is_some() {
+            return None;
+        }
+        let command = (index > command).then(|| {
+            let span = &spans[command];
+            &source[span.byte_start..span.byte_end]
+        });
+        Some((&source[word.byte_start..word.byte_end], command))
+    }
+
     /// Parse the command at a byte cursor; invalid UTF-8 boundaries round down.
     pub fn parse(&self, input: &str, cursor_pos: usize) -> ParsedCommandLine {
         let cursor_pos = floor_byte(input, cursor_pos);
-        let segment = command_segment::command_segment_at_cursor(input, cursor_pos);
+        let (segment, mut spans) = command_segment::segment_with_words(input, cursor_pos);
         let source_input = &input[segment.range.clone()];
         let local_cursor = cursor_pos
             .saturating_sub(segment.range.start)
             .min(source_input.len());
-        let mut spans = self.tokenize_with_positions(source_input);
         let mut tokens: Vec<String> = spans.iter().map(|s| s.raw.clone()).collect();
         let (cursor_token_index, is_inside_token) =
             self.find_cursor_token_index(&spans, local_cursor);
@@ -167,7 +236,11 @@ impl CommandLineParser {
                 tokens.insert(cursor_token_index, String::new());
                 spans.insert(
                     cursor_token_index,
-                    command_segment::word_span(source_input, local_cursor..local_cursor),
+                    command_segment::word_span(
+                        "",
+                        local_cursor,
+                        source_input[..local_cursor].chars().count(),
+                    ),
                 );
             }
         }
@@ -175,7 +248,7 @@ impl CommandLineParser {
         // Redirect operators are shell syntax, not completable argv words.
         // FD duplication targets are descriptor numbers (or `-`), never paths.
         // Mark these regions before any provider or legacy TAB hook is reached.
-        let (command_word, malformed_prefix) = prefix::command_word(&spans);
+        let (command_word, malformed_prefix) = prefix::command_word(source_input, &spans);
         let redirect_target = cursor_token_index
             .checked_sub(1)
             .and_then(|index| spans.get(index))
@@ -189,10 +262,7 @@ impl CommandLineParser {
             || cursor_token_index
                 .checked_sub(1)
                 .and_then(|i| spans.get(i))
-                .is_some_and(|word| {
-                    Self::is_redirect_operator(&word.raw)
-                        && (word.raw.ends_with(">&") || word.raw.ends_with("<&"))
-                });
+                .is_some_and(|word| Self::is_descriptor_redirect(&word.raw));
         let command_start = spans
             .get(command_word)
             .map_or(source_input.len(), |word| word.byte_start);
@@ -203,11 +273,11 @@ impl CommandLineParser {
             &source_input[command_start..],
             local_cursor.saturating_sub(command_start),
         );
-        if redirect_target && cursor_token_index < command_word {
+        if redirect_target {
             parsed.current_token = current_token.clone();
             parsed.current_arg = Some(current_token);
             parsed.completion_context = CompletionContext::Argument {
-                arg_index: 0,
+                arg_index: parsed.specified_arguments.len(),
                 arg_type: Some(ArgumentType::File { extensions: None }),
             };
         }
@@ -359,7 +429,7 @@ impl CommandLineParser {
         // Parse options and arguments
         let mut skip_next_option_value = false;
         let mut skip_next_redirect_target = false;
-        let mut end_of_options = false;
+        let mut terminator_index = None;
         for (i, token) in tokens_queue.iter().enumerate() {
             if skip_next_option_value {
                 skip_next_option_value = false;
@@ -376,13 +446,13 @@ impl CommandLineParser {
                 continue;
             }
 
-            if end_of_options {
+            if terminator_index.is_some() {
                 specified_arguments.push(token.clone());
                 continue;
             }
 
-            if token == "--" {
-                end_of_options = true;
+            if decode_literal_word(token) == "--" {
+                terminator_index = Some(subcommand_path.len() + 1 + i);
                 continue;
             }
 
@@ -395,6 +465,7 @@ impl CommandLineParser {
                 // Check if next token is option value
                 if split_inline_long_option(token).is_none()
                     && let Some(next_token) = tokens_queue.get(i + 1)
+                    && !Self::is_redirect_operator(next_token)
                     && !is_option_token(next_token)
                     && self.option_takes_value(option_name)
                 {
@@ -421,10 +492,7 @@ impl CommandLineParser {
             } else {
                 String::new()
             };
-            let after_end_of_options = all_tokens
-                .iter()
-                .take(cursor_token_index)
-                .any(|token| decode_literal_word(token) == "--");
+            let after_end_of_options = terminator_index.is_some_and(|i| i < cursor_token_index);
 
             let context = self.determine_completion_context(CompletionContextParams {
                 cursor_token_index,
@@ -575,23 +643,8 @@ impl CommandLineParser {
             };
         }
 
-        if let Some((option_name, _)) = split_inline_long_option(params.current_token) {
-            return CompletionContext::OptionValue {
-                option_name: decode_literal_word(option_name),
-                value_type: None,
-            };
-        }
-
-        // If current token is an option
-        if is_long_option_token(params.current_token) {
-            return CompletionContext::LongOption;
-        } else if is_option_token(params.current_token) {
-            // Support both short options (-x) and long options starting with single dash (-xxx)
-            if params.current_token.len() == 2 {
-                return CompletionContext::ShortOption;
-            } else {
-                return CompletionContext::LongOption;
-            }
+        if let Some((context, _)) = option_context(params.current_token) {
+            return context;
         }
 
         // If previous token is an option that takes a value
@@ -701,14 +754,25 @@ impl CommandLineParser {
 
     /// Determine if token represents a redirect operator
     pub(crate) fn is_redirect_operator(token: &str) -> bool {
-        if matches!(token, "&>" | "&>>") {
-            return true;
+        Self::redirect_operator(token).is_some()
+    }
+
+    fn is_descriptor_redirect(token: &str) -> bool {
+        matches!(Self::redirect_operator(token), Some(">&" | "<&"))
+    }
+
+    fn redirect_operator(token: &str) -> Option<&'static str> {
+        // Source words keep their original spelling and offsets.
+        let token = crate::parser::check::join_continued_lines(token);
+        match token.as_ref() {
+            "&>" => Some("&>"),
+            "&>>" => Some("&>>"),
+            _ => [">&", "<&", ">>", ">", "<"].into_iter().find(|suffix| {
+                token
+                    .strip_suffix(suffix)
+                    .is_some_and(|prefix| prefix.bytes().all(|c| c.is_ascii_digit()))
+            }),
         }
-        [">&", "<&", ">>", ">", "<"].iter().any(|suffix| {
-            token
-                .strip_suffix(suffix)
-                .is_some_and(|prefix| prefix.bytes().all(|c| c.is_ascii_digit()))
-        })
     }
 }
 

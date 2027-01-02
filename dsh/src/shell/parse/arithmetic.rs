@@ -60,7 +60,7 @@ fn push_arithmetic_inner(
         Rule::arithmetic_expansion => {
             parts.push(parse_arithmetic_expansion(pair, ctx, QuoteMode::Unquoted)?);
         }
-        Rule::parameter_expansion => {
+        Rule::quoted_parameter_expansion => {
             parts.push(super::parameter::parse_parameter_expansion(
                 pair,
                 ctx,

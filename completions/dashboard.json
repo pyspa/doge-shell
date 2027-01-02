@@ -1,0 +1,5 @@
+{
+  "command": "dashboard",
+  "description": "Show integrated dashboard (System, Git, GitHub)",
+  "global_options": []
+}

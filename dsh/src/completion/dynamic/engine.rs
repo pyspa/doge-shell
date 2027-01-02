@@ -161,7 +161,7 @@ impl DynamicCompletionProvider {
     }
 
     pub(super) fn load_project_tasks(&self, current_dir: &Path) -> Result<Vec<task::TaskInfo>> {
-        let project_root = self.cached_project_root(current_dir);
+        let project_root = dsh_builtin::project_context::find_project_root(current_dir);
         let runtime = self.task_discovery_runtime();
         let cache_key = TaskCacheKey {
             project_root: project_root.clone(),
@@ -185,7 +185,7 @@ impl DynamicCompletionProvider {
     }
 
     pub(super) fn lookup_project_tasks(&self, current_dir: &Path) -> Vec<task::TaskInfo> {
-        let project_root = self.cached_project_root(current_dir);
+        let project_root = dsh_builtin::project_context::find_project_root(current_dir);
         let runtime = self.task_discovery_runtime();
         let cache_key = TaskCacheKey {
             project_root: project_root.clone(),
@@ -201,7 +201,7 @@ impl DynamicCompletionProvider {
         current_dir: &Path,
         sources: &[&str],
     ) -> Vec<task::TaskInfo> {
-        let project_root = self.cached_project_root(current_dir);
+        let project_root = dsh_builtin::project_context::find_project_root(current_dir);
         let runtime = self.task_discovery_runtime();
         let cache_key = TaskCacheKey {
             project_root: project_root.clone(),

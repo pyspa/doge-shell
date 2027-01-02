@@ -10,6 +10,15 @@ const CTRL: KeyModifiers = KeyModifiers::CONTROL;
 const ALT: KeyModifiers = KeyModifiers::ALT;
 const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickSource {
+    File,
+    Pid,
+    Branch,
+    Container,
+    OpenFile,
+}
+
 /// Action corresponding to key input
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyAction {
@@ -47,6 +56,7 @@ pub enum KeyAction {
     AcceptCompletion,
     AcceptSuggestionFull,
     AcceptSuggestionWord,
+    InspectSuggestion,
     RotateSuggestionForward,
     RotateSuggestionBackward,
 
@@ -69,6 +79,11 @@ pub enum KeyAction {
 
     // Command Palette
     OpenCommandPalette,
+    ChangeToFileDirectory,
+    Pick(PickSource),
+    Resume,
+    StashInput,
+    RestoreInput,
     /// Browse this session's command blocks with their captured output.
     OpenBlockBrowser,
 
@@ -169,18 +184,18 @@ pub fn determine_key_action(key: &KeyEvent, ctx: &KeyContext) -> KeyAction {
         // Accept suggestion (Ctrl+Right, Alt+f by word)
         (KeyCode::Right, m)
             if m.contains(CTRL)
-                && ctx.has_suggestion
-                && !ctx.has_completion
+                && (ctx.has_suggestion || ctx.has_completion)
                 && ctx.cursor_at_end =>
         {
             KeyAction::AcceptSuggestionWord
         }
         (KeyCode::Char('f'), ALT)
-            if ctx.has_suggestion && !ctx.has_completion && ctx.cursor_at_end =>
+            if (ctx.has_suggestion || ctx.has_completion) && ctx.cursor_at_end =>
         {
             KeyAction::AcceptSuggestionWord
         }
 
+        (KeyCode::Char('i'), ALT) => KeyAction::InspectSuggestion,
         // Rotate suggestion
         (KeyCode::Char(']'), ALT) => KeyAction::RotateSuggestionForward,
         (KeyCode::Char('['), ALT) => KeyAction::RotateSuggestionBackward,
@@ -210,7 +225,7 @@ pub fn determine_key_action(key: &KeyEvent, ctx: &KeyContext) -> KeyAction {
 
         // Ctrl+f to accept suggestion
         (KeyCode::Char('f'), CTRL)
-            if ctx.has_suggestion && !ctx.has_completion && ctx.cursor_at_end =>
+            if (ctx.has_suggestion || ctx.has_completion) && ctx.cursor_at_end =>
         {
             KeyAction::AcceptSuggestionFull
         }
@@ -283,7 +298,10 @@ pub fn determine_key_action(key: &KeyEvent, ctx: &KeyContext) -> KeyAction {
         (KeyCode::Char('p'), ALT) => KeyAction::PrevPlaceholder,
 
         // Tab: Completion
-        (KeyCode::Tab, NONE) | (KeyCode::BackTab, NONE) => KeyAction::TriggerCompletion,
+        (KeyCode::Tab, NONE) => KeyAction::TriggerCompletion,
+        (KeyCode::BackTab, mods) if super::keybind::chord::back_tab_modifiers(mods) == NONE => {
+            KeyAction::TriggerCompletion
+        }
 
         // Enter: Execute
         (KeyCode::Enter, NONE) => KeyAction::Execute,
@@ -291,11 +309,15 @@ pub fn determine_key_action(key: &KeyEvent, ctx: &KeyContext) -> KeyAction {
 
         // Alt+x: Command Palette
         (KeyCode::Char('x'), ALT) => KeyAction::OpenCommandPalette,
+        (KeyCode::Char('t'), CTRL) => KeyAction::Pick(PickSource::File),
+        (KeyCode::Char('o'), ALT) => KeyAction::ChangeToFileDirectory,
 
         // Move to line start/end
         (KeyCode::Char('a'), CTRL) => KeyAction::CursorToBegin,
         // Ctrl+E: Accept completion if any, otherwise move to end of line
-        (KeyCode::Char('e'), CTRL) if ctx.has_completion => KeyAction::AcceptCompletion,
+        (KeyCode::Char('e'), CTRL) if ctx.has_completion && ctx.cursor_at_end => {
+            KeyAction::AcceptCompletion
+        }
         (KeyCode::Char('e'), CTRL) => KeyAction::CursorToEnd,
 
         // Ctrl+C: Interrupt
@@ -312,7 +334,9 @@ pub fn determine_key_action(key: &KeyEvent, ctx: &KeyContext) -> KeyAction {
         // Ctrl+Z: resume the most recently stopped job (zsh ctrl-z style).
         // Suspending dsh itself would be wrong — it may be a login shell, which
         // is why SIGTSTP is deliberately ignored in `Shell::set_signals`.
-        (KeyCode::Char('z'), CTRL) if ctx.input_empty => KeyAction::ResumeLastJob,
+        (KeyCode::Char('z'), CTRL) if ctx.input_empty && !ctx.multiline_active => {
+            KeyAction::ResumeLastJob
+        }
 
         // Ctrl+R: History search
         (KeyCode::Char('r'), CTRL) => KeyAction::HistorySearch,

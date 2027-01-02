@@ -1,0 +1,15 @@
+{
+  "command": "exit",
+  "description": "Exit the shell",
+  "global_options": [],
+  "arguments": [
+    {
+      "name": "status",
+      "description": "Exit status (default: last status)",
+      "required": false,
+      "type": {
+        "type": "Number"
+      }
+    }
+  ]
+}

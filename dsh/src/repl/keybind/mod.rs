@@ -14,7 +14,7 @@
 pub(crate) mod action_name;
 pub(crate) mod chord;
 
-use crate::repl::key_action::KeyAction;
+use crate::repl::key_action::{KeyAction, PickSource};
 use chord::{Chord, KeyStroke};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::HashMap;
@@ -66,6 +66,27 @@ impl KeyBindings {
             ],
             BoundAction::Action(KeyAction::OpenEditor),
         );
+        bindings.insert(
+            vec![
+                KeyStroke::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+                KeyStroke::new(KeyCode::Char('r'), KeyModifiers::NONE),
+            ],
+            BoundAction::Action(KeyAction::Resume),
+        );
+        for (key, source) in [
+            ('p', PickSource::Pid),
+            ('g', PickSource::Branch),
+            ('d', PickSource::Container),
+            ('f', PickSource::OpenFile),
+        ] {
+            bindings.insert(
+                vec![
+                    KeyStroke::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+                    KeyStroke::new(KeyCode::Char(key), KeyModifiers::NONE),
+                ],
+                BoundAction::Action(KeyAction::Pick(source)),
+            );
+        }
         bindings
     }
 
@@ -239,9 +260,18 @@ mod tests {
     /// Unbinding the default chord must let `Ctrl-x` reach the built-in table
     /// rather than leaving it stuck as a dead prefix.
     #[test]
-    fn unbinding_the_editor_chord_frees_its_prefix() {
+    fn unbinding_all_default_chords_frees_their_prefix() {
         let mut bindings = KeyBindings::with_defaults();
-        assert!(bindings.remove(&parse_chord("ctrl-x ctrl-e").unwrap()));
+        for chord in [
+            "ctrl-x ctrl-e",
+            "ctrl-x r",
+            "ctrl-x p",
+            "ctrl-x g",
+            "ctrl-x d",
+            "ctrl-x f",
+        ] {
+            assert!(bindings.remove(&parse_chord(chord).unwrap()));
+        }
 
         let mut pending = Vec::new();
         assert_eq!(

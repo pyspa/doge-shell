@@ -29,7 +29,11 @@ struct TaskDiscoveryRequest {
 
 impl TaskDiscoveryRequest {
     fn new(provider: &DynamicCompletionProvider, current_dir: &Path, sources: &[&str]) -> Self {
-        let project_root = canonicalize_path(&provider.cached_project_root(current_dir));
+        let project_root = if sources.contains(&"go") {
+            dsh_builtin::project_context::find_project_root(current_dir)
+        } else {
+            canonicalize_path(&provider.cached_project_root(current_dir))
+        };
         let sources = normalized_task_sources(sources);
         let runtime = provider.task_discovery_runtime();
         let source_refs = sources.iter().map(String::as_str).collect::<Vec<_>>();

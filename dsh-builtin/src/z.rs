@@ -18,8 +18,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         Ok(()) => ExitStatus::ExitedWith(0),
         Err(e) => {
             debug!("z command failed: {}", e);
-            ctx.write_stderr(&format!("z: failed to change directory: {}", e))
-                .ok();
+            ctx.write_stderr(&format!("z: {e}")).ok();
             ExitStatus::ExitedWith(1)
         }
     }

@@ -516,3 +516,41 @@ fn redirect_and_assignment_bodies_are_dynamic() {
             .expect("plan");
     assert!(plan.lists[0].jobs[0].contains_dynamic_expansion());
 }
+
+#[test]
+fn dry_export_assignments_are_scalar_but_non_assignments_still_split() {
+    let env = crate::environment::Environment::new();
+    env.write().set_shell_var("ITEMS".into(), "one two".into());
+    let shell = Shell::new(env.clone());
+    for input in ["export X=$ITEMS $ITEMS", "nopty export X=$ITEMS $ITEMS"] {
+        let plan = super::super::parse::parse_execution_plan(input, env.clone()).unwrap();
+        let job = dry_materialize_job(&plan.lists[0].jobs[0], &shell)
+            .unwrap()
+            .unwrap();
+        let (_, args) = job.process.as_deref().unwrap().command_argv().unwrap();
+        assert_eq!(args, ["X=one two", "one", "two"]);
+    }
+}
+
+#[tokio::test]
+async fn failed_assignment_expansion_restores_path_lookup_and_export() {
+    let env = crate::environment::Environment::new();
+    env.write()
+        .set_and_export_shell_var("PATH".into(), "original".into());
+    let mut shell = Shell::new(env.clone());
+    let plan = super::super::parse::parse_execution_plan(
+        "PATH= VALUE=${PATH:=changed} ERROR=$((1/0)) probe",
+        env.clone(),
+    )
+    .unwrap();
+    let ctx = Context::new_safe(shell.pid, shell.pgid, false);
+    assert!(
+        materialize_job(&mut shell, &ctx, &plan.lists[0].jobs[0], deny_all)
+            .await
+            .is_err()
+    );
+    let env = env.read();
+    assert_eq!(env.variable_state.paths, ["original"]);
+    assert_eq!(env.get_var("PATH").as_deref(), Some("original"));
+    assert!(env.shell_var_state("PATH").exported);
+}

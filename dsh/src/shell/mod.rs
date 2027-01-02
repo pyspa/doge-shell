@@ -16,6 +16,7 @@ pub mod parse;
 pub mod pipeline_isolation;
 pub mod plan;
 pub mod process_substitution;
+pub(crate) mod recent;
 pub mod struct_pipe;
 pub mod substitution;
 pub mod word_expand;
@@ -24,7 +25,7 @@ mod word_expand_invocation;
 pub(crate) mod word_expand_param;
 
 use crate::environment::Environment;
-use crate::history::{FrecencyHistory, HistoryMetadata};
+use crate::history::FrecencyHistory;
 use crate::lisp;
 use crate::process::Job;
 use anyhow::Result;
@@ -47,9 +48,24 @@ use tracing::{debug, warn};
 pub const APP_NAME: &str = "dogesh";
 pub const SHELL_TERMINAL: c_int = STDIN_FILENO;
 
+/// A batch must not continue reading after an unsupported input construct.
+#[derive(Debug)]
+pub(crate) struct BatchInputError(pub String);
+
+impl std::fmt::Display for BatchInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BatchInputError {}
+
 pub struct Shell {
+    /// CLI policy only. Embedded callers explicitly manage their own input.
+    pub(crate) reject_chat_shortcuts: bool,
     pub(crate) background_context:
         Option<Arc<dyn dsh_builtin::shell_capabilities::BackgroundTaskContext>>,
+    pub(crate) task_history: crate::background_task::supervisor::History,
     pub(crate) background_task: Option<crate::background_task::supervisor::TaskHandle>,
     pub agent_runtime: Option<Arc<ParkingMutex<dsh_builtin::agent::AgentRuntime>>>,
     pub environment: Arc<RwLock<Environment>>,
@@ -57,8 +73,13 @@ pub struct Shell {
     pub pid: Pid,
     pub pgid: Pid,
     pub cmd_history: Option<Arc<ParkingMutex<crate::history::History>>>,
+    /// A top-level `-c` command may explicitly query saved history.
+    pub(crate) allow_saved_history_query: bool,
     pub path_history: Option<Arc<ParkingMutex<FrecencyHistory>>>,
     pub(crate) wait_jobs: Vec<Job>,
+    /// Successfully opened ef paths, newest first. Never persisted.
+    pub(crate) recent_files: Vec<std::path::PathBuf>,
+    pub(crate) recent_jobs: std::collections::VecDeque<job::RecentJob>,
     /// Wait ownership for async launches: `Active` while the job runs,
     /// retained `Completed(status)` after finalization until `wait`
     /// consumes it. Never snapshotted into helpers — per-`Shell` only.
@@ -77,6 +98,10 @@ pub struct Shell {
     pub process_substitution_registry:
         crate::shell::process_substitution::ProcessSubstitutionRegistry,
     pub session_id: String,
+    /// Latest recalled command at the start of this evaluation, before history insertion.
+    pub(crate) history_before_input: Option<String>,
+    /// A draft to display at the next prompt. Never enqueue it for evaluation.
+    pub(crate) resume_draft: Option<crate::proxy::resume::Target>,
     pending_eval_commands: VecDeque<String>,
     pending_eval_drain_active: Arc<AtomicBool>,
 }
@@ -136,6 +161,7 @@ impl Shell {
 
         Shell {
             background_context: None,
+            task_history: Default::default(),
             background_task: None,
             agent_runtime: None,
             environment,
@@ -143,8 +169,12 @@ impl Shell {
             pid,
             pgid,
             cmd_history: None,
+            reject_chat_shortcuts: false,
+            allow_saved_history_query: false,
             path_history: None,
             wait_jobs: Vec::new(),
+            recent_files: Vec::new(),
+            recent_jobs: Default::default(),
             known_async: job_ledger::KnownAsyncLedger::default(),
             lisp_engine,
             next_job_id: 1,
@@ -155,6 +185,8 @@ impl Shell {
             process_substitution_registry:
                 crate::shell::process_substitution::ProcessSubstitutionRegistry::default(),
             session_id: xid::new().to_string(),
+            history_before_input: None,
+            resume_draft: None,
             pending_eval_commands: VecDeque::new(),
             pending_eval_drain_active: Arc::new(AtomicBool::new(false)),
         }
@@ -237,19 +269,29 @@ impl Shell {
         input: String,
         force_background: bool,
     ) -> Result<i32> {
-        // Notebook Hook: Record input if session is active
         if let Some(session) = &mut self.notebook_session
             && session.state == dsh_types::notebook::SessionState::Active
+            && !input.trim().is_empty()
+            && let Err(err) = session.notebook.append_code(&input)
         {
-            // Ignore empty input or failures in appending for now (warn only)
-            if !input.trim().is_empty() {
-                let _ = session.notebook.append_code(&input);
-            }
+            let _ = ctx.write_stderr(&format!(
+                "Could not append to notebook {}: {err:#}",
+                session.notebook.path.display()
+            ));
         }
 
+        let latest = self.cmd_history.as_ref().and_then(|history| {
+            history
+                .lock()
+                .iter()
+                .next_back()
+                .map(|entry| entry.entry.clone())
+        });
+        let outer_history = std::mem::replace(&mut self.history_before_input, latest);
         let result = eval::eval_str(self, ctx, input, force_background).await;
+        self.history_before_input = outer_history;
         // Generic evaluation errors may escape before any job publishes a
-        // status (for example, an ambiguous redirect during materialization).
+        // status (for example, an infrastructure failure during materialization).
         // Preserve the error for the caller's diagnostic, but never leave `$?`
         // describing an earlier evaluation. Cancellation remains Ok(130).
         if result.is_err() {
@@ -316,10 +358,11 @@ impl Shell {
     /// as `Active`, publishes it as `$!`, and owns the `Job` in
     /// `wait_jobs`. Call only after the spawn succeeded: a spawn-level
     /// failure must leave `$!` and the ledger untouched.
-    pub(crate) fn track_async_job(&mut self, job: Job) -> Result<Pid> {
+    pub(crate) fn track_async_job(&mut self, mut job: Job) -> Result<Pid> {
         let pid = job
             .pid
             .ok_or_else(|| anyhow::anyhow!("async job '{}' has no associated PID", job.cmd))?;
+        job.async_launch = Some(recent::Launch::new(pid));
         self.known_async.register(pid, job.job_id);
         self.environment.write().last_async_pid = Some(pid.as_raw());
         self.wait_jobs.push(job);
@@ -341,63 +384,6 @@ impl Shell {
 
     pub fn close_notebook(&mut self) {
         self.notebook_session = None;
-    }
-
-    pub fn record_history_outcome(
-        &mut self,
-        input: &str,
-        exit_code: i32,
-        duration: std::time::Duration,
-        output: Option<&str>,
-    ) {
-        let Some(history) = &self.cmd_history else {
-            return;
-        };
-
-        let (processed, ledger_mode, filtered_output) = {
-            let env = self.environment.read();
-            let ledger_mode = env.variable_state.command_ledger_mode;
-            (
-                env.policy_state.secret_manager.process_for_history(input),
-                ledger_mode,
-                (ledger_mode == crate::history::CommandLedgerMode::Output)
-                    .then(|| {
-                        output.map(|value| env.policy_state.secret_manager.redact_command(value))
-                    })
-                    .flatten(),
-            )
-        };
-        let Some(command) = processed else {
-            return;
-        };
-
-        let cwd = std::env::current_dir()
-            .ok()
-            .map(|path| path.to_string_lossy().into_owned());
-        let hostname = nix::unistd::gethostname()
-            .ok()
-            .map(|hostname| hostname.to_string_lossy().into_owned());
-
-        let metadata = HistoryMetadata {
-            exit_code: Some(exit_code),
-            duration_ms: Some(duration.as_millis() as u64),
-            cwd,
-            session_id: Some(self.session_id.clone()),
-            hostname,
-            started_at: chrono::Utc::now().timestamp() - duration.as_secs() as i64,
-            author: self
-                .environment
-                .read()
-                .get_var("DOGESH_COMMAND_AUTHOR")
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| "human".to_string()),
-            output: filtered_output,
-            ledger_mode,
-        };
-
-        let mut history = history.lock();
-        let _ = history.record_outcome(&command, metadata);
     }
 
     pub fn reload_mcp_config(&self) {

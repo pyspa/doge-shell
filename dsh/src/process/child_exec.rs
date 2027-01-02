@@ -12,7 +12,7 @@
 //! only performs raw syscalls from a preallocated, read-only plan:
 //!
 //! ```text
-//! getpid / setpgid / setsid / sigaction / dup2 / close / ioctl /
+//! getpid / getpgrp / setpgid / setsid / sigaction / dup2 / close / ioctl /
 //! read / write / execve / _exit (+ fcntl where noted)
 //! ```
 //!
@@ -70,12 +70,12 @@ pub struct RawChildPlan {
     pub stdin: RawFd,
     pub stdout: RawFd,
     pub stderr: RawFd,
-    /// Target pgid for `setpgid(0, pgid)` when `interactive` and not a
-    /// full-proxy PTY job (those `setsid` instead).
+    /// Target pgid for interactive jobs outside a full-proxy PTY.
+    /// For whole-job admission the parent sets it and the child verifies it.
     ///
     /// Contract: `pgid > 0` joins the existing job process group;
     /// `pgid == 0` means the initial process, which becomes its own
-    /// process-group leader via `setpgid(0, 0)`. No negative sentinel
+    /// process-group leader. No negative sentinel
     /// is used: `0` already carries the POSIX "own pid" meaning.
     pub pgid: libc::pid_t,
     pub interactive: bool,
@@ -153,6 +153,20 @@ unsafe fn reset_signal(sig: libc::c_int) -> i32 {
     0
 }
 
+// Both launch gates use one-byte tokens. EOF cancels the pending step.
+unsafe fn read_gate_token(fd: RawFd, expected: u8) -> bool {
+    unsafe {
+        let mut token = 0u8;
+        loop {
+            let count = libc::read(fd, (&mut token as *mut u8).cast(), 1);
+            if count < 0 && last_errno() == libc::EINTR {
+                continue;
+            }
+            return count == 1 && token == expected;
+        }
+    }
+}
+
 /// The single post-`fork` child function for external commands.
 ///
 /// # Safety
@@ -166,28 +180,34 @@ pub unsafe fn exec_external_child(plan: &RawChildPlan) -> ! {
             libc::close(plan.foreground_gate_write);
         }
 
-        if plan.interactive && !plan.full_proxy_pty {
-            // Joined by the parent's own `setpgid(child, pgid)` after the
-            // fork; both sides calling it is the standard race-free pattern.
-            if libc::setpgid(0, plan.pgid) != 0 {
-                let errno = last_errno();
-                report_error(plan.exec_error_fd, STAGE_SETPGID, errno);
+        if plan.admission_fds[0] >= 0 {
+            libc::close(plan.admission_fds[1]);
+            libc::close(plan.admission_fds[2]);
+            // The parent groups each stage before launching the next. Avoid
+            // racing its setpgid, and verify membership before signalling R.
+            if !read_gate_token(plan.admission_fds[0], super::launch_admission::GROUP_READY) {
+                report_error(plan.exec_error_fd, STAGE_SETPGID, libc::ECANCELED);
                 libc::_exit(1);
             }
+            let target = if plan.pgid == 0 {
+                libc::getpid()
+            } else {
+                plan.pgid
+            };
+            if libc::getpgrp() != target {
+                report_error(plan.exec_error_fd, STAGE_SETPGID, libc::EPERM);
+                libc::_exit(1);
+            }
+        } else if plan.interactive && !plan.full_proxy_pty && libc::setpgid(0, plan.pgid) != 0 {
+            let errno = last_errno();
+            report_error(plan.exec_error_fd, STAGE_SETPGID, errno);
+            libc::_exit(1);
         }
 
         if plan.foreground_gate_read >= 0 {
-            let mut token = 0u8;
-            let count = loop {
-                let count =
-                    libc::read(plan.foreground_gate_read, (&mut token as *mut u8).cast(), 1);
-                if count < 0 && last_errno() == libc::EINTR {
-                    continue;
-                }
-                break count;
-            };
+            let released = read_gate_token(plan.foreground_gate_read, b'F');
             libc::close(plan.foreground_gate_read);
-            if count != 1 || token != b'F' {
+            if !released {
                 report_error(plan.exec_error_fd, STAGE_FOREGROUND_GATE, libc::ECANCELED);
                 libc::_exit(1);
             }
@@ -244,8 +264,6 @@ pub unsafe fn exec_external_child(plan: &RawChildPlan) -> ! {
             );
         }
         if plan.admission_fds[0] >= 0 {
-            libc::close(plan.admission_fds[1]);
-            libc::close(plan.admission_fds[2]);
             let ready = b'R';
             let sent = loop {
                 let n = libc::write(plan.admission_fds[3], (&ready as *const u8).cast(), 1);
@@ -255,16 +273,9 @@ pub unsafe fn exec_external_child(plan: &RawChildPlan) -> ! {
                 break n;
             };
             libc::close(plan.admission_fds[3]);
-            let mut token = 0u8;
-            let received = loop {
-                let n = libc::read(plan.admission_fds[0], (&mut token as *mut u8).cast(), 1);
-                if n < 0 && last_errno() == libc::EINTR {
-                    continue;
-                }
-                break n;
-            };
+            let released = sent == 1 && read_gate_token(plan.admission_fds[0], b'F');
             libc::close(plan.admission_fds[0]);
-            if sent != 1 || received != 1 || token != b'F' {
+            if !released {
                 report_error(plan.exec_error_fd, STAGE_FOREGROUND_GATE, libc::ECANCELED);
                 libc::_exit(1);
             }

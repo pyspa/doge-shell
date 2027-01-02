@@ -1,0 +1,5 @@
+{
+  "command": "var",
+  "description": "Manage shell variables",
+  "global_options": []
+}

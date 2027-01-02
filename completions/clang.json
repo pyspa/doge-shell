@@ -1,0 +1,373 @@
+{
+  "command": "clang",
+  "description": "clang LLVM compiler",
+  "global_options": [
+    {
+      "short": "-###",
+      "description": "Print (but do not run) the commands to run"
+    },
+    {
+      "short": "-c",
+      "description": "Only run preprocess, compile, and assemble steps"
+    },
+    {
+      "short": "-E",
+      "description": "Only run the preprocessor"
+    },
+    {
+      "short": "-S",
+      "description": "Only run preprocess and compilation to assembly"
+    },
+    {
+      "short": "-o",
+      "description": "Write output to FILE",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      }
+    },
+    {
+      "short": "-I",
+      "description": "Add directory to include search path",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      },
+      "multiple": true
+    },
+    {
+      "long": "-isystem",
+      "description": "Add directory to SYSTEM include search path",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      },
+      "multiple": true
+    },
+    {
+      "long": "-isysroot",
+      "description": "Add directory to the system include search path",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-D",
+      "description": "Define macro (MACRO[=VALUE])",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-U",
+      "description": "Undefine macro",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-include",
+      "description": "Pre-include header file",
+      "takes_value": true,
+      "value_type": {
+        "type": "File",
+        "data": {}
+      },
+      "multiple": true
+    },
+    {
+      "short": "-L",
+      "description": "Add directory to library search path",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-l",
+      "description": "Link the specified library",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-F",
+      "description": "Add directory to framework search path (macOS)",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      },
+      "multiple": true
+    },
+    {
+      "long": "-framework",
+      "description": "Link the named framework (macOS)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-g",
+      "description": "Generate debug information"
+    },
+    {
+      "short": "-Wall",
+      "description": "Enable all warnings"
+    },
+    {
+      "short": "-Wextra",
+      "description": "Enable extra warnings"
+    },
+    {
+      "short": "-Werror",
+      "description": "Treat warnings as errors"
+    },
+    {
+      "short": "-pedantic",
+      "description": "Do not warn about non-standard constructs"
+    },
+    {
+      "short": "-w",
+      "description": "Disable all warnings"
+    },
+    {
+      "short": "-arch",
+      "description": "Only use the given architecture (macOS)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--target",
+      "description": "Compile for the given target triple",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-fPIC",
+      "description": "Generate position-independent code"
+    },
+    {
+      "short": "-fpic",
+      "description": "Generate position-independent code (lowercase variant)"
+    },
+    {
+      "short": "-shared",
+      "description": "Create a shared library"
+    },
+    {
+      "short": "-static",
+      "description": "Link statically"
+    },
+    {
+      "short": "-pthread",
+      "description": "Link with the pthread library"
+    },
+    {
+      "short": "-coverage",
+      "description": "Instrument code for coverage"
+    },
+    {
+      "long": "--analyze",
+      "description": "Run the static analyzer"
+    },
+    {
+      "long": "-emit-llvm",
+      "description": "Emit LLVM representation"
+    },
+    {
+      "short": "-Xlinker",
+      "description": "Pass option to the linker",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "short": "-Xpreprocessor",
+      "description": "Pass option to the preprocessor",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      },
+      "multiple": true
+    },
+    {
+      "long": "--sysroot",
+      "description": "Specify the system root directory",
+      "takes_value": true,
+      "value_type": {
+        "type": "Directory"
+      }
+    },
+    {
+      "short": "-v",
+      "description": "Verbose output"
+    },
+    {
+      "long": "--version",
+      "description": "Print version information"
+    },
+    {
+      "long": "-dumpmachine",
+      "description": "Display the compiler's target processor"
+    },
+    {
+      "long": "-dumpversion",
+      "description": "Display the compiler version"
+    },
+    {
+      "long": "--help",
+      "description": "Show help"
+    },
+    {
+      "short": "-O0",
+      "description": "Optimization level 0"
+    },
+    {
+      "short": "-O1",
+      "description": "Optimization level 1"
+    },
+    {
+      "short": "-O2",
+      "description": "Optimization level 2"
+    },
+    {
+      "short": "-O3",
+      "description": "Optimization level 3"
+    },
+    {
+      "short": "-Os",
+      "description": "Optimization level s"
+    },
+    {
+      "short": "-Oz",
+      "description": "Optimization level z"
+    },
+    {
+      "short": "-Ofast",
+      "description": "Optimization level fast"
+    },
+    {
+      "long": "-std=c89",
+      "description": "Language standard c89"
+    },
+    {
+      "long": "-std=c99",
+      "description": "Language standard c99"
+    },
+    {
+      "long": "-std=c11",
+      "description": "Language standard c11"
+    },
+    {
+      "long": "-std=c17",
+      "description": "Language standard c17"
+    },
+    {
+      "long": "-std=c23",
+      "description": "Language standard c23"
+    },
+    {
+      "long": "-std=c++98",
+      "description": "Language standard c++98"
+    },
+    {
+      "long": "-std=c++11",
+      "description": "Language standard c++11"
+    },
+    {
+      "long": "-std=c++14",
+      "description": "Language standard c++14"
+    },
+    {
+      "long": "-std=c++17",
+      "description": "Language standard c++17"
+    },
+    {
+      "long": "-std=c++20",
+      "description": "Language standard c++20"
+    },
+    {
+      "long": "-std=c++23",
+      "description": "Language standard c++23"
+    },
+    {
+      "long": "-march=native",
+      "description": "Generate code for native CPU"
+    },
+    {
+      "long": "-march=x86-64",
+      "description": "Generate code for x86-64 CPU"
+    },
+    {
+      "long": "-march=x86-64-v2",
+      "description": "Generate code for x86-64-v2 CPU"
+    },
+    {
+      "long": "-march=x86-64-v3",
+      "description": "Generate code for x86-64-v3 CPU"
+    },
+    {
+      "long": "-march=arm64",
+      "description": "Generate code for arm64 CPU"
+    },
+    {
+      "long": "-march=aarch64",
+      "description": "Generate code for aarch64 CPU"
+    },
+    {
+      "long": "-fsanitize=address",
+      "description": "Enable address sanitizer"
+    },
+    {
+      "long": "-fsanitize=thread",
+      "description": "Enable thread sanitizer"
+    },
+    {
+      "long": "-fsanitize=undefined",
+      "description": "Enable undefined sanitizer"
+    },
+    {
+      "long": "-fsanitize=memory",
+      "description": "Enable memory sanitizer"
+    },
+    {
+      "long": "-stdlib=libc++",
+      "description": "Use C++ standard library libc++"
+    },
+    {
+      "long": "-stdlib=libstdc++",
+      "description": "Use C++ standard library libstdc++"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "input",
+      "description": "Input source/object file",
+      "required": true,
+      "multiple": true,
+      "type": {
+        "type": "File",
+        "data": {}
+      }
+    }
+  ]
+}

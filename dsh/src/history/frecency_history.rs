@@ -7,22 +7,22 @@ use super::context::get_current_context;
 use crate::db::Db;
 use crate::environment;
 use anyhow::Result;
-use chrono::Local;
+mod persistence;
 use dsh_frecency::{FrecencyStore, ItemStats, SortMethod};
 use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
+use persistence::{DirectoryChange, DirectoryVisit, PendingChanges, flush_changes, read_snapshot};
 use std::fmt;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 /// Message types for background frecency writer.
 enum FrecencyMsg {
-    Save(Arc<FrecencyStore>),
-    LogVisit(String, i64, Option<String>), // path, timestamp, context
+    Save,
     Reload {
         base_revision: u64,
-        base_store: Arc<FrecencyStore>,
+        half_life: f32,
         complete: FrecencyReloadCallback,
     },
 }
@@ -53,12 +53,20 @@ pub(crate) enum FrecencyReloadApply {
 pub struct FrecencyHistory {
     pub(crate) db: Option<Db>,
     pub store: Option<Arc<FrecencyStore>>,
+    // Script sessions keep recording visits while the saved rows are still
+    // on disk. A read can populate this through &self; the next mutation
+    // moves the result into the ordinary store.
+    deferred: Option<OnceLock<FrecencyStore>>,
+    // The session epoch still applies to undated rows after the first query.
+    script_epoch: Option<f64>,
     histories: Option<Vec<ItemStats>>,
     current_index: usize,
     pub search_word: Option<String>,
     prev_search_word: String,
     matcher: SkimMatcherV2,
     sender: Option<Sender<FrecencyMsg>>,
+    pending: PendingChanges,
+    startup_visits: Option<Vec<DirectoryVisit>>,
     revision: u64,
 }
 
@@ -85,6 +93,8 @@ impl FrecencyHistory {
         let matcher = SkimMatcherV2::default();
         FrecencyHistory {
             db: None,
+            deferred: None,
+            script_epoch: None,
             store: Some(Arc::new(FrecencyStore::default())),
             histories: None,
             current_index: 0,
@@ -92,120 +102,150 @@ impl FrecencyHistory {
             prev_search_word: "".to_string(),
             matcher,
             sender: None,
+            pending: PendingChanges::default(),
+            startup_visits: None,
             revision: 0,
         }
+    }
+
+    pub(crate) fn new_for_startup() -> Self {
+        Self {
+            startup_visits: Some(Vec::new()),
+            ..Self::new()
+        }
+    }
+
+    /// The loader has already read the snapshot and started its writer.
+    pub(crate) fn install_startup_history(&mut self, mut loaded: Self) {
+        for visit in self.startup_visits.take().unwrap_or_default() {
+            loaded.record_visit(visit);
+        }
+        loaded.save_background();
+        *self = loaded;
+    }
+
+    pub(crate) fn end_startup_initialization(&mut self) {
+        // Keep the live store for this session after a failed database open.
+        self.startup_visits = None;
     }
 
     /// Create a frecency history from a database file.
     pub fn from_file(name: &str) -> Result<Self> {
         let file_path = environment::get_data_file(format!("{}.db", name).as_str())?;
-        let matcher = SkimMatcherV2::default();
+        Self::from_db(Db::new(file_path)?)
+    }
 
-        let db = Db::new(file_path)?;
-        let mut store = FrecencyStore::default();
+    pub(crate) fn for_script(name: &str) -> Result<Self> {
+        let file_path = environment::get_data_file(format!("{name}.db").as_str())?;
+        Ok(Self::deferred_from_db(Db::new(file_path)?))
+    }
 
-        // Load from DB snapshot
-        let conn = db.get_connection();
-        if let Ok(mut stmt) = conn.prepare("SELECT path, score, last_accessed, access_count, half_life, context FROM directory_snapshot") {
-             let rows = stmt.query_map([], |row| {
-                let path: String = row.get(0)?;
-                let score: f64 = row.get(1)?;
-                let _last_accessed: i64 = row.get(2)?;
-                let _access_count: i64 = row.get(3)?;
-                let half_life: f64 = row.get(4)?;
-                let context: Option<String> = row.get(5)?;
+    fn deferred_from_db(db: Db) -> Self {
+        Self::script_at(db, dsh_frecency::current_time_secs())
+    }
 
-                let mut item = ItemStats::new(&path, store.reference_time, half_life as f32, context);
-                item.set_frecency(score as f32);
-                Ok(item)
-            });
-
-            if let Ok(iter) = rows {
-                for item in iter.flatten() {
-                    store.items.push(item);
-                }
-            }
+    fn script_at(db: Db, start: f64) -> Self {
+        Self {
+            db: Some(db),
+            deferred: Some(OnceLock::new()),
+            script_epoch: Some(start),
+            store: Some(Arc::new(FrecencyStore {
+                reference_time: start,
+                ..Default::default()
+            })),
+            ..Self::new()
         }
+    }
 
-        drop(conn);
-        // Rows come back in rowid order, and `INSERT OR REPLACE` reassigns
-        // rowids on every save, so re-sort by name to restore the invariant
-        // `FrecencyStore::get` / `search_prefix_range` rely on (see
-        // dsh-frecency/src/store.rs).
-        store.items.sort_by(|a, b| a.item.cmp(&b.item));
-        store.size = store.items.len();
-
-        Ok(FrecencyHistory {
+    /// Create a frecency history backed by an open database.
+    pub(crate) fn from_db(db: Db) -> Result<Self> {
+        let store = read_snapshot(&db.get_connection(), FrecencyStore::default(), None)
+            .unwrap_or_else(|err| {
+                tracing::warn!("frecency: failed to load directory snapshot: {err}");
+                FrecencyStore::default()
+            });
+        Ok(Self {
             db: Some(db),
             store: Some(Arc::new(store)),
-            histories: None,
-            current_index: 0,
-            search_word: None,
-            prev_search_word: "".to_string(),
-            matcher,
-            sender: None,
-            revision: 0,
+            ..Self::new()
         })
+    }
+
+    fn snapshot(&self) -> Result<Option<&FrecencyStore>> {
+        let (Some(cache), Some(db), Some(session)) = (&self.deferred, &self.db, &self.store) else {
+            return Ok(self.store.as_deref());
+        };
+        if cache.get().is_none() {
+            // Same lock order as flush_changes. A visit is either committed
+            // or queued (including a failed batch), never both or in flight.
+            let conn = db.get_connection();
+            // Legacy rows have no absolute access time. Their fallback must
+            // precede visits made since startup, even on a much later query.
+            let mut store = read_snapshot(
+                &conn,
+                FrecencyStore {
+                    half_life: session.half_life,
+                    ..Default::default()
+                },
+                self.script_epoch,
+            )?;
+            for change in self.pending.lock().iter() {
+                // Deletes require prune(), which materializes the store first.
+                if let DirectoryChange::Visit(visit) = change {
+                    store.add_at(&visit.path, visit.context.clone(), visit.at);
+                }
+            }
+            store.size = store.items.len();
+            let _ = cache.set(store);
+        }
+        Ok(cache.get())
+    }
+
+    fn query_store(&self) -> Option<&FrecencyStore> {
+        self.snapshot().unwrap_or_else(|err| {
+            tracing::warn!("frecency: failed to load directory snapshot: {err}");
+            self.store.as_deref()
+        })
+    }
+
+    fn promote_snapshot(&mut self) {
+        if let Some(store) = self.deferred.as_mut().and_then(OnceLock::take) {
+            self.store = Some(Arc::new(store));
+            self.deferred = None;
+        }
     }
 
     /// Start the background writer thread.
     pub fn start_background_writer(&mut self) {
         if let Some(db) = &self.db {
             let db_clone = db.clone();
+            let pending = self.pending.clone();
+            let epoch = self.script_epoch;
             let (tx, rx) = mpsc::channel();
             self.sender = Some(tx);
 
             thread::spawn(move || {
-                let mut db = db_clone;
+                let db = db_clone;
                 while let Ok(msg) = rx.recv() {
                     match msg {
-                        FrecencyMsg::Save(store) => {
-                            let _ = Self::save_sync(&mut db, &store);
-                        }
-                        FrecencyMsg::LogVisit(path, timestamp, context) => {
-                            let conn = db.get_connection();
-                            let _ = conn.execute(
-                                 "INSERT INTO directory_visits (path, timestamp, context) VALUES (?1, ?2, ?3)",
-                                 rusqlite::params![path, timestamp, context],
-                             );
+                        FrecencyMsg::Save => {
+                            if let Err(err) = flush_changes(&db, &pending) {
+                                tracing::warn!("frecency: saving visits failed: {err}");
+                            }
                         }
                         FrecencyMsg::Reload {
                             base_revision,
-                            base_store,
+                            half_life,
                             complete,
                         } => {
-                            complete(Self::load_reload_snapshot(&db, base_revision, base_store));
+                            complete(flush_changes(&db, &pending).and_then(|()| {
+                                Self::load_reload_snapshot(&db, base_revision, half_life, epoch)
+                            }));
                         }
                     }
                 }
             });
         }
-    }
-
-    fn save_sync(db: &mut Db, store: &FrecencyStore) -> Result<()> {
-        let mut conn = db.get_connection();
-        let tx = conn.transaction()?;
-        {
-            let mut stmt = tx.prepare(
-                 "INSERT OR REPLACE INTO directory_snapshot (path, score, last_accessed, access_count, half_life, context) 
-                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-             )?;
-
-            for item in &store.items {
-                let serializer = dsh_frecency::ItemStatsSerializer::from(item);
-                let half_life = 12.0 * 3600.0;
-                stmt.execute(rusqlite::params![
-                    serializer.item,
-                    serializer.frecency,
-                    serializer.last_accessed,
-                    serializer.num_accesses,
-                    half_life,
-                    serializer.context,
-                ])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
     }
 
     /// Set the search word for filtering.
@@ -243,37 +283,12 @@ impl FrecencyHistory {
 
     /// Save the frecency store to the database.
     pub fn save(&mut self) -> Result<()> {
-        if let Some(db) = &self.db
-            && let Some(ref mut store) = self.store
-            && store.changed
-        {
-            let mut conn = db.get_connection();
-            let tx = conn.transaction()?;
-
-            {
-                let mut stmt = tx.prepare(
-                    "INSERT OR REPLACE INTO directory_snapshot (path, score, last_accessed, access_count, half_life, context) 
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-                )?;
-
-                for item in &store.items {
-                    let serializer = dsh_frecency::ItemStatsSerializer::from(item);
-                    let half_life = 12.0 * 3600.0;
-                    stmt.execute(rusqlite::params![
-                        serializer.item,
-                        serializer.frecency,
-                        serializer.last_accessed,
-                        serializer.num_accesses,
-                        half_life,
-                        serializer.context,
-                    ])?;
-                }
+        self.promote_snapshot();
+        if let Some(db) = &self.db {
+            flush_changes(db, &self.pending)?;
+            if let Some(store) = &mut self.store {
+                Arc::make_mut(store).changed = false;
             }
-
-            tx.commit()?;
-
-            let store_mut = Arc::make_mut(store);
-            store_mut.changed = false;
         }
         Ok(())
     }
@@ -283,7 +298,9 @@ impl FrecencyHistory {
         let (Some(db), Some(store)) = (self.db.clone(), self.store.clone()) else {
             return Ok(());
         };
-        let snapshot = Self::load_reload_snapshot(&db, self.revision, store)?;
+        flush_changes(&db, &self.pending)?;
+        let snapshot =
+            Self::load_reload_snapshot(&db, self.revision, store.half_life, self.script_epoch)?;
         let _ = self.apply_reload_snapshot(snapshot);
         Ok(())
     }
@@ -298,7 +315,7 @@ impl FrecencyHistory {
         sender
             .send(FrecencyMsg::Reload {
                 base_revision: self.revision,
-                base_store: Arc::clone(store),
+                half_life: store.half_life,
                 complete: Box::new(complete),
             })
             .is_ok()
@@ -307,37 +324,17 @@ impl FrecencyHistory {
     fn load_reload_snapshot(
         db: &Db,
         base_revision: u64,
-        base_store: Arc<FrecencyStore>,
+        half_life: f32,
+        script_epoch: Option<f64>,
     ) -> Result<FrecencyReloadSnapshot> {
-        let conn = db.get_connection();
-        let mut stmt = conn.prepare("SELECT path, score, last_accessed, access_count, half_life, context FROM directory_snapshot")?;
-
-        let rows = stmt.query_map([], |row| {
-            let path: String = row.get(0)?;
-            let score: f64 = row.get(1)?;
-            let last_accessed: f64 = row.get(2)?;
-            let access_count: i64 = row.get(3)?;
-            let half_life: f64 = row.get(4)?;
-            let context: Option<String> = row.get(5)?;
-            Ok((path, score, last_accessed, access_count, half_life, context))
-        })?;
-
-        let mut store = (*base_store).clone();
-
-        for row in rows {
-            let (path, score, _last_accessed, _access_count, half_life, context) = row?;
-            match store.items.binary_search_by(|item| item.item.cmp(&path)) {
-                Ok(_) => {}
-                Err(index) => {
-                    let mut item =
-                        ItemStats::new(&path, store.reference_time, half_life as f32, context);
-                    item.set_frecency(score as f32);
-                    store.items.insert(index, item);
-                }
-            }
-        }
-        store.size = store.items.len();
-
+        let store = read_snapshot(
+            &db.get_connection(),
+            FrecencyStore {
+                half_life,
+                ..Default::default()
+            },
+            script_epoch,
+        )?;
         Ok(FrecencyReloadSnapshot {
             base_revision,
             store: Arc::new(store),
@@ -351,6 +348,7 @@ impl FrecencyHistory {
         if self.revision != snapshot.base_revision {
             return FrecencyReloadApply::Stale;
         }
+        self.deferred = None;
         self.store = Some(snapshot.store);
         self.histories = None;
         self.reset_index();
@@ -364,15 +362,16 @@ impl FrecencyHistory {
 
     /// Save in background using the writer thread.
     pub fn save_background(&mut self) {
-        if let Some(ref mut store) = self.store
-            && store.changed
+        if self.pending.lock().is_empty() {
+            return;
+        }
+        if let Some(sender) = &self.sender
+            && sender.send(FrecencyMsg::Save).is_ok()
         {
-            if let Some(sender) = &self.sender {
-                let _ = sender.send(FrecencyMsg::Save(Arc::clone(store)));
-                Arc::make_mut(store).changed = false;
-            } else {
-                let _ = self.save();
-            }
+            return;
+        }
+        if let Err(err) = self.save() {
+            tracing::warn!("frecency: saving visits failed: {err}");
         }
     }
 
@@ -393,6 +392,7 @@ impl FrecencyHistory {
 
     /// Force the store to be marked as changed.
     pub fn force_changed(&mut self) {
+        self.promote_snapshot();
         if let Some(ref mut store) = self.store {
             Arc::make_mut(store).changed = true;
             self.bump_revision();
@@ -401,29 +401,33 @@ impl FrecencyHistory {
 
     /// Add a new entry to the frecency history.
     pub fn add(&mut self, history: &str) {
-        if let Some(ref mut store) = self.store {
-            let ctx = get_current_context();
-            Arc::make_mut(store).add(history, ctx.clone());
-
-            // Log to directory_visits
-            if let Some(sender) = &self.sender {
-                let now = Local::now().timestamp();
-                let _ = sender.send(FrecencyMsg::LogVisit(history.to_string(), now, ctx));
-            } else if let Some(db) = &self.db {
-                let conn = db.get_connection();
-                let now = Local::now().timestamp();
-                let _ = conn.execute(
-                    "INSERT INTO directory_visits (path, timestamp, context) VALUES (?1, ?2, ?3)",
-                    rusqlite::params![history, now, ctx],
-                );
-            }
-            self.bump_revision();
+        if let Some(store) = &self.store {
+            self.record_visit(DirectoryVisit {
+                path: history.to_owned(),
+                at: dsh_frecency::current_time_secs(),
+                context: get_current_context(),
+                half_life: store.half_life,
+                legacy_since: self.script_epoch,
+            });
         }
+    }
+
+    fn record_visit(&mut self, visit: DirectoryVisit) {
+        self.promote_snapshot();
+        if let Some(store) = &mut self.store {
+            Arc::make_mut(store).add_at(&visit.path, visit.context.clone(), visit.at);
+        }
+        if let Some(startup) = &mut self.startup_visits {
+            startup.push(visit);
+        } else if self.db.is_some() {
+            self.pending.lock().push(DirectoryChange::Visit(visit));
+        }
+        self.bump_revision();
     }
 
     /// Search for a recent path with the given prefix.
     pub fn search_recent_prefix(&self, pattern: &str) -> Option<String> {
-        if let Some(ref store) = self.store {
+        if let Some(store) = self.query_store() {
             let range = store.search_prefix_range(pattern);
             store
                 .items
@@ -436,15 +440,38 @@ impl FrecencyHistory {
         }
     }
 
-    /// Prune old entries from the store.
-    pub fn prune(&mut self) {
-        if let Some(ref mut store) = self.store {
-            let before = store.items.len();
-            Arc::make_mut(store).prune();
-            if store.items.len() != before {
-                self.bump_revision();
+    /// Prune entries whose directory no longer exists, in memory and in the
+    /// database: saves only upsert, so a row left behind would come back on
+    /// the next load or reload.
+    pub fn prune(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            self.startup_visits.is_none(),
+            "directory history is still loading"
+        );
+        self.snapshot()?;
+        self.promote_snapshot();
+        let Some(ref mut store) = self.store else {
+            return Ok(());
+        };
+        let store = Arc::make_mut(store);
+        let before: Vec<String> = store.items.iter().map(|item| item.item.clone()).collect();
+        store.prune();
+        let removed: Vec<String> = before
+            .into_iter()
+            .filter(|path| {
+                store
+                    .items
+                    .binary_search_by(|item| item.item.as_str().cmp(path))
+                    .is_err()
+            })
+            .collect();
+        if !removed.is_empty() {
+            self.bump_revision();
+            if self.db.is_some() {
+                self.pending.lock().push(DirectoryChange::Delete(removed));
             }
         }
+        self.save()
     }
 
     /// Search for a path with context boosting.
@@ -453,7 +480,7 @@ impl FrecencyHistory {
         pattern: &str,
         context: Option<&str>,
     ) -> Option<String> {
-        if let Some(ref store) = self.store {
+        if let Some(store) = self.query_store() {
             let range = store.search_prefix_range(pattern);
             store
                 .items
@@ -478,7 +505,7 @@ impl FrecencyHistory {
         pattern: &str,
         context: Option<&str>,
     ) -> Vec<ItemStats> {
-        let Some(ref store) = self.store else {
+        let Some(store) = self.query_store() else {
             return Vec::new();
         };
 
@@ -502,7 +529,7 @@ impl FrecencyHistory {
 
     /// Get sorted items by the given method.
     pub fn sorted(&self, sort_method: &SortMethod) -> Vec<ItemStats> {
-        if let Some(ref store) = self.store {
+        if let Some(store) = self.query_store() {
             store.sorted(sort_method)
         } else {
             Vec::new()
@@ -516,6 +543,9 @@ impl FrecencyHistory {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod background_reload_tests {
@@ -541,7 +571,8 @@ mod background_reload_tests {
         let snapshot = FrecencyHistory::load_reload_snapshot(
             &db,
             history.revision,
-            history.store.clone().unwrap(),
+            history.store.as_ref().unwrap().half_life,
+            None,
         )
         .unwrap();
         history.add("/local");

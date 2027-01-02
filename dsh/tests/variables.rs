@@ -591,6 +591,27 @@ fn read_rejects_unsupported_shapes() {
     }
 }
 
+#[test]
+fn read_rejects_nul_without_losing_the_exported_value() {
+    let command = "export FOO=old; read FOO; echo \"value=[$FOO] status=$?\"; /usr/bin/env";
+    for bytes in [b"new\0value\n".as_slice(), b"new\0value"] {
+        let output = common::run_dsh_with_input(
+            ["-c", command],
+            Some(bytes),
+            std::time::Duration::from_secs(10),
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{bytes:?}: {stderr:?}");
+        assert!(stdout.lines().any(|line| line == "value=[old] status=1"));
+        assert!(stdout.lines().any(|line| line == "FOO=old"));
+        assert!(
+            stderr.contains("read:") && stderr.contains("NUL"),
+            "{stderr:?}"
+        );
+    }
+}
+
 /// Invalid UTF-8 never partially updates the variable.
 #[test]
 fn read_invalid_utf8_keeps_the_old_value() {

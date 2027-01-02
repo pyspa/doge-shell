@@ -1,36 +1,9 @@
-//! Inline tests moved out of `repl/mod.rs`: background-tick timing,
-//! `DoublePressState`, `input_analysis::command_is_valid`, and
-//! `analyze_input` suffix calculation.
+//! Tests for `DoublePressState`, `input_analysis::command_is_valid`,
+//! and `analyze_input` suffix calculation.
 use super::*;
 use crate::environment::Environment;
 use crate::shell::Shell;
 use std::thread;
-
-#[tokio::test]
-async fn background_interval_ticks_even_with_busy_events() {
-    let mut interval = interval_at(TokioInstant::now(), Duration::from_millis(5));
-    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut events = futures::stream::repeat(());
-
-    let deadline = TokioInstant::now() + Duration::from_millis(50);
-    let mut ticks = 0usize;
-
-    while ticks < 3 && TokioInstant::now() < deadline {
-        tokio::select! {
-            _ = interval.tick() => {
-                ticks += 1;
-            }
-            _ = events.next() => {
-                tokio::task::yield_now().await;
-            }
-        }
-    }
-
-    assert!(
-        ticks >= 3,
-        "background interval ticks were starved; observed {ticks}"
-    );
-}
 
 #[test]
 fn test_ctrl_c_state_single_press() {
@@ -131,55 +104,20 @@ async fn test_analyze_input_suffix_calculation() {
     let input_str = format!("ls {}", partial);
     repl.input.reset(input_str.clone());
 
-    // analyze_input usage: input, completion (start with None)
-    let analysis = repl.analyze_input(&input_str, None);
-    let full = analysis.completion_full;
-    let comp_suffix = analysis.completion;
-
-    // Expectation: completion found (hits valid path logic)
-    // Note: completion::path_completion_prefix depends on CWD.
-    // Cargo.toml should be in CWD when running tests for dsh package.
-
-    if let Some(s) = comp_suffix {
-        assert_eq!(
-            s, suffix,
-            "Suffix should be 'l' for Cargo.tom -> Cargo.toml"
-        );
-        // Full string should be "ls Cargo.toml"
-        if let Some(f) = full {
-            assert_eq!(f, format!("ls {}", test_file));
-        } else {
-            panic!("Should have returned full completion string");
-        }
-    } else {
-        // If it returns None, it might mean CWD is not as expected or file not found.
-        // We'll skip asserting if environment doesn't match, but ideally it should pass in this repo.
-        // println!("Skipping test as Cargo.toml was not found or completion failed");
+    repl.print_input(&mut Vec::new(), false, true);
+    if let Some(full) = repl.input.completion.as_deref() {
+        assert_eq!(full.strip_prefix(&input_str), Some(suffix));
+        assert_eq!(full, format!("ls {test_file}"));
     }
 
-    // Case 2: Mid-line edit (this was the buggy case for suffix calc logic?)
-    // Actually the logic `c[input.len()..]` was the problem in `print_input`.
-    // Current logic in `analyze_input` constructs full string correctly using `split_current_pos`.
-
-    // "ls Cargo.tom -lat"
-    // Cursor after "tom"
+    // Tab can replace the word under the cursor. Inline suffixes are only
+    // offered at the end of the input, where they can be accepted.
     let input_mid = "ls Cargo.tom -lat";
     repl.input.reset(input_mid.to_string());
-    repl.input.move_to_begin();
-    // Move to after "Cargo.tom" (3 + 9 = 12)
-    repl.input.move_by(12);
-
-    let analysis_mid = repl.analyze_input(input_mid, None);
-    let full_mid = analysis_mid.completion_full;
-    let suffix_mid = analysis_mid.completion;
-
-    if let Some(s) = suffix_mid {
-        assert_eq!(s, "l", "Suffix should be 'l'");
-        // Full completion should insert 'l' at cursor: "ls Cargo.toml -lat"
-        if let Some(f) = full_mid {
-            assert_eq!(f, "ls Cargo.toml -lat");
-        }
-    }
+    repl.input.move_to("ls Cargo.tom".len());
+    repl.print_input(&mut Vec::new(), false, true);
+    assert!(repl.inline_suggestion_suffix().is_none());
+    assert!(repl.input.color_ranges.is_some());
 }
 
 #[tokio::test]
@@ -268,4 +206,132 @@ async fn quote_closer_nested_substitution_preserves_literal_input_policy() {
         assert_eq!(repl.input.cursor(), before.chars().count() + 1);
         assert_eq!(repl.state.multiline_buffer, prefix);
     }
+}
+
+#[tokio::test]
+async fn space_only_expands_a_complete_unquoted_abbreviation() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    for (prefix, input, cursor, expected) in [
+        ("", "echo code", 7, "echo co de"),
+        ("echo \"head\n", "co", 2, "co "),
+        ("", r"echo work\ co", 13, r"echo work\ co "),
+        ("", "X=1 echo sc", 11, "X=1 echo SCOPED "),
+        ("", "echo 日 co", 9, "echo 日 EXPANDED "),
+        ("echo first |\n", "echo sc", 7, "echo SCOPED "),
+    ] {
+        let environment = Environment::new_synthetic();
+        {
+            let mut env = environment.write();
+            env.variable_state
+                .abbreviations
+                .insert("co".into(), "EXPANDED".into());
+            env.variable_state
+                .command_abbreviations
+                .entry("echo".into())
+                .or_default()
+                .insert("sc".into(), "SCOPED".into());
+        }
+        let mut shell = Shell::new(environment);
+        let mut repl = Repl::new(&mut shell);
+        repl.state.multiline_buffer = prefix.into();
+        repl.input.reset(input.into());
+        repl.input.move_to(cursor);
+        repl.handle_key_event(&KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert_eq!(repl.input.as_str(), expected);
+        assert!(repl.input.undo());
+        assert_eq!((repl.input.as_str(), repl.input.cursor()), (input, cursor));
+    }
+}
+
+#[tokio::test]
+async fn external_editor_reads_the_full_draft_and_preserves_unmodified_newlines() {
+    use crate::repl::state::InteractiveAction;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let editor = dir.path().join("fixture editor");
+    // Capture the input beside the helper. Simulate editors that rewrite the
+    // file by rename, append a final newline, clear it, or exit unsuccessfully.
+    std::fs::write(
+        &editor,
+        r#"#!/bin/sh
+cat "$2" > "$0.input"
+case "$1" in
+    unchanged) ;;
+    newline) printf '\n' >> "$2" ;;
+    changed) printf 'echo changed\n' > "$2.new" && mv "$2.new" "$2" ;;
+    empty) : > "$2" ;;
+    failed) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = Environment::new_synthetic();
+    let mut shell = Shell::new(env.clone());
+    let mut repl = Repl::new(&mut shell);
+    repl.state.multiline_buffer = "echo first |\n".into();
+    for (mode, tail, expected) in [
+        ("unchanged", "cat\n\n", None),
+        ("newline", "cat", None),
+        ("changed", "cat", Some("echo changed")),
+        ("empty", "cat", Some("")),
+        ("failed", "cat", None),
+    ] {
+        repl.input.reset(tail.into());
+        repl.input.move_to(1);
+        let (_, spans) = placeholder::expand("{{first}} / {{second}}");
+        repl.state.placeholders = placeholder::PlaceholderState::new(&spans, 0);
+        env.write().set_shell_var(
+            "VISUAL".into(),
+            shell_words::join([editor.to_str().unwrap(), mode]),
+        );
+        let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+        repl.handle_key_event(&ctrl('x')).await.unwrap();
+        let ReplControlFlow::RunInteractive(edit) =
+            repl.handle_key_event(&ctrl('e')).await.unwrap()
+        else {
+            panic!("expected editor handoff")
+        };
+        let result = edit();
+        assert_eq!(
+            std::fs::read_to_string(editor.with_extension("input")).unwrap(),
+            format!("echo first |\n{tail}")
+        );
+        if mode == "failed" {
+            assert!(result.is_err());
+        } else {
+            let actual = result.unwrap().map(|action| match action {
+                InteractiveAction::ReplaceLogicalInput { text } => text,
+                other => panic!("unexpected editor action: {other:?}"),
+            });
+            assert_eq!(actual.as_deref(), expected, "{mode}");
+        }
+        assert_eq!((repl.input.as_str(), repl.input.cursor()), (tail, 1));
+        if expected.is_none() {
+            repl.handle_key_event(&KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT))
+                .await
+                .unwrap();
+            assert_eq!(repl.input.cursor(), spans[1].start, "{mode}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn clear_screen_allows_the_current_argument_hint_to_be_repainted() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut shell = Shell::new(Environment::new_synthetic());
+    let mut repl = Repl::new(&mut shell);
+    repl.input.reset("git log --oneline".into());
+    repl.ai_ui.last_explanation = Some("display one line per commit".into());
+    repl.handle_key_event(&KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL))
+        .await
+        .unwrap();
+    assert!(repl.ai_ui.last_explanation.is_none());
+    assert_eq!(repl.input.as_str(), "git log --oneline");
 }

@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use dsh_types::process_runtime::CommandRuntimeSnapshot;
-use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use tempfile::Builder;
 
 /// Resolve the editor command line from logical shell state.
@@ -43,25 +42,59 @@ pub fn launch_editor(
     editor: Option<&str>,
     path: &std::path::Path,
 ) -> Result<()> {
-    // Determine the editor command
-    // Order: $VISUAL -> $EDITOR -> emacsclient -nw -> vim -> nano
+    launch_editor_at(snapshot, visual, editor, path, None)
+}
+
+pub(crate) fn launch_editor_at(
+    snapshot: &CommandRuntimeSnapshot,
+    visual: Option<&str>,
+    editor: Option<&str>,
+    path: &std::path::Path,
+    position: Option<(u32, u32)>,
+) -> Result<()> {
     let editor_cmd = editor_command_for(snapshot, visual, editor);
-
-    // Validated launch: keep the existing whitespace split, so editor
-    // commands with arguments (`emacsclient -nw`, `code -n`) keep working.
-    // Only the executable resolution moved to the runtime authority.
-    let parts: Vec<&str> = editor_cmd.split_whitespace().collect();
-    if parts.is_empty() {
-        return Err(anyhow::anyhow!("No editor found"));
+    anyhow::ensure!(!editor_cmd.contains('\0'), "NUL in editor command");
+    // An editor setting is an argv list. Protect literal '#' from shell_words'
+    // comment handling with a byte that cannot occur in a process argument.
+    let protected = editor_cmd.replace('#', "\0");
+    let parts = shell_words::split(&protected)
+        .context("Invalid quoting in editor command")?
+        .into_iter()
+        .map(|part| part.replace('\0', "#"))
+        .collect::<Vec<_>>();
+    let (program, args) = parts.split_first().context("No editor found")?;
+    let mut command = snapshot.std_command(program).context("No editor found")?;
+    command.args(args);
+    if let Some((line, col)) = position {
+        let name = std::path::Path::new(program)
+            .file_name()
+            .and_then(|p| p.to_str())
+            .unwrap_or_default();
+        match name {
+            "vi" | "vim" | "nvim" | "view" => {
+                command.arg(format!("+call cursor({line},{col})")).arg(path);
+            }
+            "nano" => {
+                command.arg(format!("+{line},{col}")).arg(path);
+            }
+            "emacs" | "emacsclient" => {
+                command
+                    .arg(format!("+{line}:{}", col.saturating_sub(1)))
+                    .arg(path);
+            }
+            "code" | "code-insiders" | "codium" | "cursor" => {
+                let mut target = path.as_os_str().to_owned();
+                target.push(format!(":{line}:{col}"));
+                command.arg("--goto").arg(target);
+            }
+            _ => {
+                command.arg(path);
+            }
+        }
+    } else {
+        command.arg(path);
     }
-
-    let status = snapshot
-        .std_command(parts[0])
-        .ok_or_else(|| anyhow::anyhow!("No editor found"))?
-        .args(&parts[1..])
-        .arg(path)
-        .status()
-        .context("Failed to launch editor")?;
+    let status = command.status().context("Failed to launch editor")?;
 
     if !status.success() {
         return Err(anyhow::anyhow!("Editor exited with non-zero status"));
@@ -78,7 +111,7 @@ pub fn launch_editor(
 ///
 /// # Returns
 ///
-/// * `Result<String>` - The modified content after the editor is closed.
+/// * `Result<String>` - The exact edited content, including trailing newlines.
 pub fn open_editor(
     snapshot: &CommandRuntimeSnapshot,
     visual: Option<&str>,
@@ -86,32 +119,24 @@ pub fn open_editor(
     content: &str,
     extension: &str,
 ) -> Result<String> {
-    // 1. Create a temporary file
-    let mut temp_file = Builder::new()
+    edit_file(snapshot, visual, editor, content, extension)
+}
+
+/// Read back the exact contents, including any newlines in a command buffer.
+pub(crate) fn edit_file(
+    snapshot: &CommandRuntimeSnapshot,
+    visual: Option<&str>,
+    editor: Option<&str>,
+    content: &str,
+    extension: &str,
+) -> Result<String> {
+    let mut file = Builder::new()
         .prefix("doge_edit_")
-        .suffix(&format!(".{}", extension))
+        .suffix(&format!(".{extension}"))
         .tempfile()?;
-
-    // 2. Write content to the temporary file
-    temp_file.write_all(content.as_bytes())?;
-    let temp_path = temp_file.path().to_path_buf();
-
-    // 3. Launch the editor
-    launch_editor(snapshot, visual, editor, &temp_path)?;
-
-    // 4. Read the modified content back
-    let mut modified_content = String::new();
-    let mut file = File::open(&temp_path)?;
-    file.read_to_string(&mut modified_content)?;
-
-    // Trim trailing newline added by some editors if it wasn't there before?
-    // Usually shells execute exactly what's in the file.
-    // However, editors usually add a newline at EOF.
-    // If the original content didn't have it, we might want to strip it,
-    // but for shell commands, a trailing newline is usually fine or ignored.
-    // We'll return as is, trimming only if it's strictly whitespace potentially.
-    // But let's just return the file content.
-    Ok(modified_content.trim_end_matches('\n').to_string())
+    file.write_all(content.as_bytes())?;
+    launch_editor(snapshot, visual, editor, file.path())?;
+    Ok(std::fs::read_to_string(file.path())?)
 }
 
 #[cfg(test)]
@@ -141,6 +166,27 @@ mod tests {
         let snapshot = empty_snapshot();
         // No logical editor and nothing on the empty logical PATH: nano.
         assert_eq!(editor_command_for(&snapshot, Some("  "), Some("")), "nano");
+    }
+
+    #[test]
+    fn editor_receives_quoted_and_empty_arguments_without_interpretation() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let editor = dir.path().join("test editor");
+        std::fs::write(
+            &editor,
+            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" > \"$6\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let command = format!(
+            "{} $HOME #draft --wait",
+            shell_words::join([editor.to_str().unwrap(), "two words", ""])
+        );
+        let text = open_editor(&empty_snapshot(), Some(&command), None, "", "sh").unwrap();
+        assert_eq!(text, "6\ntwo words\n\n$HOME\n#draft\n--wait\n");
+        let bad = edit_file(&empty_snapshot(), Some("'unclosed"), None, "", "sh").unwrap_err();
+        assert!(bad.to_string().contains("quoting"));
     }
 
     #[test]

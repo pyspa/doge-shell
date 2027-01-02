@@ -43,7 +43,7 @@ does not guarantee entitlement. See [subscription details](../docs/design/ai/sub
 
 For a noninteractive request, set `AI_CHAT_PROVIDER=chatgpt_subscription` and
 `AI_CHAT_SUBSCRIPTION_MODEL=<catalog-slug>` in the invoking environment (or
-`config.lisp`), then run `dogesh -c '! hello'` after user-operated sign-in.
+`config.lisp`), then run `dogesh --allow-chat -c '! hello'` after user-operated sign-in.
 
 ### OpenCode Go / Zen
 
@@ -75,9 +75,19 @@ To use the API-key provider:
    Optional settings:
 
    `OPENAI_API_KEY` and `OPEN_AI_API_KEY` are accepted as fallbacks, as are
-   `OPENAI_BASE_URL` and `OPENAI_MODEL`. Every setting below is read as a shell
-   variable first and from the process environment second, so `config.lisp` can
-   set any of them without an `export`.
+   `OPENAI_BASE_URL` and `OPENAI_MODEL`. doge-shell imports the process environment at startup.
+   To persist your model and reasoning effort, add these forms to
+   `~/.config/dogesh/config.lisp` (or `$XDG_CONFIG_HOME/dogesh/config.lisp`):
+
+   ```lisp
+   (vset "AI_CHAT_MODEL" "gpt-5-mini")
+   (vset "AI_CHAT_REASONING_EFFORT" "high")
+   ```
+
+   The file takes precedence over inherited values. Run `doctor ai` to check
+   the configured effort. The ChatGPT subscription provider also uses this effort
+   setting. For that provider, set the model with `AI_CHAT_SUBSCRIPTION_MODEL`.
+   Accepted effort levels depend on the selected model.
 
    | Variable | Default | Purpose |
    | --- | --- | --- |
@@ -85,7 +95,7 @@ To use the API-key provider:
    | `AI_SUMMARY_MODEL` | chat model | Model used to summarize a long conversation |
    | `AI_CHAT_BASE_URL` | `https://api.openai.com/v1/` | Base URL; requests go to `{base}/responses` (or `{base}/chat/completions` with `AI_CHAT_API=chat_completions`) |
    | `AI_CHAT_API` | `responses` | Wire API. The OpenAI Responses API is the default; set `chat_completions` (alias `compat`) to use the older Chat Completions-compatible API, e.g. for a local or gateway server that has no `/responses` |
-   | `AI_CHAT_ALLOW_INSECURE_HTTP` | off | Allow an `http://` base URL (local models) |
+   | `AI_CHAT_ALLOW_INSECURE_HTTP` | off | Allow an `http://` base URL (local models). Without it an `http://` or scheme-less base URL is a configuration error; it is never replaced with the OpenAI endpoint |
    | `AI_CHAT_TIMEOUT_SECS` | `180` | Total per-request timeout |
    | `AI_CHAT_REASONING_EFFORT` | unset (provider default; on `chat_completions`, `none` on `tools` requests to a `gpt-5`/`gpt-6`/`o1`/`o3`/`o4` model) | Reasoning effort (`reasoning.effort` on Responses, `reasoning_effort` on Chat Completions) sent with every request, e.g. `none`/`minimal`/`low`/`medium`/`high` (provider-dependent). Set explicitly and it is sent on every request, including JSON generation (`safe-run`'s risk check, comp-gen), so `none` trades reasoning quality there too |
    | `AI_CHAT_SESSION_TTL_SECS` | `1800` | Idle timeout for the carried conversation; the clock restarts on each turn that finishes (a rewound failed turn does not restart it). `0` disables carrying it forward |

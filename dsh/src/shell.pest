@@ -3,7 +3,12 @@ sp              = _{ " " | "\t" | "\r" }
 // in word_char so a#b, X=#value and adjacent quoted/expanded parts keep it.
 comment         = @{ "#" ~ (!NEWLINE ~ ANY)* }
 linebreak       = _{ (sp* ~ comment? ~ NEWLINE)+ ~ sp* }
+// Never absorb an expansion opener, even when its body is malformed.
+literal_dollar = _{ "$" ~ !("{" | "(" | var_name_char | special_var | invocation_special) }
+// Reserve unsupported shell forms ($-, $[...], $'...', $"...").
+word_dollar = _{ literal_dollar ~ !("-" | "[" | "'" | "\"") }
 word_char       = _{
+    word_dollar |
     !("|" | "&" | ";" | " " | "\t" | "\r" | "\n" | "`" | "{" | "}" | "<" | ">" | "(" | ")" | "$" | "\"" | "'" | "*" | "?" | "[" | "\\") ~ ANY
 }
 escape_sequence =  { "\\" ~ ANY }
@@ -32,20 +37,37 @@ variable            =  { variable_braced | variable_indexed | variable_special |
 parameter_name     =  { (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 parameter_operator =  { ":-" | ":=" | ":?" | ":+" | "-" | "=" | "?" | "+" }
 parameter_expansion = { "${" ~ parameter_name ~ parameter_operator ~ parameter_word? ~ "}" }
+// Double quotes also cover nested parameter operands. Bare parentheses,
+// <( and >( are text here. Only an explicit $(...) opens a shell body.
+quoted_parameter_expansion = { "${" ~ parameter_name ~ (
+      &(":?" | "?") ~ parameter_operator ~ diagnostic_word?
+    | parameter_operator ~ quoted_parameter_word?
+) ~ "}" }
+// Error messages are expanded outside the surrounding double quotes. Keep
+// their single-quoted text opaque, including in nested default values.
+diagnostic_word = { (diagnostic_parameter | parameter_atom)+ }
+diagnostic_parameter = { "${" ~ parameter_name ~ parameter_operator ~ diagnostic_word? ~ "}" }
 // Operand text: any run that starts none of `$ " ' \` `}`. Spaces, `* ? [`,
 // `{`, `| & ; < > ( )` and newlines stay literal content here (they are only
 // separators at the top-level command layer). `\` starts an `escape_sequence`
-// and `$` starts a nested expansion/variable/substitution, so both terminate
-// the run and become their own part, preserving escape provenance.
-parameter_text      = ${ ( !("$" | "\"" | "'" | "\\" | "}") ~ ANY )+ }
-parameter_word      =  { parameter_word_part+ }
-parameter_word_part = _{
+// and even a literal `$` ends the run. Keep it separate so parameter_word
+// can recognize a following process substitution outside double quotes.
+parameter_text      = ${ word_dollar | (!("$" | "\"" | "'" | "\\" | "}") ~ ANY)+ }
+parameter_word        = { (parameter_expansion | proc_subst | subshell | parameter_atom)+ }
+// In "${x:-'...'}" both apostrophes are data. They pair for finding
+// the closing brace, but variables and substitutions inside stay active.
+quoted_parameter_word = { (quoted_apostrophes | quoted_parameter_atom)+ }
+quoted_parameter_atom = _{ quoted_parameter_expansion | !"'" ~ parameter_atom }
+quoted_apostrophes = _{ parameter_apostrophe ~ (apostrophe_text | quoted_parameter_atom)* ~ parameter_apostrophe }
+parameter_apostrophe = { "'" }
+// Match before escape_sequence: a final backslash or dollar is literal
+// and must leave the closing apostrophe available to both parsers.
+apostrophe_tail = _{ ("\\" | "$") ~ &"'" }
+apostrophe_text = { "}" | apostrophe_tail }
+parameter_atom = _{
       arithmetic_expansion
-    | parameter_expansion
     | quoted
     | command_subst
-    | proc_subst
-    | subshell
     | invocation_parameter
     | variable
     | escape_sequence
@@ -55,7 +77,10 @@ glob_char           = _{ "*" | "?" | "[" }
 glob_remaining_char = _{ word_char | glob_char | "]" | "{" | "}" | escape_sequence }
 glob_word           =  { (word_char | escape_sequence)* ~ glob_char ~ glob_remaining_char* }
 
-brace_word = { (word_char | escape_sequence | glob_char)* ~ "{" ~ glob_remaining_char* }
+// A glob prefix can already contain a literal '}', as in x[}]{a,"b"}.
+// Stop at its first unescaped '{' so the brace list owns the rest of the word.
+brace_start = _{ (word_char | escape_sequence)* ~ (glob_char ~ (!"{" ~ glob_remaining_char)*)? ~ "{" }
+brace_word  = { (brace_start | "}") ~ glob_remaining_char* }
 
 s_quoted         =  { "\'" ~ s_quoted_inner* ~ "\'" }
 s_quoted_inner   = _{
@@ -65,16 +90,16 @@ literal_s_quoted = ${ ("\\'" | !("\'") ~ ANY | sp)+ }
 
 d_quoted         =  { "\"" ~ d_quoted_inner* ~ "\"" }
 // `arithmetic_expansion` first so `$((...))` is not read as a `$(` prefix.
-// `parameter_expansion` before `variable` so `"${A:-x}"` is not read as a
+// `quoted_parameter_expansion` before `variable` so `"${A:-x}"` is not read as a
 // truncated `${A}` prefix.
-d_quoted_inner   = _{ arithmetic_expansion | command_subst | parameter_expansion | invocation_parameter
+d_quoted_inner   = _{ arithmetic_expansion | command_subst | quoted_parameter_expansion | invocation_parameter
     | variable | literal_d_quoted }
 // A `$` that starts no variable stays literal, so `"price is $"` keeps working.
 // Backtick is literal here: the grammar has no backtick-substitution rule, and
 // excluding it made the whole line truncate instead.
 literal_d_quoted = ${
     ( "\\" ~ ANY
-    | "$" ~ !("{" | "(" | var_name_char | special_var | invocation_special)
+    | literal_dollar
     | !("\"" | "\\" | "$") ~ ANY
     )+
 }
@@ -98,7 +123,9 @@ subshell                =  { "(" ~ group_list ~ ")" }
 arithmetic_expansion = { "$((" ~ arithmetic_inner* ~ "))" }
 arithmetic_inner   = _{
       arithmetic_expansion
-    | parameter_expansion
+    // Arithmetic operands have double-quote expansion rules even when
+    // the surrounding word is unquoted. Parentheses group expressions.
+    | quoted_parameter_expansion
     | command_subst
     | invocation_parameter
     | variable
@@ -109,7 +136,7 @@ arithmetic_inner   = _{
 }
 arithmetic_paren     = { "(" ~ arithmetic_inner* ~ ")" }
 arithmetic_text      = @{ (
-      "$" ~ !("(" | "{" | ASCII_ALPHANUMERIC | "_" | "?" | "$" | "!" | invocation_special)
+      literal_dollar
     | !("$" | "\"" | "'" | "\\" | "(" | ")") ~ ANY
 )+ }
 group_list              = _{
@@ -121,7 +148,7 @@ quoted = _{ d_quoted | s_quoted }
 stdin_redirect_direction_in         = { "<" ~ !"(" }
 stdouterr_redirect_direction_out    = { "&>" }
 stdouterr_redirect_direction_append = { "&>>" }
-stderr_redirect_direction_out       = { "2>" }
+stderr_redirect_direction_out       = { "2>" ~ !"(" }
 stderr_redirect_direction_append    = { "2>>" }
 stdout_redirect_direction_out       = { ">" ~ !"(" }
 stdout_redirect_direction_append    = { ">>" }
@@ -141,10 +168,21 @@ fd_dup_target                       = { (fd_number | "-") ~ &(sp | NEWLINE | ";"
 fd_dup_out                          = { fd_number? ~ ">&" ~ fd_dup_target }
 fd_dup_in                           = { fd_number? ~ "<&" ~ fd_dup_target }
 fd_dup                              = { fd_dup_out | fd_dup_in }
-redirect                            = { fd_dup | (stdouterr_redirect_direction | stderr_redirect_direction | stdout_redirect_direction | stdin_redirect_direction) ~ sp* ~ !"#" ~ span }
+// `N>file`, `N>>file`, `N<file` for any other fd number (`1>f`, `0<f`).
+// Tried after the dedicated `2>`/`2>>` rules and before the bare forms, so
+// the number is the redirected slot instead of an extra argument.
+// Unsupported slots fail closed when the redirect is applied.
+fd_redirect_append                  = { ">>" }
+fd_redirect_out                     = { ">" ~ !"(" }
+fd_redirect_in                      = { "<" ~ !"(" }
+fd_redirect_direction               = { fd_number ~ (fd_redirect_append | fd_redirect_out | fd_redirect_in) }
+redirect                            = { fd_dup | (stdouterr_redirect_direction | stderr_redirect_direction | fd_redirect_direction | stdout_redirect_direction | stdin_redirect_direction) ~ sp* ~ !"#" ~ span }
 word_part                           = _{ arithmetic_expansion | parameter_expansion | quoted | command_subst | proc_subst | subshell | invocation_parameter
-    | variable | glob_word | brace_word | word }
-span                                = { word_part+ }
+    | variable | glob_word | word }
+// A quote or expansion can split a brace list into several parts. Only
+// allow a closing part after an unquoted opener in this same shell word.
+brace_span_tail = _{ !"}" ~ brace_word ~ (brace_word | word_part)* }
+span            = { (brace_span_tail | word_part)+ }
 argv0                               = { !"#" ~ span }
 args                                = { (sp* ~ redirect | sp+ ~ !"#" ~ span)+ }
 
@@ -164,11 +202,30 @@ list_separator    =  { sequential_op | background_op | newline_op }
 // `command`, where an empty match would spin.
 assign_name         =  { (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 assignment          =  { assign_name ~ "=" ~ span? }
+// Diagnostic only. A foreign array subscript can span several shell
+// words. Stop at the assignment operator, even for an empty array.
+// Balance inner brackets on Pest's stack. At the outer ']' DROP fails
+// and the repetition ends. Operators inside a subscript stay opaque.
+compat_assignment = { assign_name ~ ("[" ~ (scan_single | scan_double | scan_escape
+    | scan_arithmetic | scan_parameter | scan_substitution | scan_process
+    | PUSH("[") | ("]" ~ DROP) | (!"]" ~ ANY))* ~ "]")? ~ "+"? ~ "=" }
+// Strict validation only: an unsupported function header can precede a
+// compound command on the next line. Keep the editor grammar unchanged.
+// A group can delimit reserved words without spaces or semicolons, as
+// in if(false)then(true)fi. Keep its contents opaque to the outer scan.
+control_scan = { (function_header | control_group | control_group_prefix | control_case_end | completion_item)* ~ EOI }
+control_case_end = { ";;&" | ";;" | ";&" }
+control_group = { scan_group }
+// Keep bare prefixes such as !, -p and -- separate from their group too.
+control_group_prefix = { function_name ~ &"(" }
+// Bash also accepts unquoted command names such as backup-db and pkg.run.
+function_name = _{ !"#" ~ (!"=" ~ (word_char | glob_char | "{" | "}"))+ }
+function_header = { function_name ~ sp* ~ "(" ~ sp* ~ linebreak? ~ ")" }
 // Prefix assignments and redirects in any order, with an optional command
 // word after them. This covers `> file`, `FOO=bar > file`, and command-prefix
 // redirects such as `> file /bin/echo hello`, while plain `cmd args` still
 // takes the second branch.
-simple_command      =  { sp* ~ ((assignment | redirect) ~ (sp+ ~ (assignment | redirect))* ~ (sp+ ~ argv0 ~ args*)? | argv0 ~ args*) }
+simple_command      =  { sp* ~ ((assignment | redirect) ~ (sp* ~ redirect | sp+ ~ assignment)* ~ (sp+ ~ argv0 ~ args*)? | argv0 ~ args*) }
 pipe_command        =  { pipeline_op ~ sp* ~ linebreak? ~ simple_command ~ sp* }
 struct_pipe_command =  { struct_pipe_op ~ sp* ~ linebreak? ~ (lisp_expr | struct_pipe_dsl) ~ sp* }
 lisp_expr           =  { "(" ~ lisp_inner* ~ ")" }
@@ -203,46 +260,102 @@ commands            =  {
 // unfinished quotes/expansions up to EOI. A scan_word joins all adjacent parts,
 // so # after a quote/variable/substitution is still data. Nested shell bodies
 // use scan_tokens recursively; parameter/arithmetic/Lisp text is not shell
-// token space. Only comment spans are consumed by parser::check.
+// token space. Recognize a spliced opener before entering its nested context.
 comment_scan = { scan_token* ~ EOI }
-scan_token = _{ sp | NEWLINE | comment | scan_struct | scan_word | scan_operator }
-scan_operator = _{ ";" | "&" | "|" | "<" | ">" | ")" }
-scan_struct = _{ "|:" ~ sp* ~ scan_lisp? }
+line_continuation = { "\\" ~ "\n" }
+scan_escape = _{ line_continuation | escape_sequence }
+scan_token = _{ sp | NEWLINE | comment | line_continuation | scan_struct | scan_word | scan_operator }
+// Lexical marker only. Never treat a here-document body as more commands.
+scan_heredoc = { "<<" }
+scan_operator = _{ scan_heredoc | ";" | "&" | "|" | "<" | ">" | ")" }
+scan_struct = _{ "|" ~ line_continuation* ~ ":" ~ (sp | line_continuation)* ~ linebreak? ~ (scan_lisp | struct_pipe_dsl)? }
 scan_lisp = _{ "(" ~ (scan_lisp | (!("(" | ")") ~ ANY))* ~ (")" | EOI) }
-scan_word = _{ scan_part+ }
+// Consume both bytes of the PID special variable before considering a
+// substitution or parameter opener at the next dollar sign.
+scan_pid = _{ "$" ~ line_continuation* ~ "$" }
+scan_word = { scan_part+ }
 scan_part = _{
-    scan_arithmetic | scan_parameter | scan_substitution | scan_process
-    | scan_group | scan_double | scan_single | escape_sequence
+    scan_pid | scan_arithmetic | scan_parameter | scan_substitution | scan_process
+    | scan_group | scan_double | scan_single | scan_escape
     | (!(sp | NEWLINE | ";" | "&" | "|" | "<" | ">" | "(" | ")" | "$" | "\"" | "'" | "\\") ~ ANY)
     | "$" | "\\"
 }
 scan_body = _{ (!")" ~ scan_token)* }
-scan_substitution = _{ "$(" ~ scan_body ~ (")" | EOI) }
-scan_process = _{ ("<(" | ">(") ~ scan_body ~ (")" | EOI) }
-scan_group = _{ "(" ~ scan_body ~ (")" | EOI) }
-scan_single = _{ "'" ~ ("\\'" | (!"'" ~ ANY))* ~ ("'" | EOI) }
-scan_double = _{ "\"" ~ (scan_arithmetic | scan_parameter | scan_substitution
-    | escape_sequence | (!"\"" ~ ANY))* ~ ("\"" | EOI) }
-scan_parameter = _{ "${" ~ (scan_arithmetic | scan_parameter | scan_substitution
+scan_substitution = { "$" ~ line_continuation* ~ "(" ~ scan_substitution_body ~ (")" | EOI) }
+scan_substitution_body = { scan_body }
+scan_process = { ("<" | ">") ~ line_continuation* ~ "(" ~ scan_body ~ (")" | EOI) }
+scan_group = { "(" ~ scan_body ~ (")" | EOI) }
+// Continuation uses the entire quote span, including nested shell bodies.
+scan_unclosed_quote = { EOI }
+scan_single = { "'" ~ ("\\'" | (!"'" ~ ANY))* ~ ("'" | scan_unclosed_quote) }
+scan_double = { "\"" ~ (scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
+    | scan_escape | (!"\"" ~ ANY))* ~ ("\"" | scan_unclosed_quote) }
+// Keep line_continuation pairs visible to join_continued_lines, including
+// those inside the name (completion_ref_name is atomic).
+scan_quoted_parameter = { "$" ~ line_continuation* ~ "{" ~ (
+      line_continuation* ~ (ASCII_ALPHA | "_") ~ (line_continuation | var_name_char)* ~ scan_quoted_operand
+    | scan_quoted_parameter_contents
+) ~ ("}" | EOI) }
+scan_quoted_operand = _{
+      (":" ~ line_continuation*)? ~ "?" ~ scan_diagnostic_contents
+    | completion_parameter_operator ~ scan_quoted_parameter_contents
+}
+scan_diagnostic_contents = _{ (scan_pid | scan_arithmetic | scan_diagnostic_parameter | scan_substitution
+    | scan_single | scan_double | scan_escape | (!"}" ~ ANY))* }
+scan_diagnostic_parameter = _{ "$" ~ line_continuation* ~ "{" ~ scan_diagnostic_contents ~ ("}" | EOI) }
+scan_quoted_parameter_part = _{ scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
+    | scan_double | scan_escape }
+scan_quoted_parameter_contents = _{ (scan_quoted_parameter_part | scan_apostrophes | (!"}" ~ ANY))* }
+scan_apostrophes = _{ "'" ~ (apostrophe_tail | scan_quoted_parameter_part | (!"'" ~ ANY))* ~ ("'" | scan_unclosed_quote) }
+scan_parameter = { "$" ~ line_continuation* ~ "{" ~ scan_parameter_tail }
+scan_parameter_tail = _{ scan_parameter_contents ~ ("}" | EOI) }
+scan_parameter_contents = _{ (scan_pid | scan_arithmetic | scan_parameter | scan_substitution
     | scan_process | (&subshell ~ scan_group) | scan_single | scan_double
-    | escape_sequence | (!"}" ~ ANY))* ~ ("}" | EOI) }
-scan_arithmetic = _{ "$((" ~ (scan_arithmetic | scan_parameter | scan_substitution
-    | scan_single | scan_double | escape_sequence | scan_arithmetic_paren
-    | (!"))" ~ ANY))* ~ ("))" | EOI) }
-scan_arithmetic_paren = _{ "(" ~ (scan_arithmetic | scan_parameter | scan_substitution
-    | scan_single | scan_double | escape_sequence | scan_arithmetic_paren
+    | scan_escape | (!"}" ~ ANY))* }
+scan_arithmetic_end = _{ ")" ~ line_continuation* ~ ")" }
+// Resolve the ambiguous $(( prefix in execution order before accepting an
+// unfinished arithmetic expression. Otherwise a quote in a group comment
+// can swallow the rest of a complete command substitution up to EOI.
+scan_grouped_substitution = _{ &"$((" ~ !arithmetic_expansion ~ command_subst }
+scan_arithmetic = { !scan_grouped_substitution
+    ~ "$" ~ line_continuation* ~ "(" ~ line_continuation* ~ "("
+    ~ (scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
+    | scan_single | scan_double | scan_escape | scan_arithmetic_paren
+    | (!")" ~ ANY))* ~ (scan_arithmetic_end | EOI) }
+scan_arithmetic_paren = _{ "(" ~ (scan_pid | scan_arithmetic | scan_quoted_parameter | scan_substitution
+    | scan_single | scan_double | scan_escape | scan_arithmetic_paren
     | (!("(" | ")") ~ ANY))* ~ (")" | EOI) }
 
 // Completion-only lexical view. Reuse tolerant quote/expansion scanning without
 // changing execution parsing; nested shell bodies remain a single word here.
 completion_scan = { completion_item* ~ EOI }
-completion_item = _{ completion_newline | sp | comment | completion_struct
+completion_item = _{ completion_newline | sp | line_continuation | comment | completion_struct
     | completion_capture | completion_unsupported | completion_redirect
     | completion_word | completion_control }
 completion_newline = { NEWLINE }
 completion_word = { scan_part+ }
-completion_control = { "&&" | "||" | ";" | "&" | "|" }
-completion_redirect = { ((ASCII_DIGIT+ ~ (">&" | "<&")) | "2>>" | "2>" | "&>>" | "&>" | ">&" | "<&" | ">>" | ">" | "<") ~ !"(" }
-completion_capture = { "|>" }
-completion_struct = { "|:" ~ sp* ~ linebreak? ~ (scan_lisp | struct_pipe_dsl)? }
-completion_unsupported = { "|&" | ")" }
+completion_control = { ("&" ~ line_continuation* ~ "&") | ("|" ~ line_continuation* ~ "|") | ";" | "&" | "|" }
+completion_redirect = { (((ASCII_DIGIT ~ line_continuation*)+ ~ (completion_redirect_out | completion_redirect_in))
+    | ("&" ~ line_continuation* ~ ">" ~ (line_continuation* ~ ">")?)
+    | completion_redirect_out | completion_redirect_in) ~ !(line_continuation* ~ "(") }
+completion_redirect_out = _{ ">" ~ (line_continuation* ~ ("&" | ">"))? }
+completion_redirect_in = _{ "<" ~ (line_continuation* ~ "&")? }
+completion_capture = { "|" ~ line_continuation* ~ ">" }
+completion_struct = { "|" ~ line_continuation* ~ ":" ~ (sp | line_continuation)* ~ linebreak? ~ (scan_lisp | struct_pipe_dsl)? }
+completion_unsupported = { ("|" ~ line_continuation* ~ "&") | ")" }
+
+// Only shell references exposed directly in this word can be completed.
+// Consume nested bodies with the same opaque scanner used by completion_word.
+completion_reference_word = { SOI ~ (completion_ref_double | completion_ref_dollar | scan_part)* ~ EOI }
+completion_ref_double = _{ "\"" ~ (completion_ref_quoted_parameter | completion_ref_dollar | scan_escape | (!"\"" ~ ANY))* ~ (completion_ref_close_quote | EOI) }
+completion_ref_close_quote = { "\"" }
+completion_ref_dollar = _{ scan_arithmetic | scan_substitution | completion_ref_parameter | completion_ref_braced | scan_parameter
+    | ("$" ~ line_continuation* ~ (invocation_special | special_var | ASCII_DIGIT)) | completion_ref_plain }
+completion_ref_parameter_head = _{ "$" ~ line_continuation* ~ "{" ~ line_continuation* ~ &parameter_name ~ completion_ref_name }
+completion_ref_parameter = { completion_ref_parameter_head ~ completion_parameter_operator ~ scan_parameter_contents ~ (completion_parameter_close | EOI) }
+completion_ref_quoted_parameter = { completion_ref_parameter_head ~ scan_quoted_operand ~ (completion_parameter_close | EOI) }
+completion_parameter_close = { "}" }
+completion_parameter_operator = _{ (":" ~ line_continuation* ~ ("-" | "=" | "?" | "+")) | parameter_operator }
+completion_ref_braced = { "$" ~ line_continuation* ~ "{" ~ completion_ref_name ~ ("}" | &("\"" ~ EOI) | EOI) }
+completion_ref_plain = { "$" ~ completion_ref_name }
+completion_ref_name = @{ line_continuation* ~ ((ASCII_ALPHA | "_") ~ (line_continuation* ~ var_name_char)*)? ~ line_continuation* }

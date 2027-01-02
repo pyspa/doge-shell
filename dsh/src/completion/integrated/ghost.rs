@@ -2,6 +2,7 @@
 //! which is why it only consults sources that are already cheap or cached and
 //! never blocks the key handler on a refresh.
 use super::*;
+use crate::completion::generators::{option::OptionGenerator, subcommand::SubCommandGenerator};
 
 impl IntegratedCompletionEngine {
     pub fn ghost_completion(
@@ -11,47 +12,94 @@ impl IntegratedCompletionEngine {
         current_dir: &Path,
         history: Option<&Arc<parking_lot::Mutex<crate::history::History>>>,
     ) -> Option<String> {
+        self.ghost_for_input(
+            &CompletionInput::new(input, cursor_pos),
+            current_dir,
+            history,
+        )
+    }
+
+    pub(crate) fn ghost_for_input(
+        &self,
+        source: &CompletionInput<'_>,
+        current_dir: &Path,
+        history: Option<&Arc<parking_lot::Mutex<crate::history::History>>>,
+    ) -> Option<String> {
+        let input = source.text();
+        let cursor_pos = source.cursor();
         if input.is_empty() || cursor_pos != input.chars().count() {
             return None;
         }
 
-        let parsed_command_line = self.convert_to_parsed_command_line(input, cursor_pos);
-        let completion_dir = self.completion_directory(&parsed_command_line, current_dir)?;
-        let request = CompletionRequest::new(input, &completion_dir, 10, cursor_pos);
-        if parsed_command_line
-            .source
-            .as_ref()
-            .is_some_and(|source| source.suppressed)
+        if super::super::command_segment::completion_scope(input, input.len())
+            != super::super::command_segment::CompletionScope::Outer
         {
             return None;
         }
-        let replacement_range = completion_replacement_range(
-            input,
-            cursor_pos,
-            &self.dynamic_provider_target(&parsed_command_line),
-        )?;
-
-        // Variable / user-home references: predict the first matching candidate.
-        if let Some(candidates) =
-            self.collect_special_token_candidates(&parsed_command_line.current_token)
+        let parsed_command_line = self.parsed_for_source(source);
+        let (mut target, completion_dir) =
+            self.completion_target(&parsed_command_line, current_dir)?;
+        let request = completion_dir.request(input, 10, cursor_pos);
+        let abbr = self.abbr_candidates(&target, current_dir);
+        let reference_site = reference::Reference::at_cursor(&parsed_command_line, cursor_pos);
+        if matches!(reference_site, reference::ReferenceSite::Protected { .. }) {
+            return None;
+        }
+        if let reference::ReferenceSite::Name(reference, range) = reference_site
+            && abbr.is_none()
         {
-            let candidate = candidates.first()?;
-            let full = replace_char_range(
-                input,
-                replacement_range.start,
-                replacement_range.end,
-                &ghost_insertion(candidate, input, replacement_range),
-            );
-            if full == input || !full.starts_with(input) {
+            if range.end != cursor_pos {
                 return None;
             }
-            return Some(full);
+            let typed = slice_chars(input, range.start, range.end);
+            return reference
+                .ghost_suffix(self, &typed)
+                .map(|suffix| format!("{input}{suffix}"));
         }
 
-        let mut candidates = self.collect_dynamic_candidates_cached(&request, &parsed_command_line);
-        candidates.extend(
-            self.collect_command_candidates_for_ghost(&parsed_command_line, request.current_dir),
+        let (replacement_range, mut candidates) = if let Some(candidates) = abbr {
+            (source.token_range()?, candidates)
+        } else {
+            let mut range = source.replacement_range(&target);
+            fragments::prepare_features(input, cursor_pos, &mut target, &mut range)?;
+            let range = range?;
+            let mut candidates =
+                self.collect_dynamic_candidates_for(&request, &target, CachePolicy::CachedOnly);
+            candidates
+                .extend(self.collect_command_candidates_for_ghost(&target, request.current_dir));
+            (range, candidates)
+        };
+
+        let typed = slice_chars(input, replacement_range.start, replacement_range.end);
+        let query = super::super::shell_path::query_for_range(
+            input,
+            replacement_range.start,
+            replacement_range.end,
         );
+        let plain_prefix = typed == query
+            && super::super::shell_path::escape_unquoted(&query) == typed
+            && super::super::shell_path::inherited_completion_quote(input, replacement_range.start)
+                .is_none();
+        candidates.retain(|candidate| {
+            let Some(suffix) = candidate.text.strip_prefix(&query) else {
+                return false;
+            };
+            if suffix.is_empty() || suffix.chars().any(char::is_control) {
+                return false;
+            }
+            let protected_dash = query.starts_with('-')
+                && matches!(
+                    candidate.candidate_type,
+                    CandidateType::File | CandidateType::Directory
+                );
+            if plain_prefix && !protected_dash {
+                return true;
+            }
+            let insertion = ghost_insertion(candidate, input, replacement_range);
+            insertion
+                .strip_prefix(&typed)
+                .is_some_and(|suffix| !suffix.is_empty())
+        });
 
         let command_context = if parsed_command_line.command.is_empty() {
             None
@@ -59,7 +107,7 @@ impl IntegratedCompletionEngine {
             Some(parsed_command_line.command.as_str())
         };
 
-        let candidates = self.deduplicate_and_sort(candidates, 10, history, command_context);
+        let candidates = self.deduplicate_and_sort(candidates, 1, history, command_context);
         let candidate = candidates.first()?;
         let full = replace_char_range(
             input,
@@ -80,35 +128,45 @@ impl IntegratedCompletionEngine {
         parsed_command_line: &parser::ParsedCommandLine,
         current_dir: &Path,
     ) -> Vec<EnhancedCandidate> {
-        let target = self.dynamic_provider_target(parsed_command_line);
-        let parsed_command_line = target.as_ref();
-        match parsed_command_line.completion_context {
-            parser::CompletionContext::SubCommand
-            | parser::CompletionContext::ShortOption
-            | parser::CompletionContext::LongOption => {}
+        if matches!(
+            parsed_command_line.completion_context,
             parser::CompletionContext::Argument { .. }
-            | parser::CompletionContext::OptionValue { .. } => {
-                return self
-                    .collect_safe_value_candidates_for_ghost(parsed_command_line, current_dir);
+                | parser::CompletionContext::OptionValue { .. }
+        ) {
+            return self.collect_safe_value_candidates_for_ghost(parsed_command_line, current_dir);
+        }
+
+        self.collect_static_name_candidates(parsed_command_line)
+    }
+
+    pub(super) fn collect_static_name_candidates(
+        &self,
+        parsed_command_line: &parser::ParsedCommandLine,
+    ) -> Vec<EnhancedCandidate> {
+        self.ensure_command_completion_loaded(&parsed_command_line.command);
+        let db_lock = self.command_completion.lock();
+        let Some(definition) = db_lock.get_command(&parsed_command_line.command) else {
+            return Vec::new();
+        };
+
+        // The TAB generator can walk a directory or execute a Script when
+        // subcommands and positional arguments share a slot. Ghost text only
+        // needs the static names here. Values have their own cached-only path.
+        let candidates = match parsed_command_line.completion_context {
+            parser::CompletionContext::SubCommand => {
+                SubCommandGenerator::generate_candidates(definition, parsed_command_line, |_, _| {
+                    Ok(Vec::new())
+                })
+            }
+            parser::CompletionContext::ShortOption => {
+                OptionGenerator::generate_short_option_candidates(definition, parsed_command_line)
+            }
+            parser::CompletionContext::LongOption => {
+                OptionGenerator::generate_long_option_candidates(definition, parsed_command_line)
             }
             _ => return Vec::new(),
-        }
-
-        self.ensure_command_completion_loaded(&parsed_command_line.command);
-        let (environment_names, system_command_ticket, filesystem) =
-            self.runtime_completion_snapshot(current_dir);
-        let db_lock = self.command_completion.lock();
-        if db_lock.get_command(&parsed_command_line.command).is_none() {
-            return Vec::new();
-        }
-
-        let completion_generator = CompletionGenerator::with_runtime_environment_ticket(
-            &db_lock,
-            &environment_names,
-            system_command_ticket,
-        )
-        .with_filesystem_context(&filesystem);
-        match completion_generator.generate_candidates(parsed_command_line) {
+        };
+        match candidates {
             Ok(candidates) => candidates
                 .into_iter()
                 .map(|candidate| self.convert_to_enhanced_candidate(candidate))
@@ -132,18 +190,11 @@ impl IntegratedCompletionEngine {
             return Vec::new();
         };
 
-        if let ArgumentType::Dynamic { provider, scope } = arg_type {
-            drop(db_lock);
-            if provider == "shell.job" {
-                return self.collect_shell_job_candidates(&parsed_command_line.current_token);
-            }
-            return self.dynamic.collect_declared_dynamic_candidates(
-                &provider,
-                scope.as_deref(),
-                parsed_command_line,
-                current_dir,
-                CachePolicy::CachedOnly,
-            );
+        // All declared dynamic values (including Git and shell jobs) are
+        // already collected by collect_dynamic_candidates_for with the
+        // resolved request. Never retry them against an unscoped directory.
+        if matches!(arg_type, ArgumentType::Dynamic { .. }) {
+            return Vec::new();
         }
 
         if !is_ghost_safe_argument_type(&arg_type) {

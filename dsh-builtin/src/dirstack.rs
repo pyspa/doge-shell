@@ -13,6 +13,7 @@
 //! depends on the `dirs` crate for `home_dir()`.
 
 use super::ShellProxy;
+use crate::shell_capabilities::{ShellEnvironment, ShellNavigation};
 use dsh_types::{Context, ExitStatus};
 use std::path::Path;
 
@@ -28,9 +29,14 @@ pub fn dirs_description() -> &'static str {
     "Show the directory stack"
 }
 
-const PUSHD_USAGE: &str = "Usage: pushd [<dir> | +N | -N]";
-const POPD_USAGE: &str = "Usage: popd [+N | -N]";
-const DIRS_USAGE: &str = "Usage: dirs [-v] [-p] [-l] [-c]";
+pub(crate) const PUSHD_USAGE: &str = "Usage: pushd [<dir> | +N | -N]";
+pub(crate) const POPD_USAGE: &str = "Usage: popd [+N | -N]";
+pub(crate) const DIRS_USAGE: &str = "Usage: dirs [-v] [-p] [-l] [-c]";
+
+pub(crate) fn too_many_arguments(ctx: &Context, name: &str, usage: &str) -> ExitStatus {
+    let _ = ctx.write_stderr(&format!("{name}: too many arguments\n{usage}"));
+    ExitStatus::ExitedWith(1)
+}
 
 /// Reads the stack, falling back to `$PWD` when the shell has not changed
 /// directory yet (the stack only materialises on the first `changepwd`).
@@ -39,30 +45,21 @@ fn stack_or_cwd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(proxy: &
     if !stack.is_empty() {
         return stack;
     }
-    match std::env::current_dir() {
-        Ok(dir) => vec![dir.to_string_lossy().into_owned()],
-        Err(_) => Vec::new(),
-    }
+    actual_cwd(proxy).into_iter().collect()
 }
 
 /// Where the shell actually is right now, as a canonical path.
 fn actual_cwd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(proxy: &P) -> Option<String> {
     let cwd = proxy.get_current_dir().ok()?;
-    Some(
-        cwd.canonicalize()
-            .unwrap_or(cwd)
-            .to_string_lossy()
-            .into_owned(),
-    )
+    cwd.canonicalize()
+        .unwrap_or(cwd)
+        .into_os_string()
+        .into_string()
+        .ok()
 }
 
 fn same_dir(a: &str, b: &str) -> bool {
-    let canonical = |p: &str| {
-        Path::new(p)
-            .canonicalize()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| p.to_string())
-    };
+    let canonical = |p: &str| Path::new(p).canonicalize().unwrap_or_else(|_| p.into());
     a == b || canonical(a) == canonical(b)
 }
 
@@ -110,24 +107,29 @@ fn apply<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
 
 /// `+N` / `-N` both address entry N of `dirs -v`. A bare `-` is not an index
 /// (that is `cd -`, i.e. `$OLDPWD`), so it returns `None`.
-pub(crate) fn parse_stack_index(arg: &str) -> Option<usize> {
+pub(crate) fn stack_index_digits(arg: &str) -> Option<&str> {
     let digits = arg.strip_prefix('+').or_else(|| arg.strip_prefix('-'))?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+}
+
+// Recognize the operand before converting it. Overflow must never make
+// cd or pushd retry a stack index as a literal directory name.
+fn checked_stack_index(digits: &str, len: usize) -> Result<usize, String> {
+    digits
+        .parse::<usize>()
+        .ok()
+        .filter(|&index| index < len)
+        .ok_or_else(|| format!("{digits}: directory stack index out of range"))
 }
 
 /// Rotates the stack so entry `index` becomes the current directory, then
 /// changes to it. Shared by `pushd +N` and `cd -N`.
 pub(crate) fn goto_stack_index<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     proxy: &mut P,
-    index: usize,
+    digits: &str,
 ) -> Result<String, String> {
     let mut stack = stack_or_cwd(proxy);
-    if index >= stack.len() {
-        return Err(format!("{index}: directory stack index out of range"));
-    }
+    let index = checked_stack_index(digits, stack.len())?;
     stack.rotate_left(index);
     apply(proxy, stack)
 }
@@ -136,33 +138,36 @@ pub fn pushd_command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProx
     pushd(ctx, argv, proxy)
 }
 
-fn pushd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
+fn pushd<P: ShellNavigation + ShellEnvironment + ?Sized>(
     ctx: &Context,
     argv: Vec<String>,
     proxy: &mut P,
 ) -> ExitStatus {
+    if argv.len() > 2 {
+        return too_many_arguments(ctx, "pushd", PUSHD_USAGE);
+    }
     let result = match argv.get(1).map(|s| s.as_str()) {
         Some("-h") | Some("--help") => {
-            ctx.write_stdout(PUSHD_USAGE).ok();
-            return ExitStatus::ExitedWith(0);
+            return crate::text::output_status(ctx, "pushd", ctx.write_stdout(PUSHD_USAGE));
         }
         // `pushd` with no argument swaps the top two entries.
         None => {
-            let stack = stack_or_cwd(proxy);
+            let mut stack = stack_or_cwd(proxy);
             if stack.len() < 2 {
                 Err("no other directory".to_string())
             } else {
-                goto_stack_index(proxy, 1)
+                stack.swap(0, 1);
+                apply(proxy, stack)
             }
         }
-        Some(arg) => match parse_stack_index(arg) {
-            Some(index) => goto_stack_index(proxy, index),
+        Some(arg) => match stack_index_digits(arg) {
+            Some(digits) => goto_stack_index(proxy, digits),
             None => push_directory(arg, proxy),
         },
     };
 
     match result {
-        Ok(_) => print_stack(ctx, proxy, DirsFormat::default()),
+        Ok(_) => report_stack_change(ctx, proxy),
         Err(err) => {
             ctx.write_stderr(&format!("pushd: {err}")).ok();
             ExitStatus::ExitedWith(1)
@@ -176,7 +181,10 @@ fn push_directory<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     arg: &str,
     proxy: &mut P,
 ) -> Result<String, String> {
-    let previous = stack_or_cwd(proxy).first().cloned();
+    let previous = stack_or_cwd(proxy)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "cannot save the current directory in the stack".to_string())?;
     let target = resolve_dir(arg)?;
 
     // As in `apply`: `changepwd` moves the shell before a chpwd hook can fail,
@@ -198,9 +206,7 @@ fn push_directory<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     if stack.is_empty() {
         stack.push(landed.clone().unwrap_or_else(|| target.clone()));
     }
-    if let Some(previous) = previous {
-        stack.insert(1, previous);
-    }
+    stack.insert(1, previous);
     let head = stack[0].clone();
     proxy.dir_stack_set(stack);
 
@@ -210,38 +216,38 @@ fn push_directory<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     }
 }
 
-fn resolve_dir(arg: &str) -> Result<String, String> {
+/// The shell already expanded the operand, including any unquoted tilde.
+pub(crate) fn resolve_dir(arg: &str) -> Result<String, String> {
     if arg.starts_with('/') {
         return Ok(arg.to_string());
     }
-    if arg.starts_with('~') {
-        return Ok(shellexpand::tilde(arg).to_string());
-    }
-    let current = std::env::current_dir().map_err(|err| format!("{err}"))?;
-    Path::new(&current)
-        .join(arg)
+    Path::new(arg)
         .canonicalize()
-        .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|err| format!("{err}: {arg}"))
+        .map_err(|err| format!("{err}: {arg}"))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| format!("directory resolves to a non-UTF-8 path: {arg}"))
 }
 
 pub fn popd_command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
     popd(ctx, argv, proxy)
 }
 
-fn popd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
+fn popd<P: ShellNavigation + ShellEnvironment + ?Sized>(
     ctx: &Context,
     argv: Vec<String>,
     proxy: &mut P,
 ) -> ExitStatus {
-    let index = match argv.get(1).map(|s| s.as_str()) {
+    if argv.len() > 2 {
+        return too_many_arguments(ctx, "popd", POPD_USAGE);
+    }
+    let digits = match argv.get(1).map(|s| s.as_str()) {
         Some("-h") | Some("--help") => {
-            ctx.write_stdout(POPD_USAGE).ok();
-            return ExitStatus::ExitedWith(0);
+            return crate::text::output_status(ctx, "popd", ctx.write_stdout(POPD_USAGE));
         }
-        None => 0,
-        Some(arg) => match parse_stack_index(arg) {
-            Some(index) => index,
+        None => "0",
+        Some(arg) => match stack_index_digits(arg) {
+            Some(digits) => digits,
             None => {
                 ctx.write_stderr(&format!("popd: {arg}: invalid argument"))
                     .ok();
@@ -252,13 +258,13 @@ fn popd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
     };
 
     let mut stack = stack_or_cwd(proxy);
-    if index >= stack.len() {
-        ctx.write_stderr(&format!(
-            "popd: {index}: directory stack index out of range"
-        ))
-        .ok();
-        return ExitStatus::ExitedWith(1);
-    }
+    let index = match checked_stack_index(digits, stack.len()) {
+        Ok(index) => index,
+        Err(err) => {
+            ctx.write_stderr(&format!("popd: {err}")).ok();
+            return ExitStatus::ExitedWith(1);
+        }
+    };
     if stack.len() < 2 {
         ctx.write_stderr("popd: directory stack empty").ok();
         return ExitStatus::ExitedWith(1);
@@ -277,7 +283,7 @@ fn popd<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
         proxy.dir_stack_set(stack);
     }
 
-    print_stack(ctx, proxy, DirsFormat::default())
+    report_stack_change(ctx, proxy)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -292,29 +298,22 @@ pub fn dirs_command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy
     dirs(ctx, argv, proxy)
 }
 
-fn dirs<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
+fn dirs<P: ShellNavigation + ShellEnvironment + ?Sized>(
     ctx: &Context,
     argv: Vec<String>,
     proxy: &mut P,
 ) -> ExitStatus {
     let mut format = DirsFormat::default();
+    let mut clear = false;
+    let mut help = false;
 
     for arg in argv.iter().skip(1) {
         match arg.as_str() {
             "-v" => format.verbose = true,
             "-p" => format.one_per_line = true,
             "-l" => format.long = true,
-            "-c" => {
-                // Clearing keeps slot 0: the current directory is always on the
-                // stack, it just has nothing under it any more.
-                let stack = stack_or_cwd(proxy);
-                proxy.dir_stack_set(stack.into_iter().take(1).collect());
-                return ExitStatus::ExitedWith(0);
-            }
-            "-h" | "--help" => {
-                ctx.write_stdout(DIRS_USAGE).ok();
-                return ExitStatus::ExitedWith(0);
-            }
+            "-c" => clear = true,
+            "-h" | "--help" => help = true,
             other => {
                 ctx.write_stderr(&format!("dirs: {other}: invalid option"))
                     .ok();
@@ -324,19 +323,38 @@ fn dirs<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
         }
     }
 
-    print_stack(ctx, proxy, format)
+    if help {
+        return crate::text::output_status(ctx, "dirs", ctx.write_stdout(DIRS_USAGE));
+    }
+    if clear {
+        // Validate every argument before mutating the stack. Keep the cwd.
+        let stack = stack_or_cwd(proxy);
+        proxy.dir_stack_set(stack.into_iter().take(1).collect());
+        return ExitStatus::ExitedWith(0);
+    }
+    crate::text::output_status(ctx, "dirs", print_stack(ctx, proxy, format))
 }
 
-fn print_stack<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
+// pushd and popd have already changed the stack. Their status reflects
+// navigation, even when the confirmation cannot be displayed.
+fn report_stack_change<P: ShellNavigation + ShellEnvironment + ?Sized>(
+    ctx: &Context,
+    proxy: &mut P,
+) -> ExitStatus {
+    let _ = print_stack(ctx, proxy, DirsFormat::default());
+    ExitStatus::ExitedWith(0)
+}
+
+fn print_stack<P: ShellNavigation + ShellEnvironment + ?Sized>(
     ctx: &Context,
     proxy: &mut P,
     format: DirsFormat,
-) -> ExitStatus {
+) -> anyhow::Result<()> {
     let stack = stack_or_cwd(proxy);
     let home = if format.long {
         None
     } else {
-        dirs::home_dir().map(|path| path.to_string_lossy().into_owned())
+        proxy.get_var("HOME")
     };
 
     let entries: Vec<String> = stack
@@ -346,17 +364,17 @@ fn print_stack<P: crate::shell_capabilities::ShellNavigation + ?Sized>(
 
     if format.verbose {
         for (index, entry) in entries.iter().enumerate() {
-            ctx.write_stdout(&format!("{index:>2}  {entry}")).ok();
+            ctx.write_stdout(&format!("{index:>2}  {entry}"))?;
         }
     } else if format.one_per_line {
         for entry in &entries {
-            ctx.write_stdout(entry).ok();
+            ctx.write_stdout(entry)?;
         }
     } else {
-        ctx.write_stdout(&entries.join(" ")).ok();
+        ctx.write_stdout(&entries.join(" "))?;
     }
 
-    ExitStatus::ExitedWith(0)
+    Ok(())
 }
 
 /// Replaces a leading `$HOME` with `~`. Only whole path components match, so
@@ -451,31 +469,31 @@ mod tests {
 
     #[test]
     fn parses_both_index_signs_the_same_way() {
-        assert_eq!(parse_stack_index("+2"), Some(2));
-        assert_eq!(parse_stack_index("-2"), Some(2));
-        assert_eq!(parse_stack_index("+0"), Some(0));
+        assert_eq!(stack_index_digits("+2"), Some("2"));
+        assert_eq!(stack_index_digits("-2"), Some("2"));
+        assert_eq!(stack_index_digits("+0"), Some("0"));
     }
 
     #[test]
     fn bare_dash_is_not_an_index() {
         // `cd -` must keep meaning $OLDPWD.
-        assert_eq!(parse_stack_index("-"), None);
-        assert_eq!(parse_stack_index("+"), None);
-        assert_eq!(parse_stack_index("-2a"), None);
-        assert_eq!(parse_stack_index("foo"), None);
+        assert_eq!(stack_index_digits("-"), None);
+        assert_eq!(stack_index_digits("+"), None);
+        assert_eq!(stack_index_digits("-2a"), None);
+        assert_eq!(stack_index_digits("foo"), None);
     }
 
     #[test]
     fn goto_rotates_so_the_chosen_entry_is_on_top() {
         let mut proxy = StackProxy::new(&["/a", "/b", "/c"]);
-        assert_eq!(goto_stack_index(&mut proxy, 2), Ok("/c".to_string()));
+        assert_eq!(goto_stack_index(&mut proxy, "2"), Ok("/c".to_string()));
         assert_eq!(proxy.stack, vec!["/c", "/a", "/b"]);
     }
 
     #[test]
     fn goto_rejects_out_of_range_index() {
         let mut proxy = StackProxy::new(&["/a", "/b"]);
-        assert!(goto_stack_index(&mut proxy, 5).is_err());
+        assert!(goto_stack_index(&mut proxy, "5").is_err());
         assert_eq!(proxy.stack, vec!["/a", "/b"]);
     }
 
@@ -483,7 +501,7 @@ mod tests {
     fn failed_chdir_leaves_the_stack_untouched() {
         let mut proxy = StackProxy::new(&["/a", "/b", "/c"]);
         proxy.chdir_fails = true;
-        assert!(goto_stack_index(&mut proxy, 1).is_err());
+        assert!(goto_stack_index(&mut proxy, "1").is_err());
         assert_eq!(proxy.stack, vec!["/a", "/b", "/c"]);
         assert_eq!(proxy.cwd, "/a");
     }
@@ -497,7 +515,7 @@ mod tests {
         proxy.hook_fails = true;
 
         // The error is still reported...
-        assert!(goto_stack_index(&mut proxy, 2).is_err());
+        assert!(goto_stack_index(&mut proxy, "2").is_err());
         // ...but we did move, so the stack has to say so.
         assert_eq!(proxy.cwd, "/c");
         assert_eq!(proxy.stack, vec!["/c", "/a", "/b"]);

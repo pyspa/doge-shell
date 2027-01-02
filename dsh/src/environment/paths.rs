@@ -20,7 +20,7 @@ fn explicit_command_file(cmd: &str) -> Option<String> {
     (path.exists() && path.is_file()).then(|| cmd.to_string())
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
@@ -117,25 +117,37 @@ impl Environment {
             return explicit_command_file(cmd);
         }
 
-        let cacheable = path_lookup_is_cacheable(&self.variable_state.paths);
-
-        if cacheable {
-            let cached = self.completion_state.command_cache.read().get(cmd).cloned();
-            if let Some(cached) = cached {
-                if is_executable_file(Path::new(&cached)) {
-                    return Some(cached);
-                }
-                self.completion_state.command_cache.write().remove(cmd);
-            }
+        let paths = &self.variable_state.paths;
+        if !path_lookup_is_cacheable(paths) {
+            return lookup_in_paths(paths, cmd);
         }
 
-        let resolved = lookup_in_paths(&self.variable_state.paths, cmd);
-
-        if cacheable && let Some(path) = &resolved {
-            self.completion_state
-                .command_cache
-                .write()
-                .insert(cmd.to_string(), path.clone());
+        let cache = &self.completion_state.command_cache;
+        let cached = cache.read().get(cmd).cloned();
+        let resolved = if let Some(hit) = cached.as_deref().map(Path::new)
+            && let Some(parent) = hit.parent()
+            && let Some(index) = paths.iter().position(|dir| {
+                let dir = Path::new(dir);
+                // Path equality normalizes "." and repeated separators. Only
+                // the exact spelling passed to the OS identifies this hit.
+                dir == parent && dir.join(cmd).as_os_str() == hit.as_os_str()
+            }) {
+            // An earlier candidate may have been installed or made executable
+            // without changing PATH. Check in order, including on cache hits.
+            if let Some(preferred) = lookup_in_paths(&paths[..index], cmd) {
+                Some(preferred)
+            } else if is_executable_file(hit) {
+                return cached;
+            } else {
+                lookup_in_paths(&paths[index + 1..], cmd)
+            }
+        } else {
+            lookup_in_paths(paths, cmd)
+        };
+        if let Some(path) = &resolved {
+            cache.write().insert(cmd.to_owned(), path.clone());
+        } else if cached.is_some() {
+            cache.write().remove(cmd);
         }
 
         resolved
@@ -289,7 +301,13 @@ impl Environment {
             self.completion_state.executable_names.write().clear();
             return;
         }
-        self.start_path_ghost_refresh(super::collect_executables_checked);
+        // A disk hit already supplies suggestions. Refresh on the existing
+        // worker without competing with the first key on extra scan threads.
+        if self.has_ready_path_names() {
+            self.start_path_ghost_refresh(super::executable_scan::refresh_cached);
+        } else {
+            self.start_path_ghost_refresh(super::collect_executables_checked);
+        }
     }
 
     /// Set the prewarmed executable names (called after background collection).
@@ -297,6 +315,35 @@ impl Environment {
         debug!("Setting {} prewarmed executable names", names.len());
         *self.completion_state.executable_names.write() = names;
         self.mark_path_ghost_ready();
+    }
+
+    /// Find a strictly longer executable name for inline completion. Look
+    /// past an exact match while preserving the execution lookup contract.
+    pub(crate) fn search_prefix_extension(
+        &self,
+        prefix: &str,
+        cwd: &Path,
+        eligible: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        if path_lookup_is_cacheable(&self.variable_state.paths) {
+            if self.invocation.interactive && !self.isolated_projection {
+                self.ensure_path_ghost_scan();
+            }
+            let names = self.completion_state.executable_names.read();
+            if !names.is_empty() || (self.invocation.interactive && !self.isolated_projection) {
+                let start = names.partition_point(|name| name.as_str() <= prefix);
+                return names[start..]
+                    .iter()
+                    .take_while(|name| name.starts_with(prefix))
+                    .find(|name| !name.chars().any(char::is_control) && eligible(name))
+                    .cloned();
+            }
+        }
+
+        self.variable_state
+            .paths
+            .iter()
+            .find_map(|path| crate::dirs::search_file_extension(&cwd.join(path), prefix, &eligible))
     }
 
     /// Search for an executable name by prefix using the prewarmed cache.

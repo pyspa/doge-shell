@@ -73,6 +73,37 @@ fn test_load_option_value_type_fields() {
 }
 
 #[test]
+fn apple_grep_has_separate_context_and_null_options() {
+    let grep: CommandCompletion =
+        serde_json::from_str(include_str!("../../../../completions/grep.json")).unwrap();
+    let grep = apple_grep_definition(grep);
+    let find = |name| grep.global_options.iter().find(|o| o.matches_name(name));
+    assert!(find("-C").unwrap().takes_separate_value());
+    assert!(find("--context").unwrap().value_attached_only);
+    assert_eq!(find("-Z").unwrap().long.as_deref(), Some("--decompress"));
+    assert!(find("--null").unwrap().short.is_none());
+    assert!(find("-P").is_none() && find("-T").is_none());
+    assert!(find("--exclude-from").is_none());
+    assert!(find("--include-dir").unwrap().takes_separate_value());
+}
+
+#[test]
+fn stop_after_requires_a_final_non_repeating_operand() {
+    let loader = JsonCompletionLoader::new();
+    for invalid in [
+        r#""arguments":[{"name":"dir","stop_after":true},{"name":"file"}]"#,
+        r#""subcommands":[{"name":"sub","arguments":[{"name":"dir","stop_after":true,"multiple":true}]}]"#,
+        r#""global_options":[{"short":"-d","argument":{"name":"dir","stop_after":true}}]"#,
+    ] {
+        let json = format!(r#"{{"command":"demo",{invalid}}}"#);
+        let err = loader
+            .load_completion_from_content(json.as_bytes(), "inline")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("stop_after"), "{err:#}");
+    }
+}
+
+#[test]
 fn filesystem_completion_overrides_embedded_completion() {
     let temp_dir = TempDir::new().unwrap();
     fs::write(
@@ -283,6 +314,7 @@ fn test_load_invalid_json() {
 fn test_validation_empty_command_name() {
     let loader = JsonCompletionLoader::new();
     let completion = CommandCompletion {
+        short_option_clusters: None,
         command: "".to_string(),
         description: None,
         subcommands: vec![],
@@ -529,6 +561,8 @@ fn test_validate_option_with_placeholders() {
         short: Some("-f <FILE>".to_string()),
         long: None,
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -541,6 +575,8 @@ fn test_validate_option_with_placeholders() {
         short: None,
         long: Some("--type <TYPE>".to_string()),
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -553,6 +589,8 @@ fn test_validate_option_with_placeholders() {
         short: Some("-f <FILE>".to_string()),
         long: Some("--file <FILE>".to_string()),
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -565,6 +603,8 @@ fn test_validate_option_with_placeholders() {
         short: Some("--".to_string()), // Invalid: this is a long option prefix, not a short option
         long: None,
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -576,6 +616,8 @@ fn test_validate_option_with_placeholders() {
         short: Some("-".to_string()),
         long: None,
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -588,6 +630,8 @@ fn test_validate_option_with_placeholders() {
         short: Some("-123".to_string()), // Should be valid now: starts with -
         long: None,
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -603,6 +647,8 @@ fn test_validate_option_with_placeholders() {
         short: Some("-ofile".to_string()),
         long: None,
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -619,6 +665,8 @@ fn test_validate_option_with_placeholders() {
         short: None,
         long: Some("--".to_string()), // Invalid: just -- without any content
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -630,6 +678,8 @@ fn test_validate_option_with_placeholders() {
         short: None,
         long: Some("-- <ARG>".to_string()),
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -645,6 +695,8 @@ fn test_validate_option_with_placeholders() {
         short: None,
         long: Some("-".to_string()),
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -657,6 +709,8 @@ fn test_validate_option_with_placeholders() {
         short: None,
         long: Some("--123invalid".to_string()), // Should be valid now: starts with --
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,
@@ -672,6 +726,8 @@ fn test_validate_option_with_placeholders() {
         short: None,
         long: Some("-Xmx".to_string()),
         description: None,
+        inherit: None,
+        value_attached_only: false,
         takes_value: false,
         value_type: None,
         argument: None,

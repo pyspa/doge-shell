@@ -138,12 +138,20 @@ impl Drop for SurvivingChild {
 /// Spawn `dogesh -c <script>` with caller-chosen stdio. The caller must hold
 /// `common::serial_guard()`; this spawner takes no lock itself.
 fn spawn_parent(script: &str, stdout: Stdio, stderr: Stdio) -> ObservedParent {
+    spawn_parent_with_input(&["-c", script], Stdio::null(), stdout, stderr)
+}
+
+fn spawn_parent_with_input(
+    args: &[&str],
+    stdin: Stdio,
+    stdout: Stdio,
+    stderr: Stdio,
+) -> ObservedParent {
     let temp = TempDir::new().expect("isolated dsh test directory");
     let workdir = temp.path().join("work");
     std::fs::create_dir_all(&workdir).expect("isolated dsh cwd");
     let child = Command::new(env!("CARGO_BIN_EXE_dogesh"))
-        .arg("-c")
-        .arg(script)
+        .args(args)
         .current_dir(&workdir)
         .env("HOME", temp.path().join("home"))
         .env("XDG_STATE_HOME", temp.path().join("state"))
@@ -152,7 +160,7 @@ fn spawn_parent(script: &str, stdout: Stdio, stderr: Stdio) -> ObservedParent {
         .env("LC_ALL", "C")
         .env("TERM", "dumb")
         .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(stdout)
         .stderr(stderr)
         .process_group(0)
@@ -476,85 +484,93 @@ fn foreground_final_status_survives_detach() {
     survivor.cleanup();
 }
 
-#[test]
-fn late_file_side_effect_lands_after_parent_exit() {
+/// Release the async list only after observing parent exit. A slow parent
+/// cannot accidentally let the marker land before that observation.
+fn check_late_effect(
+    action: &str,
+    stdout: Stdio,
+    stderr: Stdio,
+    path: &std::path::Path,
+    needle: &str,
+) {
     let _guard = common::serial_guard();
-    let mut parent = spawn_parent(
-        "sleep 1 && printf done > marker & echo $! > async.pid",
-        Stdio::null(),
-        Stdio::null(),
+    let gate = release_gate("true");
+    let script = format!(
+        "sh {} && {action} & echo $! > async.pid",
+        dsh_types::text::shell_quote(&gate.path().to_string_lossy())
     );
-    let status = parent.wait_exit(Duration::from_secs(15));
-    assert!(status.success());
+    let mut parent = spawn_parent(&script, stdout, stderr);
+    assert!(parent.wait_exit(Duration::from_secs(15)).success());
     let helper = read_helper_pid(&parent.workdir, "async.pid");
     let mut survivor = SurvivingChild::new(helper, helper);
     survivor.assert_alive();
-    // The parent is gone, yet the helper body continues: the marker can
-    // only appear after the parent's exit was already observed above.
-    poll_file_contains(
-        &parent.workdir.join("marker"),
-        "done",
-        Duration::from_secs(15),
-    );
+    let output = parent.workdir.join(path);
+    if output.try_exists().unwrap() {
+        assert!(!std::fs::read_to_string(&output).unwrap().contains(needle));
+    }
+    std::fs::write(parent.workdir.join("release"), "").unwrap();
+    poll_file_contains(&output, needle, Duration::from_secs(15));
     survivor.cleanup();
+}
+
+#[test]
+fn late_file_side_effect_lands_after_parent_exit() {
+    check_late_effect(
+        "printf done > marker",
+        Stdio::null(),
+        Stdio::null(),
+        std::path::Path::new("marker"),
+        "done",
+    );
 }
 
 #[test]
 fn late_stdout_to_regular_file_survives_parent_exit() {
-    let _guard = common::serial_guard();
-    let out_path = std::env::temp_dir().join(format!("dsh-async-out-{}.txt", std::process::id()));
-    let out_file = std::fs::File::create(&out_path).expect("create stdout file");
-    let mut parent = spawn_parent(
-        "sleep 1 && printf LATE-OUT & echo $! > async.pid",
-        Stdio::from(out_file),
+    let output = tempfile::NamedTempFile::new().unwrap();
+    check_late_effect(
+        "printf LATE-OUT",
+        Stdio::from(output.reopen().unwrap()),
         Stdio::null(),
+        output.path(),
+        "LATE-OUT",
     );
-    let status = parent.wait_exit(Duration::from_secs(15));
-    assert!(status.success());
-    let helper = read_helper_pid(&parent.workdir, "async.pid");
-    let mut survivor = SurvivingChild::new(helper, helper);
-    survivor.assert_alive();
-    poll_file_contains(&out_path, "LATE-OUT", Duration::from_secs(15));
-    survivor.cleanup();
-    std::fs::remove_file(&out_path).ok();
 }
 
 #[test]
 fn late_stderr_to_regular_file_survives_parent_exit() {
-    let _guard = common::serial_guard();
-    let err_path = std::env::temp_dir().join(format!("dsh-async-err-{}.txt", std::process::id()));
-    let err_file = std::fs::File::create(&err_path).expect("create stderr file");
-    let mut parent = spawn_parent(
-        "sleep 1 && printf LATE-ERR >&2 & echo $! > async.pid",
+    let output = tempfile::NamedTempFile::new().unwrap();
+    check_late_effect(
+        "printf LATE-ERR >&2",
         Stdio::null(),
-        Stdio::from(err_file),
+        Stdio::from(output.reopen().unwrap()),
+        output.path(),
+        "LATE-ERR",
     );
-    let status = parent.wait_exit(Duration::from_secs(15));
-    assert!(status.success());
-    let helper = read_helper_pid(&parent.workdir, "async.pid");
-    let mut survivor = SurvivingChild::new(helper, helper);
-    survivor.assert_alive();
-    poll_file_contains(&err_path, "LATE-ERR", Duration::from_secs(15));
-    survivor.cleanup();
-    std::fs::remove_file(&err_path).ok();
 }
 
 #[test]
 fn nested_async_child_survives_subshell_helper_exit() {
+    check_nested_child(false);
+}
+
+#[test]
+fn nested_async_child_keeps_command_substitution_capture_open() {
+    check_nested_child(true);
+}
+
+fn check_nested_child(capture: bool) {
     let _guard = common::serial_guard();
-    let mut parent = spawn_parent(
-        "( sleep 30 & echo $! > nested.pid; mkfifo sync.fifo; echo ready > subshell.ready; head -n 1 sync.fifo > /dev/null )",
-        Stdio::null(),
-        Stdio::null(),
+    let prefix = if capture { "out=$" } else { "" };
+    let command = format!(
+        "{prefix}( sleep 30 & echo $! > nested.pid; mkfifo sync.fifo; echo ready > subshell.ready; head -n 1 sync.fifo > /dev/null )"
     );
+    let mut parent = spawn_parent(&command, Stdio::null(), Stdio::null());
     // Handshake, not wall-clock: the subshell publishes the nested pid, then
     // blocks in `head` on the FIFO until this test sends one line. The
     // subshell therefore cannot exit before the explicit release below, so
     // the original-parent read is synchronized rather than inferred from a
-    // fixed observation window. The nested helper inherits the
-    // subshell's capture pipe, so the top shell's EOF wait legitimately
-    // lasts until the nested child goes away (pipe lifetime, not process
-    // waiting). The contract is that the nested async child outlives the
+    // fixed observation window. Only a command substitution gives the
+    // nested helper a capture pipe. In both cases the child outlives the
     // subshell helper. The identity of the process that adopts the orphan
     // is deliberately not part of this test: POSIX does not require PID 1,
     // and Linux child subreapers may become the new parent.
@@ -581,18 +597,25 @@ fn nested_async_child_survives_subshell_helper_exit() {
     );
     drop(release);
     survivor.assert_alive();
-    parent.assert_running(
-        "top shell must remain blocked until the nested capture writer is released",
-    );
-    // Releasing the nested child closes the last capture-pipe write end:
-    // the top shell then EOFs and exits 0 without any further wait.
+    if capture {
+        parent.assert_running(
+            "top shell must remain blocked until the nested capture writer is released",
+        );
+    } else {
+        // Standalone groups inherit stdout. No capture writer holds the
+        // top shell open after the group exits.
+        assert!(parent.wait_exit(Duration::from_secs(10)).success());
+        survivor.assert_alive();
+    }
     // Observe the group while the helper is known alive so the leak guard
     // below checks the real group even if group assumptions ever change.
     let nested_group = Pid::from_raw(pgid_of(nested).unwrap_or(nested.as_raw()));
     survivor.cleanup();
     poll_no_group_sleep(nested_group, Duration::from_secs(10));
-    let status = parent.wait_exit(Duration::from_secs(15));
-    assert!(status.success(), "parent must exit 0 after nested cleanup");
+    if capture {
+        let status = parent.wait_exit(Duration::from_secs(15));
+        assert!(status.success(), "parent must exit 0 after nested cleanup");
+    }
 }
 
 #[test]
@@ -698,4 +721,44 @@ fn non_job_control_doubly_nested_substitution_group_ignores_sigint() {
     killpg(survivor.pgid, Signal::SIGINT).expect("group SIGINT must deliver");
     assert_survives_for(survivor.pid, Duration::from_secs(2));
     survivor.cleanup();
+}
+
+/// Bound the helper even if the harness fails before writing "release".
+fn release_gate(on_release: &str) -> tempfile::NamedTempFile {
+    use std::io::Write;
+    let mut gate = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        gate,
+        "i=0
+while [ ! -f release ] && [ $i -lt 500 ]; do
+    sleep 0.02
+    i=$((i+1))
+done
+[ -f release ] && {on_release}"
+    )
+    .unwrap();
+    gate
+}
+
+#[test]
+fn stdin_eof_releases_async_job_before_it_finishes() {
+    use std::io::Write;
+    let _guard = common::serial_guard();
+    let (input, mut writer) = std::io::pipe().unwrap();
+    let gate = release_gate("echo done > marker");
+    writeln!(
+        writer,
+        "sh {} &",
+        dsh_types::text::shell_quote(&gate.path().to_string_lossy())
+    )
+    .unwrap();
+    drop(writer);
+    let mut parent = spawn_parent_with_input(&[], input.into(), Stdio::null(), Stdio::null());
+    assert!(parent.wait_exit(Duration::from_secs(5)).success());
+    std::fs::write(parent.workdir.join("release"), "").unwrap();
+    poll_file_contains(
+        &parent.workdir.join("marker"),
+        "done",
+        Duration::from_secs(5),
+    );
 }

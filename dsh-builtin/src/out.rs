@@ -5,6 +5,10 @@
 use super::ShellProxy;
 use dsh_types::{Context, ExitStatus};
 
+fn write_output(ctx: &Context, text: &str) -> ExitStatus {
+    crate::text::output_status(ctx, "out", ctx.write_stdout(text))
+}
+
 /// Built-in out command description
 pub fn description() -> &'static str {
     "Display command output history"
@@ -33,10 +37,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         OutMode::Show(index) => show_output(ctx, proxy, index),
         OutMode::List => list_outputs(ctx, proxy, options.limit),
         OutMode::Clear => clear_outputs(ctx, proxy),
-        OutMode::Help => {
-            let _ = ctx.write_stdout(help_text());
-            ExitStatus::ExitedWith(0)
-        }
+        OutMode::Help => write_output(ctx, help_text()),
     }
 }
 
@@ -56,7 +57,7 @@ struct OutOptions {
 
 fn parse_options(args: &[String]) -> Result<OutOptions, String> {
     let mut mode = None;
-    let mut limit = 10;
+    let mut limit = None;
     let mut index = 0;
 
     while index < args.len() {
@@ -69,11 +70,11 @@ fn parse_options(args: &[String]) -> Result<OutOptions, String> {
                 let Some(value) = args.get(index) else {
                     return Err("--limit requires a number".to_string());
                 };
-                limit = parse_positive_usize(value, "limit")?;
+                limit = Some(parse_positive_usize(value, "limit")?);
             }
             value if value.starts_with("--limit=") => {
                 let value = value.trim_start_matches("--limit=");
-                limit = parse_positive_usize(value, "limit")?;
+                limit = Some(parse_positive_usize(value, "limit")?);
             }
             value if value.starts_with('-') => return Err(format!("unknown option: {value}")),
             value => {
@@ -85,11 +86,14 @@ fn parse_options(args: &[String]) -> Result<OutOptions, String> {
     }
 
     let mode = mode.unwrap_or(OutMode::Show(1));
-    if !matches!(mode, OutMode::List) && limit != 10 {
+    if !matches!(mode, OutMode::List) && limit.is_some() {
         return Err("--limit can only be used with --list".to_string());
     }
 
-    Ok(OutOptions { mode, limit })
+    Ok(OutOptions {
+        mode,
+        limit: limit.unwrap_or(10),
+    })
 }
 
 fn set_mode(mode: &mut Option<OutMode>, next: OutMode) -> Result<(), String> {
@@ -112,14 +116,8 @@ fn parse_positive_usize(value: &str, label: &str) -> Result<usize, String> {
 fn show_output(ctx: &Context, proxy: &mut dyn ShellProxy, index: usize) -> ExitStatus {
     let var_name = format!("OUT[{}]", index);
     match proxy.get_var(&var_name) {
-        Some(output) => {
-            if output.is_empty() {
-                let _ = ctx.write_stdout("(empty output)");
-            } else {
-                let _ = ctx.write_stdout(&output);
-            }
-            ExitStatus::ExitedWith(0)
-        }
+        Some(output) if output.is_empty() => write_output(ctx, "(empty output)"),
+        Some(output) => write_output(ctx, &output),
         None => {
             let _ = ctx.write_stderr(&format!("out: no output at index {}", index));
             ExitStatus::ExitedWith(1)
@@ -131,10 +129,10 @@ fn list_outputs(ctx: &Context, proxy: &mut dyn ShellProxy, limit: usize) -> Exit
     let history = proxy.get_full_output_history();
 
     if history.is_empty() {
-        let _ = ctx.write_stdout(
+        return write_output(
+            ctx,
             "No output history available.\nExecute commands with captured output to populate it.",
         );
-        return ExitStatus::ExitedWith(0);
     }
 
     let mut lines = vec![
@@ -168,8 +166,7 @@ fn list_outputs(ctx: &Context, proxy: &mut dyn ShellProxy, limit: usize) -> Exit
         ));
     }
 
-    let _ = ctx.write_stdout(&lines.join("\n"));
-    ExitStatus::ExitedWith(0)
+    write_output(ctx, &lines.join("\n"))
 }
 
 fn preview_line(output: &str, max_chars: usize) -> String {
@@ -244,8 +241,49 @@ mod tests {
 
     #[test]
     fn parse_options_rejects_limit_without_list() {
-        let args = vec!["2".to_string(), "--limit".to_string(), "3".to_string()];
-        assert!(parse_options(&args).is_err());
+        for input in [
+            "2 --limit 3",
+            "--clear --limit 10",
+            "--limit=10 --clear",
+            "-n 10 -c",
+            "--limit 10",
+            "2 --limit=10",
+            "--help --limit 10",
+            "--clear --limit 10 --limit 10",
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                parse_options(&args).unwrap_err(),
+                "--limit can only be used with --list",
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn list_accepts_default_limit_explicitly_or_implicitly() {
+        for input in [
+            "--list",
+            "--list --limit 10",
+            "--limit=10 --list",
+            "-l -n 10",
+        ] {
+            let args = input
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                parse_options(&args).unwrap(),
+                OutOptions {
+                    mode: OutMode::List,
+                    limit: 10
+                },
+                "{input}"
+            );
+        }
     }
 
     #[test]

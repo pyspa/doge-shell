@@ -3,7 +3,7 @@
 //! Kept as one table so the parser, the error messages and `list-bindings` can
 //! never drift apart.
 
-use crate::repl::key_action::KeyAction;
+use crate::repl::key_action::{KeyAction, PickSource};
 
 /// Every bindable action, in the order `list-bindings` prints them.
 ///
@@ -30,6 +30,7 @@ pub(crate) const ACTIONS: &[(&str, KeyAction)] = &[
     ("redo", KeyAction::Redo),
     ("trigger-completion", KeyAction::TriggerCompletion),
     ("accept-completion", KeyAction::AcceptCompletion),
+    ("inspect-suggestion", KeyAction::InspectSuggestion),
     ("accept-suggestion-full", KeyAction::AcceptSuggestionFull),
     ("accept-suggestion-word", KeyAction::AcceptSuggestionWord),
     (
@@ -48,7 +49,16 @@ pub(crate) const ACTIONS: &[(&str, KeyAction)] = &[
     ("execute-background", KeyAction::ExecuteBackground),
     ("eof", KeyAction::Eof),
     ("resume-last-job", KeyAction::ResumeLastJob),
+    ("resume", KeyAction::Resume),
+    ("insert-file", KeyAction::Pick(PickSource::File)),
+    ("insert-pid", KeyAction::Pick(PickSource::Pid)),
+    ("insert-branch", KeyAction::Pick(PickSource::Branch)),
+    ("insert-container", KeyAction::Pick(PickSource::Container)),
+    ("open-file", KeyAction::Pick(PickSource::OpenFile)),
+    ("change-to-file-directory", KeyAction::ChangeToFileDirectory),
     ("open-command-palette", KeyAction::OpenCommandPalette),
+    ("stash-input", KeyAction::StashInput),
+    ("restore-input", KeyAction::RestoreInput),
     ("open-block-browser", KeyAction::OpenBlockBrowser),
     ("ai-auto-fix", KeyAction::AiAutoFix),
     ("ai-smart-commit", KeyAction::AiSmartCommit),
@@ -158,6 +168,7 @@ mod tests {
             KeyAction::AcceptCompletion => {}
             KeyAction::AcceptSuggestionFull => {}
             KeyAction::AcceptSuggestionWord => {}
+            KeyAction::InspectSuggestion => {}
             KeyAction::RotateSuggestionForward => {}
             KeyAction::RotateSuggestionBackward => {}
             KeyAction::InsertLastArgument => {}
@@ -169,6 +180,9 @@ mod tests {
             KeyAction::Eof => {}
             KeyAction::ResumeLastJob => {}
             KeyAction::OpenCommandPalette => {}
+            KeyAction::Resume | KeyAction::ChangeToFileDirectory | KeyAction::Pick(_) => {}
+            KeyAction::StashInput => {}
+            KeyAction::RestoreInput => {}
             KeyAction::OpenBlockBrowser => {}
             KeyAction::AiAutoFix => {}
             KeyAction::AiSmartCommit => {}

@@ -1,5 +1,6 @@
 use super::*;
 use crate::environment::Environment;
+use crate::shell::plan::PlannedRedirectOp;
 
 fn test_env() -> Arc<RwLock<Environment>> {
     Environment::new()
@@ -78,6 +79,26 @@ fn expanded_tail_is_rejected_after_expansion() {
     assert!(
         err.to_string().contains("syntax error"),
         "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn planning_reuses_unmodified_commands_and_rechecks_rewrites() {
+    let env = test_env();
+    {
+        let mut guard = env.write();
+        let aliases = &mut guard.variable_state.alias;
+        aliases.insert("twice".into(), "echo one; ec\\\nho two".into());
+        aliases.insert("empty".into(), "  ".into());
+        aliases.insert("hide".into(), "echo #".into());
+    }
+    let plan = |input| parse_execution_plan(input, Arc::clone(&env));
+    assert_eq!(plan("echo twice; 'twice'").unwrap().lists.len(), 2);
+    assert_eq!(plan("echo before; twice").unwrap().lists.len(), 3);
+    assert!(plan("empty").unwrap().lists.is_empty());
+    assert!(
+        plan("hide )").is_err(),
+        "an alias must not hide an invalid tail"
     );
 }
 
@@ -497,5 +518,22 @@ fn invocation_parameters_parse_in_operands_and_arithmetic() {
             parse_execution_plan(source, test_env()).is_err(),
             "{source}"
         );
+    }
+}
+
+/// `""` plans as one empty double-quoted literal, so it survives as a field.
+#[test]
+fn empty_double_quotes_plan_one_empty_literal() {
+    use super::super::plan::QuoteMode;
+
+    let plan = parse_execution_plan("echo a \"\" b", test_env()).expect("plan");
+    let argv = &plan.lists[0].jobs[0].stages[0].argv;
+    assert_eq!(argv.len(), 4, "{argv:?}");
+    match argv[2].parts.as_slice() {
+        [WordPart::Literal(literal)] => {
+            assert_eq!(literal.text, "");
+            assert_eq!(literal.quote, QuoteMode::Double);
+        }
+        other => panic!("expected one empty literal, got {other:?}"),
     }
 }

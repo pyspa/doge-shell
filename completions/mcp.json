@@ -1,0 +1,158 @@
+{
+  "command": "mcp",
+  "description": "Manage MCP (Model Context Protocol) servers",
+  "global_options": [
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "subcommands": [
+    {
+      "name": "status",
+      "description": "Show connection status of all MCP servers",
+      "aliases": [
+        "s"
+      ]
+    },
+    {
+      "name": "connect",
+      "description": "Connect to a server by label",
+      "aliases": [
+        "c"
+      ],
+      "arguments": [
+        {
+          "name": "label",
+          "description": "Server label",
+          "required": true,
+          "type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "disconnect",
+      "description": "Disconnect a server (all when label omitted)",
+      "aliases": [
+        "d"
+      ],
+      "arguments": [
+        {
+          "name": "label",
+          "description": "Server label",
+          "required": false,
+          "type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "list",
+      "description": "List configured MCP servers",
+      "aliases": [
+        "l"
+      ]
+    },
+    {
+      "name": "tools",
+      "description": "List tools exposed by connected servers",
+      "aliases": [
+        "t"
+      ],
+      "options": [
+        {
+          "long": "--active",
+          "description": "Only show tools from active servers"
+        },
+        {
+          "long": "--group",
+          "description": "Only show tools from this group",
+          "takes_value": true,
+          "value_type": {
+            "type": "String"
+          }
+        }
+      ]
+    },
+    {
+      "name": "group",
+      "description": "Manage server groups",
+      "aliases": [
+        "groups",
+        "g"
+      ],
+      "subcommands": [
+        {
+          "name": "list",
+          "description": "List groups",
+          "aliases": [
+            "l"
+          ]
+        },
+        {
+          "name": "show",
+          "description": "Show a group",
+          "aliases": [
+            "s"
+          ],
+          "arguments": [
+            {
+              "name": "group",
+              "description": "Group name",
+              "required": true,
+              "type": {
+                "type": "String"
+              }
+            }
+          ]
+        },
+        {
+          "name": "enable",
+          "description": "Enable a group",
+          "aliases": [
+            "e"
+          ],
+          "arguments": [
+            {
+              "name": "group",
+              "description": "Group name",
+              "required": true,
+              "type": {
+                "type": "String"
+              }
+            }
+          ]
+        },
+        {
+          "name": "disable",
+          "description": "Disable a group",
+          "aliases": [
+            "d"
+          ],
+          "arguments": [
+            {
+              "name": "group",
+              "description": "Group name",
+              "required": true,
+              "type": {
+                "type": "String"
+              }
+            }
+          ]
+        },
+        {
+          "name": "help",
+          "description": "Show group help"
+        }
+      ]
+    },
+    {
+      "name": "help",
+      "description": "Show help"
+    }
+  ]
+}

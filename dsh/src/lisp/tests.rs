@@ -141,6 +141,15 @@ fn test_apply_fn() {
     assert!(res.is_ok());
 }
 
+#[test]
+fn lambda_with_multibyte_body_formats_without_panicking() {
+    init();
+    let env = Environment::new();
+    let engine = LispEngine::new(env);
+    let func = engine.borrow().run("(lambda (x) \"aあb\")").unwrap();
+    assert_eq!(func.to_string(), "<func:(lambda (x) aあb)>");
+}
+
 #[tokio::test]
 #[ignore = "requires shell execution context"]
 async fn test_call_fn() {
@@ -898,6 +907,7 @@ fn program_invocation_sync_shares_shell_invocation_state() {
     let env = Environment::new();
     env.write().invocation = crate::environment::InvocationParameters {
         interactive: false,
+        private: false,
         argv0: "./script.lisp".to_string(),
         positional: vec!["alpha".to_string(), "--flag".to_string()],
     };

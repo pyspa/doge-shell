@@ -34,7 +34,7 @@ pub fn get_string(pair: Pair<Rule>) -> Option<String> {
             }
             Some(out)
         }
-        Rule::word | Rule::glob_word => {
+        Rule::word | Rule::glob_word | Rule::brace_word => {
             let s = pair.as_str();
             if !s.contains('\\') {
                 return Some(s.to_string());
@@ -73,7 +73,7 @@ pub fn get_string(pair: Pair<Rule>) -> Option<String> {
 /// Only `\$`, `\"`, `\\` and `` \` `` collapse; every other `\x` stays as
 /// typed, which is what shells do inside double quotes (`"C:\path"` must
 /// survive intact).
-fn unescape_double_quoted(text: &str) -> String {
+pub(crate) fn unescape_double_quoted(text: &str) -> String {
     if !text.contains('\\') {
         return text.to_string();
     }
@@ -230,6 +230,7 @@ fn search_inner_word(pair: Pair<Rule>, pos: usize) -> Option<Span> {
         | Rule::invocation_parameter
         | Rule::variable
         | Rule::parameter_expansion
+        | Rule::quoted_parameter_expansion
         | Rule::arithmetic_expansion => {
             let pair_span = pair.as_span();
             if pair_span.start() < pos && pos <= pair_span.end() {
@@ -367,6 +368,7 @@ fn get_span(pair: Pair<Rule>, pos: usize) -> Option<(Span, bool)> {
         | Rule::invocation_parameter
         | Rule::variable
         | Rule::parameter_expansion
+        | Rule::quoted_parameter_expansion
         | Rule::arithmetic_expansion
         | Rule::literal_s_quoted
         | Rule::literal_d_quoted
@@ -375,6 +377,7 @@ fn get_span(pair: Pair<Rule>, pos: usize) -> Option<(Span, bool)> {
         | Rule::proc_subst_direction_out
         | Rule::stdout_redirect_direction
         | Rule::stderr_redirect_direction
+        | Rule::fd_redirect_direction
         | Rule::stdouterr_redirect_direction => {
             let pair_span = pair.as_span();
             if pair_span.start() < pos && pos <= pair_span.end() {

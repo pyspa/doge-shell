@@ -1,8 +1,9 @@
-//! GitHub PR checkout command
+//! GitHub PR checkout, creation and CI checks.
 //!
 //! Provides interactive PR selection and checkout using gh CLI + skim.
 //! Also supports PR creation with the --create flag.
 
+mod checks;
 use super::ShellProxy;
 use crate::github_client;
 use crate::interactive_input;
@@ -15,14 +16,36 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tracing::debug;
 
+pub(crate) const USAGE: &str = "Usage: gpr [OPTIONS]
+       gpr --checks [PR_NUMBER] [--watch] [--failed]
+With no options, select a pull request to check out. Use -c to create one
+or -w to open the PR list. --checks uses the current branch by default.
+--watch waits for all jobs. --failed shows only failures and cancellations.
+Exit codes for checks are 0 for success, 1 for failure and 8 for pending.";
+
 /// Built-in gpr command description
 pub fn description() -> &'static str {
-    "Checkout or create GitHub Pull Request (-c to create)"
+    "Check out, create or inspect GitHub pull requests"
 }
 
 pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
     // Parse arguments
     let mut opts = Options::new();
+    opts.optflag(
+        "",
+        "checks",
+        "Show checks for the current PR or a PR number",
+    );
+    opts.optflag(
+        "",
+        "watch",
+        "Wait for all checks to finish (implies --checks)",
+    );
+    opts.optflag(
+        "",
+        "failed",
+        "List only failed or cancelled jobs (implies --checks)",
+    );
     opts.optflag("c", "create", "Create a new pull request");
     opts.optflag("w", "web", "Open PR list in web browser");
     opts.optopt("t", "title", "PR title (for --create)", "TITLE");
@@ -31,7 +54,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     opts.optflag("d", "draft", "Create as draft PR");
     opts.optflag("h", "help", "Show help message");
 
-    let matches = match opts.parse(&argv) {
+    let matches = match opts.parse(&argv[1..]) {
         Ok(m) => m,
         Err(f) => {
             ctx.write_stderr(&format!("gpr: {}", f)).ok();
@@ -40,9 +63,15 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     };
 
     if matches.opt_present("help") {
-        let brief = "Usage: gpr [OPTIONS]\n\nExamples:\n  gpr           Interactive PR checkout\n  gpr -c        Create PR interactively\n  gpr -c -t \"Fix bug\" -b \"Description\"\n  gpr -w        Open PR list in browser";
-        ctx.write_stdout(&opts.usage(brief)).ok();
+        ctx.write_stdout(&opts.usage(USAGE)).ok();
         return ExitStatus::ExitedWith(0);
+    }
+
+    if ["checks", "watch", "failed"]
+        .iter()
+        .any(|name| matches.opt_present(name))
+    {
+        return checks::command(ctx, proxy, &matches);
     }
 
     // Check if we're in a git repository

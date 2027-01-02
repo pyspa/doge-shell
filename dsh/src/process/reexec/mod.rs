@@ -212,7 +212,7 @@ pub fn spawn_internal_helper(
             stdout,
             stderr,
         },
-        request_bytes,
+        HelperRequest::Encoded(request_bytes),
         pgroup,
         status_write,
         signal_policy,
@@ -220,9 +220,16 @@ pub fn spawn_internal_helper(
     )
 }
 
+// Typed callers already have the privacy and environment metadata. Avoid
+// decoding an entire snapshot and execution plan again in the parent.
+enum HelperRequest<'a> {
+    Encoded(&'a [u8]),
+    Typed(&'a InternalExecRequest),
+}
+
 fn spawn_internal_helper_admitted(
     stdio: ChildStdio,
-    request_bytes: &[u8],
+    payload: HelperRequest<'_>,
     pgroup: Pid,
     status_write: Option<RawFd>,
     signal_policy: HelperSpawnSignalPolicy,
@@ -235,6 +242,21 @@ fn spawn_internal_helper_admitted(
     } = stdio;
     use nix::spawn::{PosixSpawnAttr, PosixSpawnFileActions, PosixSpawnFlags, posix_spawn};
 
+    let encoded;
+    let decoded;
+    let (request_bytes, request) = match payload {
+        HelperRequest::Encoded(bytes) => {
+            if bytes.len() > MAX_INTERNAL_EXEC_REQUEST {
+                anyhow::bail!("internal exec request exceeds size limit");
+            }
+            decoded = serde_json::from_slice::<InternalExecRequest>(bytes).ok();
+            (bytes, decoded.as_ref())
+        }
+        HelperRequest::Typed(request) => {
+            encoded = serde_json::to_vec(request).context("encode internal request")?;
+            (encoded.as_slice(), Some(request))
+        }
+    };
     if request_bytes.len() > MAX_INTERNAL_EXEC_REQUEST {
         anyhow::bail!("internal exec request exceeds size limit");
     }
@@ -302,10 +324,16 @@ fn spawn_internal_helper_admitted(
             ready.as_raw_fd()
         ))?);
     }
-    let background_snapshot = serde_json::from_slice::<InternalExecRequest>(request_bytes)
-        .ok()
+    // Logging is initialized before the helper receives its snapshot.
+    if request
+        .as_ref()
+        .is_some_and(|r| r.snapshot.invocation.private)
+    {
+        argv.push(CString::new("--private").expect("static flag"));
+    }
+    let background_snapshot = request
         .filter(|request| matches!(request.kind, InternalExecKind::ChatTask(_)))
-        .map(|request| request.snapshot);
+        .map(|request| &request.snapshot);
     if background_snapshot.is_some() {
         argv.push(CString::new("--__dsh-background-worker").expect("static flag"));
     }
@@ -316,7 +344,7 @@ fn spawn_internal_helper_admitted(
     let helper_environment: Vec<_> = match background_snapshot {
         Some(snapshot) => snapshot
             .variables
-            .into_iter()
+            .iter()
             .map(|(key, value)| {
                 (
                     std::ffi::OsString::from(key),
@@ -426,7 +454,6 @@ fn spawn_reexec_builtin_helper(
             env_overrides: process.env_overrides.clone(),
         }),
     };
-    let bytes = serde_json::to_vec(&request).context("encode internal request")?;
     // First pipeline stage starts a new group; later stages join the job's.
     let pgroup = ctx.pgid.unwrap_or(Pid::from_raw(0));
     spawn_internal_helper_admitted(
@@ -435,7 +462,7 @@ fn spawn_reexec_builtin_helper(
             stdout: process.stdout,
             stderr: process.stderr,
         },
-        &bytes,
+        HelperRequest::Typed(&request),
         pgroup,
         None,
         HelperSpawnSignalPolicy::Normal,
@@ -528,7 +555,6 @@ pub(crate) fn spawn_no_command(
             last_command_substitution_status: process.last_command_substitution_status,
         }),
     };
-    let bytes = serde_json::to_vec(&request).context("encode internal request")?;
     let pgroup = ctx.pgid.unwrap_or(Pid::from_raw(0));
     let child = spawn_internal_helper_admitted(
         ChildStdio {
@@ -536,7 +562,7 @@ pub(crate) fn spawn_no_command(
             stdout: process.stdout,
             stderr: process.stderr,
         },
-        &bytes,
+        HelperRequest::Typed(&request),
         pgroup,
         None,
         HelperSpawnSignalPolicy::Normal,
@@ -566,7 +592,6 @@ pub(crate) fn spawn_pipeline_source(
             data: data.to_string(),
         }),
     };
-    let bytes = serde_json::to_vec(&request).context("encode internal request")?;
     let pgroup = ctx.pgid.unwrap_or(Pid::from_raw(0));
     let child = spawn_internal_helper_admitted(
         ChildStdio {
@@ -574,7 +599,7 @@ pub(crate) fn spawn_pipeline_source(
             stdout,
             stderr,
         },
-        &bytes,
+        HelperRequest::Typed(&request),
         pgroup,
         None,
         HelperSpawnSignalPolicy::Normal,
@@ -622,7 +647,6 @@ pub fn spawn_plan_helper(
             signal_policy,
         }),
     };
-    let bytes = serde_json::to_vec(&request).context("encode internal request")?;
     // The wire policy doubles as the spawn posture: only the async
     // no-job-control policy needs the blocked-during-init mask. Every other
     // mode spawns with the historical empty mask.
@@ -632,14 +656,13 @@ pub fn spawn_plan_helper(
             HelperSpawnSignalPolicy::BlockInterruptAndQuitDuringInit
         }
     };
-    spawn_internal_helper(
-        stdio.stdin,
-        stdio.stdout,
-        stdio.stderr,
-        &bytes,
+    spawn_internal_helper_admitted(
+        stdio,
+        HelperRequest::Typed(&request),
         pgroup,
         status_write,
         spawn_signal_policy,
+        None,
     )
 }
 

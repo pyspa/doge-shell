@@ -1,0 +1,41 @@
+{
+  "command": "output-gen",
+  "description": "Generate or audit output schema JSON",
+  "global_options": [
+    {
+      "long": "--stdout",
+      "description": "Print generated JSON to stdout instead of saving"
+    },
+    {
+      "long": "--force",
+      "description": "Atomically replace an existing schema file"
+    },
+    {
+      "long": "--check",
+      "description": "Re-run command and re-verify its saved schema"
+    },
+    {
+      "long": "--audit",
+      "description": "Validate every *.json in dir (default: output-schemas)",
+      "takes_value": true,
+      "value_type": {
+        "type": "String"
+      }
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "command",
+      "description": "Command to generate an output schema for",
+      "multiple": true,
+      "type": {
+        "type": "CommandWithArgs"
+      }
+    }
+  ]
+}

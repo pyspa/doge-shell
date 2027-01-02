@@ -206,6 +206,7 @@ fn every_registered_provider_has_a_dispatch_arm() {
                     &parsed,
                     &current_dir,
                     CachePolicy::CachedOnly,
+                    None,
                 )
                 .is_some(),
             "registered provider '{}' ({:?}) has no dispatch arm",
@@ -230,6 +231,7 @@ fn unknown_provider_is_not_registered_or_dispatched() {
                 &parsed,
                 &current_dir,
                 CachePolicy::CachedOnly,
+                None,
             )
             .is_none()
     );
@@ -567,22 +569,39 @@ fn modprobe_removal_is_recognised_bundled_and_long() {
 fn archive_helpers_find_read_archive_without_treating_create_as_read() {
     let dir = Path::new("/work");
 
-    let tar = parsed("tar -xzf backup.tar.gz etc/");
-    assert!(tar_reads_archive(&tar));
+    for input in [
+        "tar -xzf backup.tar.gz etc/",
+        "tar -xzfbackup.tar.gz etc/",
+        "tar -fbackup.tar.gz -t etc/",
+        "tar -xzf >log backup.tar.gz etc/",
+        "tar xfz backup.tar.gz etc/",
+        "tar -tPf backup.tar.gz etc/",
+        "tar -tSf backup.tar.gz etc/",
+        "tar -twf backup.tar.gz etc/",
+        "tar -t -T -c -f backup.tar.gz etc/",
+        "tar '-tf' backup.tar.gz '--' -c etc/",
+        "tar -tf backup.tar.gz '--' -c etc/",
+        "tar --extract --file=backup.tar.gz member",
+    ] {
+        assert_eq!(
+            selected_tar_archive(&parsed(input), dir),
+            Some(dir.join("backup.tar.gz")),
+            "{input}"
+        );
+    }
+    let middle = "tar --list member >log --file='my archive.tar'";
+    let line = CommandLineParser::new().parse(middle, middle.find("mber").unwrap());
     assert_eq!(
-        selected_tar_archive(&tar, dir),
-        Some(dir.join("backup.tar.gz"))
+        selected_tar_archive(&line, dir),
+        Some(dir.join("my archive.tar"))
     );
-
-    let tar = parsed("tar --extract --file=backup.tar member");
-    assert!(tar_reads_archive(&tar));
-    assert_eq!(
-        selected_tar_archive(&tar, dir),
-        Some(dir.join("backup.tar"))
-    );
-
-    let tar = parsed("tar -cf backup.tar src/");
-    assert!(!tar_reads_archive(&tar));
+    for input in [
+        "tar -cf backup.tar src/",
+        "tar -cftext.tar src/",
+        "tar -ftext.tar -- -x ",
+    ] {
+        assert_eq!(selected_tar_archive(&parsed(input), dir), None, "{input}");
+    }
 
     let unzip = parsed("unzip backup.zip etc/");
     assert_eq!(
@@ -744,6 +763,7 @@ fn wireguard_config_completion_does_not_block_the_key_handler() {
         &parsed("wg-quick up wg"),
         dir.path(),
         CachePolicy::CachedOnly,
+        None,
     );
     assert!(
         cached_only.is_empty(),
@@ -756,6 +776,7 @@ fn wireguard_config_completion_does_not_block_the_key_handler() {
         &parsed("wg-quick up wg"),
         dir.path(),
         CachePolicy::RefreshInBackground,
+        None,
     );
     assert!(cold.is_empty(), "cold provider must not block TAB");
 
@@ -767,6 +788,7 @@ fn wireguard_config_completion_does_not_block_the_key_handler() {
                 &parsed("wg-quick up wg"),
                 dir.path(),
                 CachePolicy::CachedOnly,
+                None,
             )
             .iter()
             .any(|candidate| candidate.text == "wg0")
@@ -797,6 +819,7 @@ fn journalctl_user_unit_completion_queries_user_systemd_units() {
         &parsed("journalctl --user-unit ssh"),
         dir.path(),
         CachePolicy::RefreshInBackground,
+        None,
     );
     assert!(cold.is_empty(), "cold provider must not block TAB");
     assert!(wait_until(Duration::from_secs(20), || {
@@ -807,6 +830,7 @@ fn journalctl_user_unit_completion_queries_user_systemd_units() {
                 &parsed("journalctl --user-unit ssh"),
                 dir.path(),
                 CachePolicy::CachedOnly,
+                None,
             )
             .iter()
             .any(|candidate| candidate.text == "ssh.service")
@@ -817,6 +841,7 @@ fn journalctl_user_unit_completion_queries_user_systemd_units() {
         &parsed("journalctl --user-unit ssh"),
         dir.path(),
         CachePolicy::CachedOnly,
+        None,
     );
 
     assert!(
@@ -947,6 +972,49 @@ fn cached_only_dynamic_values_do_not_run_loader_on_miss() {
 }
 
 #[test]
+fn erase_completion_only_offers_names_in_the_target_command() {
+    let environment = Environment::new();
+    {
+        let mut env = environment.write();
+        env.variable_state
+            .abbreviations
+            .insert("cglobal".into(), "global".into());
+        for (command, name) in [("git", "checkout"), ("hg", "commit")] {
+            env.variable_state
+                .command_abbreviations
+                .entry(command.into())
+                .or_default()
+                .insert(name.into(), "value".into());
+        }
+    }
+    let provider = DynamicCompletionProvider::new(environment);
+    for (input, expected) in [
+        ("abbr -e c", vec!["cglobal"]),
+        ("abbr --erase --command 'git' c", vec!["checkout"]),
+        ("abbr -e --command hg c", vec!["commit"]),
+        ("abbr -e 2> log --command git c", vec!["checkout"]),
+        ("abbr -e --command unknown c", vec![]),
+    ] {
+        let candidates = provider.collect_declared_dynamic_candidates(
+            "shell.abbr",
+            None,
+            &parsed(input),
+            Path::new("."),
+            CachePolicy::RefreshInBackground,
+            None,
+        );
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn shell_state_dynamic_providers_read_environment_maps() {
     let environment = Environment::new();
     {
@@ -971,6 +1039,7 @@ fn shell_state_dynamic_providers_read_environment_maps() {
                 &parsed("unalias g"),
                 Path::new("/tmp"),
                 CachePolicy::RefreshInBackground,
+                None,
             )
             .iter()
             .any(|candidate| candidate.text == "gs")
@@ -980,9 +1049,10 @@ fn shell_state_dynamic_providers_read_environment_maps() {
             .collect_declared_dynamic_candidates(
                 "shell.abbr",
                 None,
-                &parsed("abbr erase gc"),
+                &parsed("abbr -e gc"),
                 Path::new("/tmp"),
                 CachePolicy::RefreshInBackground,
+                None,
             )
             .iter()
             .any(|candidate| candidate.text == "gco")
@@ -995,6 +1065,7 @@ fn shell_state_dynamic_providers_read_environment_maps() {
                 &parsed("unset DOGESH_TEST"),
                 Path::new("/tmp"),
                 CachePolicy::RefreshInBackground,
+                None,
             )
             .iter()
             .any(|candidate| candidate.text == "DOGESH_TEST_ENV")
@@ -1422,7 +1493,10 @@ fn docker_compose_service_completion_uses_standalone_explicit_file_option() {
 
     let provider = DynamicCompletionProvider::new(Environment::new());
     let parsed = parsed("docker-compose -f compose.dev.yml up wo");
-    assert_eq!(selected_docker_compose_command(&parsed), Some("up"));
+    assert_eq!(
+        compose_invocation(&parsed, dir.path()).unwrap().command,
+        "up"
+    );
 
     let candidates = provider.collect_declared_dynamic_candidates(
         "docker.compose_service",
@@ -1430,6 +1504,7 @@ fn docker_compose_service_completion_uses_standalone_explicit_file_option() {
         &parsed,
         dir.path(),
         CachePolicy::RefreshInBackground,
+        None,
     );
 
     assert!(
@@ -2295,4 +2370,38 @@ fn nx_completion_refreshes_deep_projects_after_provider_epoch_changes() {
         .load_project_tasks_for_sources(&input_dir, &["nx"])
         .unwrap();
     assert_eq!(refreshed[0].name, "api:newtask");
+}
+
+#[test]
+fn go_module_changes_invalidate_task_completion() {
+    let dir = tempdir().unwrap();
+    let nested = dir.path().join("pkg");
+    fs::create_dir(&nested).unwrap();
+    fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+    let provider = DynamicCompletionProvider::new(Environment::new());
+    let tasks = || {
+        provider
+            .load_project_tasks(&nested)
+            .unwrap()
+            .into_iter()
+            .filter(|task| task.source == "go")
+            .collect::<Vec<_>>()
+    };
+    assert!(tasks().is_empty());
+    fs::write(nested.join("go.mod"), "module example").unwrap();
+    assert_eq!(tasks().len(), 3);
+    let candidates = provider.collect_project_task_candidates_for_sources_with_mode(
+        &parsed("task go:t"),
+        &nested,
+        &["taskfile", "go"],
+        false,
+        ProjectTaskCandidateText::Name,
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.text == "go:test")
+    );
+    fs::remove_file(nested.join("go.mod")).unwrap();
+    assert!(tasks().is_empty());
 }

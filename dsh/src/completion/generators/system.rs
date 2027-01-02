@@ -9,7 +9,7 @@
 
 use crate::completion::cache::CompletionCache;
 use crate::completion::command::CompletionCandidate;
-use crate::completion::fuzzy_match_score;
+use crate::completion::fuzzy::fuzzy_rank;
 use anyhow::Result;
 use parking_lot::RwLock;
 use std::collections::{BTreeSet, HashSet};
@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 const SYSTEM_COMMAND_CACHE_TTL: Duration = Duration::from_millis(2000);
-const GLOBAL_SYSTEM_COMMAND_CACHE_TTL: Duration = Duration::from_secs(30);
+pub(crate) const GLOBAL_SYSTEM_COMMAND_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Ownership of one activation of the logical shell PATH.
 ///
@@ -257,9 +257,10 @@ impl SystemCommandCacheState {
         if !self.is_current(ticket) {
             return None;
         }
+        // A longer query may need a fuzzy match absent from a capped prefix list.
         self.candidate_cache
-            .lookup(current_token)
-            .map(|hit| hit.candidates)
+            .get_entry(current_token)
+            .map(|hit| hit.as_ref().clone())
     }
 
     fn store_candidates(
@@ -530,15 +531,41 @@ fn append_command_candidates(
     seen_names: &mut HashSet<String>,
     limit: usize,
 ) {
-    for command in commands
-        .iter()
-        .filter(|command| fuzzy_match_score(command, current_token).is_some())
-    {
-        if candidates.len() >= limit {
-            break;
+    // A BTreeSet places the exact name first and all prefixes together.
+    let mut prefixes = commands
+        .range::<str, _>((
+            std::ops::Bound::Included(current_token),
+            std::ops::Bound::Unbounded,
+        ))
+        .take_while(|name| name.starts_with(current_token))
+        .peekable();
+    let remaining = limit.saturating_sub(candidates.len());
+    if prefixes.peek().is_some() {
+        for name in prefixes
+            .filter(|name| seen_names.insert((*name).clone()))
+            .take(remaining)
+        {
+            candidates.push(CompletionCandidate::subcommand(name.clone(), None));
         }
-        if seen_names.insert(command.to_string()) {
-            candidates.push(CompletionCandidate::subcommand(command.to_string(), None));
+        return;
+    }
+
+    let mut ranked: Vec<_> = commands
+        .iter()
+        .filter_map(|name| {
+            fuzzy_rank(name, current_token).map(|score| (std::cmp::Reverse(score), name))
+        })
+        .collect();
+    if remaining < ranked.len() {
+        ranked.select_nth_unstable(remaining);
+        ranked.truncate(remaining);
+    }
+    ranked.sort_unstable();
+    for (std::cmp::Reverse(score), name) in ranked {
+        if seen_names.insert(name.clone()) {
+            let mut candidate = CompletionCandidate::subcommand(name.clone(), None);
+            candidate.priority = candidate.priority.saturating_add_signed(score as i32);
+            candidates.push(candidate);
         }
     }
 }

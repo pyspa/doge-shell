@@ -12,12 +12,14 @@ pub(super) fn detect_tasks_in_dir(
 ) -> Result<TaskDiscoverySummary> {
     let project = project_context::resolve_project_context(current_dir);
     let current_dir = project.project_root.as_path();
-    let cwd = current_dir.display().to_string();
+    // TaskInfo.cwd is reused as the argument to cd. Replacing invalid bytes
+    // with U+FFFD could select an entirely different, existing project.
+    let cwd = task_cwd(current_dir)?;
     let project_tasks = if any_source_enabled(source_filter, &["mise", "taskfile", "turbo", "nx"]) {
         discover_provider_tasks(current_dir, runtime, mode, source_filter)?
             .into_iter()
             .filter(|task| source_enabled(source_filter, &task.source))
-            .map(|task| TaskInfo::new(task.source, task.name, task.command, cwd.clone()))
+            .map(|task| TaskInfo::new(task.source, task.name, task.command, cwd))
             .collect::<Vec<_>>()
     } else {
         Vec::new()
@@ -26,6 +28,18 @@ pub(super) fn detect_tasks_in_dir(
     let mut deferred_sources = Vec::new();
 
     tasks.extend(project_tasks);
+    if source_enabled(source_filter, "go")
+        && let Some(module) = runtime::go_module(current_dir)
+    {
+        for name in ["test", "vet", "build"] {
+            tasks.push(TaskInfo::new(
+                "go",
+                name,
+                format!("go {name} ./..."),
+                task_cwd(module)?,
+            ));
+        }
+    }
 
     // 1. package.json (npm, yarn, pnpm, bun)
     if any_source_enabled(source_filter, &["npm", "pnpm", "yarn", "bun"])
@@ -39,8 +53,8 @@ pub(super) fn detect_tasks_in_dir(
                 let mut task = TaskInfo::new(
                     manager.clone(),
                     name.clone(),
-                    format!("{} run {}", manager, name),
-                    cwd.clone(),
+                    format!("{} run {}", manager, shell_quote(name)),
+                    cwd,
                 );
                 task.description = scripts
                     .get(name)
@@ -55,12 +69,7 @@ pub(super) fn detect_tasks_in_dir(
     if source_enabled(source_filter, "cargo") && current_dir.join("Cargo.toml").exists() {
         // Standard cargo commands
         for cmd in ["build", "run", "test", "check", "clippy", "fmt", "doc"] {
-            tasks.push(TaskInfo::new(
-                "cargo",
-                cmd,
-                format!("cargo {cmd}"),
-                cwd.clone(),
-            ));
+            tasks.push(TaskInfo::new("cargo", cmd, format!("cargo {cmd}"), cwd));
         }
     }
 
@@ -96,7 +105,7 @@ pub(super) fn detect_tasks_in_dir(
                             "gradle",
                             name.clone(),
                             format!("{command_name} {name}"),
-                            cwd.clone(),
+                            cwd,
                         ));
                     }
                 }
@@ -129,7 +138,7 @@ pub(super) fn detect_tasks_in_dir(
                             "make",
                             target.clone(),
                             format!("make {target}"),
-                            cwd.clone(),
+                            cwd,
                         ));
                     }
                 }
@@ -152,19 +161,17 @@ pub(super) fn detect_tasks_in_dir(
     if let Some(path) = deno_path
         && source_enabled(source_filter, "deno")
         && let Ok(content) = fs::read_to_string(&path)
+        && let Some(clean_content) = normalize_jsonc(&content)
+        && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&clean_content)
+        && let Some(task_obj) = json.get("tasks").and_then(|t| t.as_object())
     {
-        let clean_content = remove_jsonc_comments(&content);
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&clean_content)
-            && let Some(task_obj) = json.get("tasks").and_then(|t| t.as_object())
-        {
-            for (name, _) in task_obj {
-                tasks.push(TaskInfo::new(
-                    "deno",
-                    name.clone(),
-                    format!("deno task {name}"),
-                    cwd.clone(),
-                ));
-            }
+        for (name, _) in task_obj {
+            tasks.push(TaskInfo::new(
+                "deno",
+                name.clone(),
+                format!("deno task {name}"),
+                cwd,
+            ));
         }
     }
 
@@ -188,12 +195,7 @@ pub(super) fn detect_tasks_in_dir(
                 {
                     let text = String::from_utf8_lossy(&output.stdout);
                     for name in text.split_whitespace() {
-                        tasks.push(TaskInfo::new(
-                            "just",
-                            name,
-                            format!("just {name}"),
-                            cwd.clone(),
-                        ));
+                        tasks.push(TaskInfo::new("just", name, format!("just {name}"), cwd));
                     }
                 }
             }
@@ -206,6 +208,12 @@ pub(super) fn detect_tasks_in_dir(
         deferred_sources: dedup_strings(deferred_sources),
     })
 }
+
+fn task_cwd(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| anyhow::anyhow!("non-UTF-8 task working directory: {path:?}"))
+}
+
 pub(super) fn source_enabled(source_filter: Option<&[&str]>, source: &str) -> bool {
     source_filter.is_none_or(|sources| sources.contains(&source))
 }
@@ -311,8 +319,66 @@ fn is_gradle_task_name(name: &str) -> bool {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ':'))
 }
-fn remove_jsonc_comments(json: &str) -> String {
-    JSONC_COMMENT_RE.replace_all(json, "").to_string()
+/// Convert Deno's JSON with comments and trailing commas to strict JSON.
+fn normalize_jsonc(json: &str) -> Option<Vec<u8>> {
+    let mut bytes = json.as_bytes().iter().copied().peekable();
+    let mut output = Vec::with_capacity(json.len());
+    let mut in_string = false;
+    let mut last_token = None;
+    let mut pending_comma = None;
+    while let Some(byte) = bytes.next() {
+        if in_string {
+            output.push(byte);
+            if byte == b'\\' {
+                output.push(bytes.next()?);
+            } else if byte == b'"' {
+                in_string = false;
+                last_token = Some(byte);
+            }
+            continue;
+        }
+
+        if byte == b'/' {
+            match bytes.peek() {
+                Some(b'/') => {
+                    for next in bytes.by_ref() {
+                        if matches!(next, b'\n' | b'\r') {
+                            break;
+                        }
+                    }
+                    output.push(b' ');
+                    continue;
+                }
+                Some(b'*') => {
+                    bytes.next();
+                    loop {
+                        if bytes.next()? == b'*' && bytes.peek() == Some(&b'/') {
+                            bytes.next();
+                            break;
+                        }
+                    }
+                    output.push(b' ');
+                    continue;
+                }
+                _ => {}
+            }
+        }
+
+        if !matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
+            if let Some(index) = pending_comma.take()
+                && matches!(byte, b']' | b'}')
+            {
+                output[index] = b' ';
+            }
+            if byte == b',' && !matches!(last_token, None | Some(b'[' | b'{' | b':' | b',')) {
+                pending_comma = Some(output.len());
+            }
+            last_token = Some(byte);
+        }
+        output.push(byte);
+        in_string = byte == b'"';
+    }
+    Some(output)
 }
 fn dedup_task_infos(tasks: Vec<TaskInfo>) -> Vec<TaskInfo> {
     let mut seen = BTreeSet::new();

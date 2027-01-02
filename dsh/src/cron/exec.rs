@@ -17,10 +17,15 @@
 //!    which waits for the detached shell command while keeping the session
 //!    runtime out of the child process.
 
+mod capture;
+use capture::{Capture, Digest};
+
 use anyhow::{Context as _, Result};
 use dsh_types::cron::job::ClaimedRun;
-use std::io::Read;
-use std::os::unix::process::CommandExt;
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -38,6 +43,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub struct CommandOutcome {
     pub stdout: String,
+    pub stdout_digest: u64,
+    pub preview: String,
     pub stderr: String,
     pub exit_code: i32,
     pub timed_out: bool,
@@ -72,9 +79,14 @@ pub fn run_command(run: &ClaimedRun) -> CommandOutcome {
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
+            let stderr = dsh_types::safety_policy::redact_sensitive_text(&format!(
+                "cron: failed to start: {error}\n"
+            ));
             return CommandOutcome {
                 stdout: String::new(),
-                stderr: format!("cron: failed to start: {error}\n"),
+                stdout_digest: digest(""),
+                preview: preview(&stderr),
+                stderr,
                 exit_code: SPAWN_FAILED,
                 timed_out: false,
                 duration: started.elapsed(),
@@ -85,63 +97,143 @@ pub fn run_command(run: &ClaimedRun) -> CommandOutcome {
     wait_with_deadline(child, timeout, started)
 }
 
-/// Waits for `child`, draining both pipes from their own threads.
-///
-/// Reading after the wait would deadlock the moment a command produces more
-/// than a pipe buffer, which is exactly the sort of job someone schedules.
+/// Keep the group leader waitable until both output pipes close. Its PID
+/// pins the group identity if a descendant outlives the shell and keeps a
+/// writer open past the deadline.
 fn wait_with_deadline(mut child: Child, timeout: Duration, started: Instant) -> CommandOutcome {
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let stdout_reader = std::thread::spawn(move || read_to_string(&mut stdout_pipe));
-    let stderr_reader = std::thread::spawn(move || read_to_string(&mut stderr_pipe));
-
+    let mut pipes = [
+        child.stdout.take().map(OwnedFd::from).map(File::from),
+        child.stderr.take().map(OwnedFd::from).map(File::from),
+    ];
+    let mut output = JobOutput::new();
     let mut timed_out = false;
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if started.elapsed() >= timeout {
-                    timed_out = true;
-                    // The child has its own process group, so the whole
-                    // pipeline goes, not just `sh`.
-                    kill_group(&child);
-                    let _ = child.wait();
-                    break None;
-                }
-                std::thread::sleep(POLL_INTERVAL);
+        if pipes.iter().all(Option::is_none) {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {}
+                Err(_) => break None,
             }
-            Err(_) => break None,
         }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            // Account for bytes already in the pipes before deciding whether
+            // the child finished in time. A live writer must not extend this
+            // final drain by producing more data.
+            drain_buffered(&mut pipes, &mut output);
+            if pipes.iter().all(Option::is_none)
+                && let Ok(Some(status)) = child.try_wait()
+            {
+                break Some(status);
+            }
+            timed_out = true;
+        } else if drain_ready(&mut pipes, &mut output, remaining.min(POLL_INTERVAL)).is_ok() {
+            continue;
+        }
+        kill_group(&child);
+        let _ = child.wait();
+        break None;
     };
 
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let stderr = stderr_reader.join().unwrap_or_default();
-    let exit_code = if timed_out {
-        TIMED_OUT
-    } else {
-        // A signalled child has no exit code; report it the way the shell does
-        // elsewhere rather than inventing a success.
-        status
-            .and_then(|status| status.code())
-            .unwrap_or(SPAWN_FAILED)
-    };
-
+    let [(stdout, stdout_preview), (stderr, stderr_preview)] = output.streams.map(Capture::finish);
     CommandOutcome {
         stdout,
+        stdout_digest: output.digest.finish(),
+        preview: stderr_preview.or(stdout_preview).unwrap_or_default(),
         stderr,
-        exit_code,
+        exit_code: if timed_out {
+            TIMED_OUT
+        } else {
+            status
+                .and_then(|status| {
+                    status
+                        .code()
+                        .or_else(|| status.signal().map(|signal| 128 + signal))
+                })
+                .unwrap_or(SPAWN_FAILED)
+        },
         timed_out,
         duration: started.elapsed(),
     }
 }
 
-fn read_to_string<R: Read>(pipe: &mut Option<R>) -> String {
-    let Some(pipe) = pipe.as_mut() else {
-        return String::new();
-    };
-    let mut buffer = Vec::new();
-    let _ = pipe.read_to_end(&mut buffer);
-    String::from_utf8_lossy(&buffer).into_owned()
+struct JobOutput {
+    streams: [Capture; 2],
+    digest: Digest,
+}
+
+impl JobOutput {
+    fn new() -> Self {
+        Self {
+            streams: [Capture::new(), Capture::new()],
+            digest: Digest::new(),
+        }
+    }
+    fn push(&mut self, index: usize, bytes: &[u8]) {
+        if index == 0 {
+            self.digest.push(bytes);
+        }
+        self.streams[index].push(bytes);
+    }
+}
+
+fn drain_buffered(pipes: &mut [Option<File>; 2], output: &mut JobOutput) {
+    for (index, pipe) in pipes.iter_mut().enumerate() {
+        if let Some(reader) = pipe {
+            let mut available: libc::c_int = 0;
+            // FIONREAD snapshots the number of buffered bytes; this is
+            // the sole reader, so reading up to that many cannot block.
+            if unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &mut available) } == 0 {
+                let mut buffered = reader.take(available.max(0) as u64);
+                let mut chunk = [0; 16384];
+                while let Ok(n) = buffered.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    output.push(index, &chunk[..n]);
+                }
+            }
+        }
+    }
+    // Probe EOF once, without waiting for future writes.
+    let _ = drain_ready(pipes, output, Duration::ZERO);
+}
+
+fn drain_ready(
+    pipes: &mut [Option<File>; 2],
+    output: &mut JobOutput,
+    wait: Duration,
+) -> io::Result<()> {
+    let mut descriptors = pipes.each_ref().map(|pipe| libc::pollfd {
+        fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    // The descriptors borrow the two live pipe readers. A negative fd
+    // tells poll to ignore a stream which already reached EOF.
+    let ready = unsafe { libc::poll(descriptors.as_mut_ptr(), 2, wait.as_millis() as i32) };
+    if ready < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::Interrupted {
+            Ok(())
+        } else {
+            Err(error)
+        };
+    }
+    let mut buffer = [0; 16384];
+    for (index, descriptor) in descriptors.iter().enumerate() {
+        if descriptor.revents != 0
+            && let Some(pipe) = &mut pipes[index]
+        {
+            match pipe.read(&mut buffer) {
+                Ok(0) => pipes[index] = None,
+                Ok(n) => output.push(index, &buffer[..n]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn kill_group(child: &Child) {
@@ -173,18 +265,9 @@ pub fn spawn_run_child(run_id: &str) -> Result<Child> {
 /// colours its output or pads a column would otherwise look different on every
 /// run for reasons nobody asked about.
 pub fn digest(output: &str) -> u64 {
-    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-    let mut hash = OFFSET;
-    for line in output.lines() {
-        for byte in console::strip_ansi_codes(line).trim_end().bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(PRIME);
-        }
-        hash ^= u64::from(b'\n');
-        hash = hash.wrapping_mul(PRIME);
-    }
-    hash
+    let mut digest = Digest::new();
+    digest.push(output.as_bytes());
+    digest.finish()
 }
 
 /// First non-empty output line, truncated for single-line display.

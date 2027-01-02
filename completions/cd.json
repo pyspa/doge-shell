@@ -1,9 +1,13 @@
 {
   "command": "cd",
   "description": "Change the shell working directory",
+  "global_options": [
+    { "short": "-h", "long": "--help", "description": "Show help" }
+  ],
   "arguments": [
     {
       "name": "directory",
+      "stop_after": true,
       "description": "The directory to change to",
       "type": {
         "type": "Directory"

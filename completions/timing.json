@@ -1,0 +1,41 @@
+{
+  "command": "timing",
+  "description": "Show command execution statistics (timing, frequency, failures)",
+  "global_options": [
+    {
+      "long": "--json",
+      "description": "Output as JSON"
+    },
+    {
+      "long": "--slow",
+      "description": "Show top 10 slowest commands"
+    },
+    {
+      "long": "--frequent",
+      "description": "Show top 10 most frequent commands"
+    },
+    {
+      "long": "--failures",
+      "description": "Show recently failed commands"
+    },
+    {
+      "long": "--clear",
+      "description": "Clear all timing statistics"
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "command",
+      "description": "Command to show statistics for",
+      "required": false,
+      "type": {
+        "type": "Command"
+      }
+    }
+  ]
+}

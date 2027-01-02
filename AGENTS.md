@@ -1,49 +1,28 @@
 # Agent Guide
 
-このリポジトリでは、最小探索・最小検証を徹底する。
+日本語で応答する。既存のユーザー変更を保持し、Linux と macOS の両方をサポートする。
 
-## 共通ルール
+## 着手
 
-- チャットは日本語で行う。
-- 対応 OS は Linux と macOS。片方だけで動く変更を入れない。
-- 既存のユーザー変更を破棄しない。
-- 非自明な実装では編集前に「完了条件・変更範囲・検証方法」を短く定め、完了時に実行結果と未検証範囲を報告する。長期作業だけTASK.mdへ残し、小変更で計画文書を増やさない。
-- `Cargo.toml` でcrate境界を確認し、`rg --files` / `rg -n` で当たりを付けてから狭く読む。
-- 該当Skillを先に使い、詳細な `references/` は必要になったときだけ読む。
-- 利用可能で信頼できるsymbol navigationを優先する。使えない場合は `rg` とcompiler/test結果を使う。LSPを必須検証にしない。
-- `README.md` 全文を最初から読まない。公開挙動・設定例の更新時だけ該当箇所を読む。
-- repo-trackedな生成・整形は目的が明確なときだけ行う。
-- 400行超の非テストファイルには `//!` module docを付け、800行超は分割を検討する。`scripts/check-file-budget.py` が検査する。
+- 変更箇所が明確な単純修正は対象へ直行。それ以外は `python3 scripts/agent-context.py --topic "<依頼>"` を使い、パスが分かれば `--path <path>`、再開時は `--changed` を加える。返された Skill と必要な節だけ読み、スコープや内容が変わるまで再利用する。`repo-general`・振り分け不能時は `docs/ai/skills/doge-shell-repo/references/task-map.md` を検索する。
+- 編集前に完了条件・変更範囲・検証方法を決める。再開は目標が合う `.agent/TASK.md`、長期作業は `docs/ai/long-task-workflow.md` を使う。
+- シンボル検索か `rg -l` で対象を絞り、`rg -n` で定義・利用者・テストを辿る。ルート README と1000行超のファイルは該当範囲だけ読む。crate 境界は `Cargo.toml`、ログは `DOGESH_LOG`。
 
-## 編集前のルーティング
+## 実装と検証
 
-- 非自明な実装・調査・refactorでは、まず `python3 scripts/agent-context.py --topic "<task>" --json` を使う。pathが既知なら `--path <repo-relative-path>` を追加できる。
-- routerの結果があれば該当Skillから読み、全体のtask-mapは先読みしない。同一タスクで読んだ文書は、変更・スコープ変更・文脈喪失がなければ再読しない。
-- routerは編集前のSkillとreferenceの入口だけを示す。使えないときは `docs/ai/skills/doge-shell-repo/references/task-map.md` を読む。
-- typo、明白な1ファイルdocs編集、変更内容を完全指定された単純修正ではrouterを省略してよい。
-- 補完定義は `doge-shell-completion-spec` と `references/invariants/completion.md`、execution/job lifecycleは `doge-shell-execution-semantics` と `references/invariants/execution*.md` を読む。
-- 製品側のAI機能では `docs/design/ai/README.md` を先に読む。
-- 構文・実行の挙動の仕様は `dsh/src/shell.pest`（文法）と `dsh/tests/spec/*.toml`（契約）が正典。仕様を変えるときは spec にケースを足してから実装する。
+- 不具合は最小再現で失敗を確認し、修正後に同じケースと隣接する正常系を検証する。構文・実行の仕様は `dsh/src/shell.pest` と `dsh/tests/spec/*.toml`。仕様変更は契約ケースから始める。
+- 補完定義は completion-spec、job lifecycle は execution-semantics と該当 invariant に従う。製品 AI は `docs/design/ai/README.md`、OS 固有処理は `docs/ai/skills/doge-shell-repo/references/platform-support.md` を参照。AI・補完・環境・subprocess・wait・ShellProxy は既存の実装経路を使う。
+- `docs/ai/skills/doge-shell-repo/references/test-scope.md` で挙動を通るテストと必須 checker を選ぶ。`python3 scripts/cargo-test-summary.py <cargo test の引数>` で実行し、件数・結果・未検証範囲を報告する（全文ログ不要、0件は失敗）。`dsh/` は `-p doge-shell`。段階的設計変更の最終確認・リリース前は `./scripts/check.sh`。
+- 差分を見直し、生成・整形は必要箇所に限る。非テスト Rust は400行超で `//!` module doc、800行超で分割を検討する。
+- 開発用 Skill の正本は `docs/ai/skills/`（常設は core 3件）。再発防止策は担当 Skill・invariant と routing 回帰ケースへ。ガイド・Skill・installer・アダプタ変更後は `scripts/check-ai-guidance.sh`。
 
-## 設計境界
+## 独立レビューと完了条件
 
-- AI機能、completion、environment、runtime subprocess、ShellProxy capabilityの既存authorityを迂回しない。詳細は関連Skill・invariantと `scripts/check-runtime-authority.py`、`scripts/check-shell-proxy-capabilities.py` にある。
-- executionのwait/ownership境界は `scripts/check-execution-authority.py` が検査する。
-- OS固有の変更は `docs/ai/skills/doge-shell-repo/references/platform-support.md` を読み、Linux/macOS両方の実装と `scripts/check-portability.py` を確認する。
+- 文書や軽微な修正を含むすべての変更で、検証後の独立レビューを必須とする。実装者の会話履歴を引き継がない新規セッションまたはサブエージェントに、元の依頼・対象差分全体・検証結果を渡し、`docs/ai/skills/doge-shell-review/SKILL.md` に沿ったレビューを依頼する。
+- 実装者は指摘を一件ずつ精査し、妥当なものを修正する。対応しない指摘は理由を明示する。レビュー後に差分を更新するたびに、関連テストと必須 checker を再実行し、対応内容・最新の差分・検証結果を渡して再度独立レビューを受ける。
+- 最新の差分が未レビュー、または重大な指摘（`critical`・`high`）が未解決なら完了扱いにしない。完了報告にはレビュー結果、指摘件数、対応内容、見送り理由、未解決事項を含める。
 
-## 編集後の検証
+## コミットと PR
 
-- 検証コマンドは `docs/ai/skills/doge-shell-repo/references/test-scope.md` から最小のものを選ぶ。release バイナリがソースより新しい場合だけ `doctor validate` の提案を使ってよい。routerを検証コマンドのauthorityにしない。
-- `dsh/` はCargo package `doge-shell`、`dsh-builtin/` は `dsh-builtin`。複数crateに跨るときだけ広いtestを選ぶ。
-- `AGENTS.md` / `CLAUDE.md` / `docs/ai/` / Skill / installer / `.claude/` を変えたら `scripts/check-ai-guidance.sh` を実行する。runtime Skillの `--check-installed` はコピーの新旧を検査し、`--status` は表示専用。
-- OS依存コード・設定では `scripts/check-portability.py`、ShellProxy・能力trait変更では `scripts/check-shell-proxy-capabilities.py` を実行する。
-- `Cargo.toml` / `README.md` / `LICENSE` 変更では `scripts/check-project-consistency.py` を実行する。
-- 全体の `./scripts/check.sh` は段階的な設計変更の最後とリリース前に実行する。
-- 長時間タスクで `.agent/TASK.md` が存在すれば再開前に読み、Current state / Decisions / Blockersを短く保つ。手順は `docs/ai/long-task-workflow.md` を参照する。
-- 失敗例の再発防止は `task-map.md` または該当Skillのreferenceへ短く戻す。
-
-## Skillの配置
-
-- canonical sourceは `docs/ai/skills/`。Codex runtimeには原則 `doge-shell-repo` だけを常設し、領域別Skillは必要時に読む。
-- `.agents/skills` と `.claude/skills` はcore 3件だけをcanonical directoryへのsymlinkとして公開する。domain Skillはrouterが返す `skills[].path` を直接読む。
-- 製品AI機能の設計ノートは `docs/design/ai/` に置き、runtime Skillには入れない。
+- author・committer・PR 作成者はすべて `mopemope`。コミット前にこの checkout の `.githooks/prepare-commit-msg` を有効にする（標準フック未使用なら `git config --local core.hooksPath .githooks`、既存フックがあればそこから呼ぶ）。
+- PR は `scripts/agent-create-pr.sh BASE HEAD TITLE BODY_FILE [--draft]` で作る。名義を確認できなければ中止。別アカウント・コネクタ・Web UI での再試行やフック無効化は禁止。

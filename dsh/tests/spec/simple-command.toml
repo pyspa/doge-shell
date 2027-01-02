@@ -1,5 +1,76 @@
 version = 1
 
+[[case]]
+id = "simple-command.splice-before-tokenization"
+class = "posix"
+mode = "command"
+script = '''
+VA\
+LUE=ok
+ec\
+ho "$VA\
+LUE" &\
+& printf '<%s>\n' café\
+ine
+'''
+[case.expect]
+status = 0
+stdout_exact = "ok\n<caféine>\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.splice-quoted-and-comment-boundaries"
+class = "posix"
+mode = "command"
+script = '''
+printf '<%s>\n' 'a\
+b' "c\
+d" e\\
+echo \\
+echo \
+# ignored \
+echo next
+'''
+[case.expect]
+status = 0
+stdout_exact = "<a\\\nb>\n<cd>\n<e\\>\n\\\n\nnext\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.splice-in-nested-command"
+class = "posix"
+mode = "command"
+script = '''
+printf '<%s>\n' "$\
+(echo 'a\
+b' # ignored \
+)" "$((1 + 2\
+0))" "${UNSET:-fa\
+llback}"
+'''
+[case.expect]
+status = 0
+stdout_exact = "<a\\\nb>\n<21>\n<fallback>\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.piped-spliced-operator"
+class = "posix"
+mode = "interactive"
+script = '''
+echo one &\
+&
+echo tw\
+o
+echo \
+# ignored \
+echo three
+'''
+[case.expect]
+status = 0
+stdout_exact = "one\ntwo\n\nthree\n"
+stderr_exact = ""
+
 # Simple commands: status propagation is the shell's most basic contract.
 # `dogesh -c` exits with the last command's status.
 
@@ -96,4 +167,654 @@ script = "alias capture_probe=parent; alias capture_probe; export CAPTURE_PROBE=
 [case.expect]
 status = 0
 stdout_exact = "capture_probe='parent'\nkept\n"
+stderr_exact = ""
+
+# `exit N` terminates `-c` execution with status N.
+[[case]]
+id = "simple-command.exit-status-argument"
+class = "posix"
+mode = "command"
+script = "exit 3"
+
+[case.expect]
+status = 3
+
+[[case]]
+id = "simple-command.exit-stops-script"
+class = "posix"
+mode = "command"
+script = "exit 3; echo AFTER"
+
+[case.expect]
+status = 3
+stdout_not_contains = ["AFTER"]
+
+[[case]]
+id = "simple-command.exit-without-argument-uses-last-status"
+class = "posix"
+mode = "command"
+script = "{{FALSE}}; exit"
+
+[case.expect]
+status = 1
+
+[[case]]
+id = "simple-command.exit-after-double-dash-stops-list"
+class = "bash"
+mode = "command"
+script = '''
+echo keep > report
+{{FALSE}}
+exit -- "$?" || echo overwritten > report
+echo AFTER
+'''
+
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_exact = ""
+files = [{ path = "report", content_exact = "keep\n" }]
+
+[[case]]
+id = "simple-command.exit-double-dash-uses-last-status"
+class = "bash"
+mode = "interactive"
+script = "{{FALSE}}\nexit --\necho AFTER"
+
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.exit-double-dash-stops-only-substitution"
+class = "bash"
+mode = "command"
+script = 'X=$(exit -- -1; echo AFTER); echo "[$X] status=$?"'
+
+[case.expect]
+status = 0
+stdout_exact = "[] status=255\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.exit-in-substitution-keeps-parent"
+class = "posix"
+mode = "command"
+script = "X=$(exit 4; echo SUB); echo \"[$X]\"; echo DONE"
+
+[case.expect]
+status = 0
+stdout_exact = "[]\nDONE\n"
+
+[[case]]
+id = "simple-command.exit-stops-interactive-input"
+class = "posix"
+mode = "interactive"
+script = "echo BEFORE\nexit 4\necho AFTER"
+
+[case.expect]
+status = 4
+stdout_contains = ["BEFORE"]
+stdout_not_contains = ["AFTER"]
+
+# A bare `exit` on piped input is the builtin too, so it reports `$?`.
+[[case]]
+id = "simple-command.bare-exit-on-interactive-input-uses-last-status"
+class = "posix"
+mode = "interactive"
+script = "{{FALSE}}\nexit\necho AFTER"
+
+[case.expect]
+status = 1
+stdout_not_contains = ["AFTER"]
+
+# End of piped input exits with the last command's status, like `sh < file`.
+[[case]]
+id = "simple-command.end-of-interactive-input-uses-last-status"
+class = "posix"
+mode = "interactive"
+script = "echo BEFORE\n{{FALSE}}"
+
+[case.expect]
+status = 1
+stdout_contains = ["BEFORE"]
+
+[[case]]
+id = "simple-command.notebook-confirmed-block-status"
+class = "dogesh"
+mode = "command"
+script = "printf '```sh\\nexit 23\\n```\\n' > book.md; echo y > answers; notebook-play book.md < answers"
+
+[case.expect]
+status = 23
+stderr_contains = ["block 1", "23"]
+
+[[case]]
+id = "simple-command.saved-command-preserves-literal-words"
+class = "dogesh"
+mode = "command"
+script = """bookmark add words printf '<%s>\\n' 'a  b' '' "it's"; bookmark run words; snippet add words printf '[%s]\\n' 'x  y' ''; snippet run words"""
+
+[case.expect]
+status = 0
+stdout_contains = ["<a  b>\n<>\n<it's>\n", "[x  y]\n[]\n"]
+
+[[case]]
+id = "simple-command.continued-foreground-chat-marker"
+class = "dogesh"
+mode = "command"
+script = "\\\n!"
+[case.expect]
+status = 1
+stderr_contains = ["message content required"]
+
+[[case]]
+id = "simple-command.continued-task-marker-preserves-next-line"
+class = "dogesh"
+mode = "interactive"
+script = "\\\n!& fix what's broken\necho NEXT"
+[case.expect]
+status = 0
+stdout_exact = "NEXT\n"
+stderr_contains = ["!& requires an interactive input/output TTY"]
+
+[[case]]
+id = "simple-command.continued-command-keeps-non-shell-whitespace"
+class = "dogesh"
+mode = "command"
+script = "\u00a0\\\necho UNEXPECTED"
+[case.expect]
+status = 127
+stdout_exact = ""
+
+[[case]]
+id = "simple-command.piped-continued-command-keeps-non-shell-whitespace"
+class = "dogesh"
+mode = "interactive"
+script = "\u00a0\\\necho UNEXPECTED"
+[case.expect]
+status = 127
+stdout_exact = ""
+
+[[case]]
+id = "simple-command.continued-non-shell-whitespace-is-a-command"
+class = "dogesh"
+mode = "command"
+script = "\\\n\u00a0"
+[case.expect]
+status = 127
+stderr_contains = ["\u00a0: command not found"]
+
+[[case]]
+id = "simple-command.non-shell-whitespace-keeps-chat-marker-in-command-name"
+class = "dogesh"
+mode = "interactive"
+script = "\\\n\u00a0!\necho $?\n\u00a0!"
+[case.expect]
+status = 127
+stdout_exact = "127\n"
+stderr_contains = ["\u00a0!: command not found"]
+
+[[case]]
+id = "simple-command.non-shell-whitespace-after-capture-rejects-entire-command"
+class = "dogesh"
+mode = "command"
+script = "echo UNEXPECTED > marker |>\\\n\u00a0"
+[case.expect]
+status = 1
+stderr_contains = ["syntax error: unexpected input"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "simple-command.abbr-discoverable-options"
+class = "dogesh"
+mode = "command"
+script = """
+abbr -a demo echo hello > /dev/null
+abbr -s > short && abbr --show > long && cmp short long && cat long
+abbr -h > short && abbr --help > long && cmp short long && grep -F "Usage: abbr" long && echo FLAGS_HELP_OK
+help abbr
+"""
+
+[case.expect]
+status = 0
+stdout_contains = ["demo", "echo hello", "FLAGS_HELP_OK", "abbr --add --command git co checkout"]
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.scoped-abbreviation-management"
+class = "dogesh"
+mode = "command"
+script = """
+abbr -a co global-expansion > /dev/null
+abbr -a --command git co git-expansion > /dev/null
+abbr -a --command hg co hg-expansion > /dev/null
+abbr --show > all
+grep -E "[|] command +[|]" all && grep -E "git-expansion +[|] git +[|]" all && grep -E "hg-expansion +[|] hg +[|]" all && grep -E "global-expansion +[|] +[|]" all && echo BOTH
+abbr --erase --command git co > /dev/null
+abbr -e --command git co 2> missing; echo MISSING:$?
+abbr -l > remaining
+grep -F git-expansion remaining || echo ERASED
+grep -F hg-expansion remaining && abbr co && echo PRESERVED
+abbr -a run tool --command value > /dev/null && abbr run
+"""
+
+[case.expect]
+status = 0
+stdout_contains = ["BOTH", "MISSING:1", "ERASED", "global-expansion", "PRESERVED", "tool --command value"]
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.dmv-character-class"
+class = "dogesh"
+mode = "command"
+script = '''
+touch a-one.txt b-two.txt 日-three.txt z-four.txt
+dmv '[a-b日]-(*).txt' '$1.bak' && echo *
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "one.bak three.bak two.bak z-four.txt\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.implicit-cd-requires-one-word"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir sub
+sub extra && echo unexpected
+pwd > current
+sub && cat ../current && echo moved
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["moved"]
+stdout_not_contains = ["unexpected"]
+
+[[case]]
+id = "simple-command.dmv-recursive-basename"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir -p deep/sub.txt
+touch root.txt deep/file.txt deep/sub.txt/child.txt deep/other
+dmv '**/(*).txt' '$1.bak' && echo * deep/* deep/sub.txt/*
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "deep root.bak deep/file.bak deep/other deep/sub.txt deep/sub.txt/child.bak\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.dmv-wildcards-skip-dotfiles"
+class = "dogesh"
+mode = "command"
+script = '''
+echo visible > report.txt
+echo private > .draft.txt
+echo saved > .draft.bak
+dmv -nf '(*).txt' '$1.bak'
+dmv -f '(*).txt' '$1.bak'
+dmv '[.](*).txt' 'unexpected-$1'
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["Would rename:", "report.txt", "report.bak"]
+stdout_not_contains = [".draft.txt"]
+stderr_exact = ""
+files = [
+  { path = "report.bak", content_exact = "visible\n" },
+  { path = ".draft.txt", content_exact = "private\n" },
+  { path = ".draft.bak", content_exact = "saved\n" },
+  { path = "unexpected-draft", exists = false },
+]
+
+[[case]]
+id = "simple-command.dmv-recursive-hidden-ancestors-and-explicit-dot"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir -p docs/.internal .cache/deep
+echo visible > docs/file.txt
+echo private > docs/.draft.txt
+echo saved > .cache/deep/file.txt
+echo hidden > docs/.internal/.draft.txt
+dmv '**/(*).txt' '$1.bak'
+dmv '(**/)(.*).txt' '$1$2.done'
+'''
+
+[case.expect]
+status = 0
+stdout_exact = ""
+stderr_exact = ""
+files = [
+  { path = "docs/file.bak", content_exact = "visible\n" },
+  { path = "docs/.draft.done", content_exact = "private\n" },
+  { path = ".cache/deep/file.txt", content_exact = "saved\n" },
+  { path = "docs/.internal/.draft.txt", content_exact = "hidden\n" },
+]
+
+[[case]]
+id = "simple-command.dmv-recursive-captured-prefix"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir -p photos/trip
+touch photos/trip/morning.jpg
+dmv '(**/)(*).jpg' '$1copy-$2.jpg' && echo photos/trip/*
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "photos/trip/copy-morning.jpg\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.adjacent-prefix-redirects"
+class = "posix"
+mode = "command"
+script = '''
+X=abc>out
+>one>two
+cat out one two && echo "$X"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "abc\n"
+
+[[case]]
+id = "simple-command.dmv-negated-classes-select-the-same-files-as-globs"
+class = "dogesh"
+mode = "command"
+script = '''
+echo keep > a1.txt
+echo keep > b0.txt
+echo move > b1.txt
+echo move > 日2.txt
+echo [!a][!0].txt
+dmv '[!a]([!0]).txt' 'moved-$1'
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "b1.txt 日2.txt\n"
+stderr_exact = ""
+files = [
+  { path = "a1.txt", content_exact = "keep\n" },
+  { path = "b0.txt", content_exact = "keep\n" },
+  { path = "moved-1", content_exact = "move\n" },
+  { path = "moved-2", content_exact = "move\n" },
+]
+
+[[case]]
+id = "simple-command.dmv-rejects-a-hard-link-no-op-before-moving-files"
+class = "dogesh"
+mode = "command"
+script = '''
+echo first > a.txt
+echo second > b.txt
+ln b.txt b.bak
+dmv -nf '(*).txt' '$1.bak' || echo PREVIEW:$?
+dmv -f '(*).txt' '$1.bak'
+'''
+
+[case.expect]
+status = 1
+stdout_exact = "PREVIEW:1\n"
+stderr_contains = ["hard link"]
+files = [
+  { path = "a.txt", content_exact = "first\n" },
+  { path = "a.bak", exists = false },
+  { path = "b.txt", content_exact = "second\n" },
+  { path = "b.bak", content_exact = "second\n" },
+]
+
+[[case]]
+id = "simple-command.dmv-directory-target-does-not-follow-final-link"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir a.src b.src empty
+echo first > a.src/data
+echo second > b.src/data
+ln -s empty a
+dmv -nf '(*).src' '$1/' || echo PREVIEW:$?
+dmv -f '(*).src' '$1/' || echo APPLY:$?
+test -L a && echo LINK
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "PREVIEW:1\nAPPLY:1\nLINK\n"
+stderr_contains = ["directory and non-directory"]
+files = [
+  { path = "a.src/data", content_exact = "first\n" },
+  { path = "b.src/data", content_exact = "second\n" },
+  { path = "b/data", exists = false },
+  { path = "empty/data", exists = false },
+]
+
+[[case]]
+id = "simple-command.dmv-directory-target-dangling-link"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir folder
+echo keep > folder/data
+ln -s missing link
+dmv -n folder link/// || echo PREVIEW:$?
+dmv -nf folder link/// || echo FORCE:$?
+dmv -f folder link/// || echo APPLY:$?
+test -L link && echo LINK
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "PREVIEW:1\nFORCE:1\nAPPLY:1\nLINK\n"
+stderr_contains = ["already exists", "directory and non-directory"]
+files = [{ path = "folder/data", content_exact = "keep\n" }]
+
+[[case]]
+id = "simple-command.dmv-directory-target-and-force"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir folder empty
+echo move > folder/data
+echo old > original
+echo new > replacement
+dmv folder new/ && dmv -f new empty/ && dmv -f replacement original
+'''
+
+[case.expect]
+status = 0
+stdout_exact = ""
+stderr_exact = ""
+files = [
+  { path = "empty/data", content_exact = "move\n" },
+  { path = "original", content_exact = "new\n" },
+  { path = "replacement", exists = false },
+]
+
+[[case]]
+id = "simple-command.saved-commands-preserve-exit-status"
+class = "dogesh"
+mode = "command"
+script = '''
+bookmark add b 'exit 37' > /dev/null
+snippet add s 'exit 23' > /dev/null
+bookmark run b > /dev/null || echo BOOKMARK:$?
+snippet run s > /dev/null || echo SNIPPET:$?
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "BOOKMARK:37\nSNIPPET:23\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.saved-command-interpreter-independent-of-path"
+class = "dogesh"
+mode = "command"
+script = """bookmark add b 'printf "%s" "$PATH"' > /dev/null; PATH=missing; bookmark run b"""
+
+[case.expect]
+status = 0
+stdout_contains = ["\nmissing"]
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.dmv-class-members-are-not-regex-operators"
+class = "dogesh"
+mode = "command"
+script = '''
+touch a.txt b.txt '&.txt' c.txt
+dmv '([!a&&b]).txt' '$1.bak' && dmv '[!a&&b].txt' unexpected
+'''
+
+[case.expect]
+status = 0
+stderr_exact = ""
+files = [
+  { path = "a.txt", exists = true },
+  { path = "b.txt", exists = true },
+  { path = "&.txt", exists = true },
+  { path = "c.bak", exists = true },
+  { path = "unexpected", exists = false },
+]
+
+[[case]]
+id = "simple-command.dmv-keeps-an-unrelated-hard-link-on-case-change"
+class = "dogesh"
+mode = "command"
+script = """
+echo keep > a.txt; ln a.txt backup
+echo unicode > aσ; ln aσ other
+dmv -f a.txt A.txt && dmv -f aσ AΣ && echo *
+"""
+
+[case.expect]
+status = 0
+stdout_exact = "A.txt AΣ backup other\n"
+stderr_exact = ""
+files = [
+  { path = "A.txt", content_exact = "keep\n" },
+  { path = "backup", content_exact = "keep\n" },
+  { path = "AΣ", content_exact = "unicode\n" },
+  { path = "other", content_exact = "unicode\n" },
+]
+
+[[case]]
+id = "simple-command.command-builtin"
+class = "posix"
+mode = "command"
+script = "command -v cd; command -- echo 'a b' 'x;y' | cat; command -v dsh_missing_phase2 || echo missing"
+[case.expect]
+status = 0
+stdout_exact = "cd\na b x;y\nmissing\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.command-strict"
+class = "dogesh"
+mode = "command"
+script = "command set -e; echo AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "simple-command.type-all"
+class = "dogesh"
+mode = "command"
+script = "type -a cd; type dsh_missing_phase2"
+[case.expect]
+status = 1
+stdout_contains = ["cd is a shell builtin"]
+stderr_contains = ["dsh_missing_phase2"]
+
+[[case]]
+id = "simple-command.multiline-nested-quoted-substitution"
+class = "posix"
+mode = "interactive"
+script = '''
+echo "$(echo "start
+echo BODY > marker
+end")"
+echo AFTER
+'''
+[case.expect]
+status = 0
+stdout_exact = "start\necho BODY > marker\nend\nAFTER\n"
+stderr_exact = ""
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "simple-command.multiline-quoted-parameter-operand"
+class = "dogesh"
+mode = "interactive"
+script = '''
+echo "${DSH_UNSET_MULTILINE:-"start
+echo BODY > marker
+end"}"
+echo AFTER
+'''
+[case.expect]
+status = 0
+stdout_exact = "start\necho BODY > marker\nend\nAFTER\n"
+stderr_exact = ""
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "simple-command.quoted-pid-before-literal-openers"
+class = "dogesh"
+mode = "interactive"
+script = '''
+echo "$$("
+| cat
+echo "$${"
+| cat
+echo "$$$(echo "start
+end")"
+echo AFTER
+'''
+[case.expect]
+status = 0
+stdout_contains = ["(\n", "{\n", "start\nend\nAFTER\n"]
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.quoted-substitution-starting-with-group"
+class = "dogesh"
+mode = "interactive"
+script = '''
+echo "$((echo one); echo two)"
+| cat
+echo "$((1 + (2 * 3)))"
+'''
+[case.expect]
+status = 0
+stdout_exact = "one\ntwo\none\ntwo\n7\n"
+stderr_exact = ""
+
+[[case]]
+id = "simple-command.quoted-group-comment-before-smart-pipe"
+class = "dogesh"
+mode = "interactive"
+script = '''
+echo "$((echo one # don't
+); echo two)"
+| cat
+'''
+[case.expect]
+status = 0
+stdout_exact = "one\ntwo\none\ntwo\n"
 stderr_exact = ""

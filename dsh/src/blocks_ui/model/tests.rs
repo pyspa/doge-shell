@@ -5,6 +5,7 @@ fn block(id: u64, command: &str, exit_code: i32, stdout: &str) -> CommandBlock {
     CommandBlock {
         id,
         command: command.to_string(),
+        worktree: None,
         cwd: Some("/repo".to_string()),
         stdout: stdout.to_string(),
         stderr: String::new(),
@@ -497,4 +498,255 @@ fn status_message_clears_on_the_next_key() {
     assert_eq!(b.status(), Some("copied"));
     b.on_key(key(KeyCode::Char('j')));
     assert!(b.status().is_none());
+}
+
+#[test]
+fn browser_comparison_never_executes_and_cancel_preserves_selection() {
+    let mut b = BlockBrowser::new(vec![
+        block(9, "build", 1, "bad"),
+        block(8, "build", 1, "bad"),
+        block(7, "build", 0, "good"),
+    ]);
+    b.on_key(key(KeyCode::Char('f')));
+    assert_eq!(b.on_key(key(KeyCode::Char('b'))), BrowserAction::Redraw);
+    assert_eq!(b.on_key(key(KeyCode::Char('r'))), BrowserAction::Noop);
+    assert_eq!(b.on_key(key(KeyCode::Esc)), BrowserAction::Redraw);
+    assert_eq!(b.selected_block().unwrap().id, 9);
+    assert_eq!(b.matched(), 2);
+}
+
+#[test]
+fn insert_output_is_opt_in_and_returns_only_a_quoted_argument() {
+    let mut b = BlockBrowser::new(vec![block(
+        1,
+        "show",
+        0,
+        r#"{"name":"O'Reilly 日本","id":5}"#,
+    )])
+    .with_draft("echo  end".into(), 5, Default::default());
+    b.on_key(key(KeyCode::Char('v')));
+    for c in "Reilly".chars() {
+        b.on_key(key(KeyCode::Char(c)));
+    }
+    assert_eq!(
+        b.on_key(key(KeyCode::Enter)),
+        BrowserAction::Finish(BrowserOutcome::InsertArgument(
+            dsh_types::text::quote_shell_word("O'Reilly 日本")
+        ))
+    );
+    let mut b = sample().with_draft("echo ".into(), 5, Default::default());
+    b.on_key(key(KeyCode::Char('v')));
+    assert_eq!(b.on_key(key(KeyCode::Esc)), BrowserAction::Redraw);
+    assert_eq!(
+        b.on_key(key(KeyCode::Esc)),
+        BrowserAction::Finish(BrowserOutcome::Quit)
+    );
+}
+
+#[test]
+fn option_like_value_needs_explicit_confirmation() {
+    let mut b = BlockBrowser::new(vec![block(1, "show", 0, "--version")]).with_draft(
+        "echo ".into(),
+        5,
+        Default::default(),
+    );
+    b.on_key(key(KeyCode::Char('v')));
+    assert_eq!(b.on_key(key(KeyCode::Enter)), BrowserAction::Redraw);
+    assert_eq!(
+        b.on_key(key(KeyCode::Char('y'))),
+        BrowserAction::Finish(BrowserOutcome::InsertArgument("'--version'".into()))
+    );
+}
+
+#[test]
+fn rust_failures_offer_only_the_selected_exact_test() {
+    let mut run = block(
+        5,
+        "cargo test -p demo --lib",
+        101,
+        "running 2 tests\ntest a ... FAILED\ntest b::one ... FAILED\nfailures:\n    a\n    b::one\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\nerror: test failed, to rerun pass `-p demo --lib`",
+    );
+    run.cwd = Some(std::env::current_dir().unwrap().to_str().unwrap().into());
+    let mut b = BlockBrowser::new(vec![run]).with_draft("".into(), 0, Default::default());
+    assert_eq!(b.on_key(key(KeyCode::Char('t'))), BrowserAction::Redraw);
+    b.on_key(key(KeyCode::Down));
+    assert_eq!(
+        b.on_key(key(KeyCode::Enter)),
+        BrowserAction::Finish(BrowserOutcome::Insert(
+            "cargo test -p demo --lib 'b::one' -- --exact".into()
+        ))
+    );
+}
+
+#[test]
+fn report_starts_with_metadata_and_requires_review_before_copy() {
+    let mut b = BlockBrowser::new(vec![
+        block(3, "check /private/file", 2, "error /private/file"),
+        block(2, "unrelated", 0, "never-share"),
+        block(1, "check /private/file", 0, "good"),
+    ]);
+    for c in ['b', 'h', 'y'] {
+        assert_eq!(b.on_key(key(KeyCode::Char(c))), BrowserAction::Redraw);
+    }
+    let copy = |b: &mut BlockBrowser| {
+        let BrowserAction::Copy(text) = b.on_key(key(KeyCode::Char('y'))) else {
+            panic!("expected local copy");
+        };
+        text
+    };
+    let text = copy(&mut b);
+    assert!(text.contains("exit 0") && text.contains("exit 2") && text.contains("+1 -1"));
+    assert!(!text.contains("check") && !text.contains("good") && !text.contains("/private"));
+    for code in [
+        KeyCode::Char('c'),
+        KeyCode::Char('x'),
+        KeyCode::Down,
+        KeyCode::Enter,
+        KeyCode::Char('m'),
+        KeyCode::Tab,
+        KeyCode::Char('e'),
+        KeyCode::Char('日'),
+        KeyCode::Char('本'),
+        KeyCode::Left,
+        KeyCode::Backspace,
+        KeyCode::Char('y'),
+        KeyCode::Enter,
+        KeyCode::Char('y'),
+    ] {
+        assert_eq!(b.on_key(key(code)), BrowserAction::Redraw);
+    }
+    let text = copy(&mut b);
+    assert!(
+        text.contains("check [path]") && text.contains("error [path]") && text.contains("y本"),
+        "{text}"
+    );
+    assert!(!text.contains("never-share") && !text.contains("good") && !text.contains("/private"));
+    b.on_key(key(KeyCode::Esc));
+    assert!(b.inspect.is_some());
+    b.on_key(key(KeyCode::Esc));
+    assert!(b.inspect.is_none());
+    assert_eq!(b.selected_block().unwrap().id, 3);
+}
+
+#[test]
+fn report_cannot_use_a_success_from_a_different_worktree_at_the_same_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut blocks = vec![block(2, "test", 1, "failed"), block(1, "test", 0, "passed")];
+    for entry in &mut blocks {
+        let path = temp.path().join(entry.id.to_string());
+        std::fs::create_dir_all(path.join(".git")).unwrap();
+        entry.worktree = Some(dsh_types::command_block::WorktreeIdentity::at_root(&path).unwrap());
+    }
+    let mut b = BlockBrowser::new(blocks);
+    b.on_key(key(KeyCode::Char('b')));
+    assert!(b.inspect.is_none());
+    assert!(b.status().unwrap().contains("no previous successful"));
+}
+
+#[test]
+fn verification_report_masks_changed_middle_of_multiline_secret() {
+    let mut b = BlockBrowser::new(vec![
+        block(
+            3,
+            "check",
+            1,
+            "TOKEN=\"first\nhidden-new\nend\"\npublic-new",
+        ),
+        block(
+            2,
+            "check",
+            0,
+            "TOKEN=\"first\nhidden-old\nend\"\npublic-old",
+        ),
+    ]);
+    for c in ['b', 'h'] {
+        b.on_key(key(KeyCode::Char(c)));
+    }
+    for i in 0..4 {
+        b.on_key(key(KeyCode::Char('x')));
+        for _ in 0..i {
+            b.on_key(key(KeyCode::Down));
+        }
+        b.on_key(key(KeyCode::Enter));
+    }
+    b.on_key(key(KeyCode::Char('m')));
+    b.on_key(key(KeyCode::Char('y')));
+    let BrowserAction::Copy(text) = b.on_key(key(KeyCode::Char('y'))) else {
+        panic!()
+    };
+    assert!(!text.contains("hidden-"), "{text}");
+    assert!(text.contains("public-new") && text.contains("public-old"));
+}
+
+#[test]
+fn find_jumps_to_matching_display_lines_and_wraps() {
+    let mut run = block(
+        1,
+        "check",
+        1,
+        "start\n色\x1b[31mErr\x1b[0mor\n3\n4\n5\n6\nERROR\nend",
+    );
+    run.stderr = "other".into();
+    let mut b = BlockBrowser::new(vec![run]);
+    b.on_key(key(KeyCode::Char(' ')));
+    for ch in "/色error".chars() {
+        b.on_key(key(KeyCode::Char(ch)));
+    }
+    b.on_key(key(KeyCode::Enter));
+    assert_eq!(b.output_scroll(), 1);
+    b.on_key(key(KeyCode::Char('/')));
+    b.on_key(key(KeyCode::Esc));
+    for ch in "/errOr".chars() {
+        b.on_key(key(KeyCode::Char(ch)));
+    }
+    b.on_key(key(KeyCode::Enter));
+    assert_eq!(b.output_scroll(), 1);
+    b.on_key(key(KeyCode::Char('n')));
+    assert_eq!(b.output_scroll(), 6);
+    assert!(!b.is_folded());
+    b.on_key(key(KeyCode::Char('n')));
+    assert_eq!(b.output_scroll(), 1);
+    b.on_key(key(KeyCode::Char('N')));
+    assert_eq!(b.output_scroll(), 6);
+    for _ in 0..2 {
+        b.on_key(key(KeyCode::Char('s')));
+    }
+    b.on_key(key(KeyCode::Char('n')));
+    assert_eq!(b.output_scroll(), 0);
+    assert!(b.status().unwrap().contains("No matching"));
+}
+
+#[test]
+fn json_view_keeps_browser_selection_and_never_runs_a_command() {
+    let mut b = BlockBrowser::new(vec![block(1, "fetch", 0, "{\"id\":101}\n{\"id\":202}")]);
+    b.on_key(key(KeyCode::Char('p')));
+    assert!(b.inspect.is_some());
+    for ch in "/202".chars() {
+        b.on_key(key(KeyCode::Char(ch)));
+    }
+    assert_eq!(b.on_key(key(KeyCode::Enter)), BrowserAction::Redraw);
+    b.on_key(key(KeyCode::Esc));
+    assert!(b.inspect.is_none());
+    assert_eq!(b.selected_block().unwrap().id, 1);
+}
+
+#[test]
+fn pytest_failures_insert_an_individual_node_id_as_a_draft() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("test_math.py"), "").unwrap();
+    let mut run = block(
+        1,
+        "python3 -m pytest -q",
+        1,
+        "===== short test summary info =====\nFAILED test_math.py::test_a - assert 0\nFAILED test_math.py::TestC::test_b[1] - assert 1\n2 failed, 1 passed in 0.03s",
+    );
+    run.cwd = Some(root.path().to_str().unwrap().into());
+    let mut view = crate::blocks_ui::failures::Failures::new(&run, root.path()).unwrap();
+    view.key(KeyCode::Down);
+    assert_eq!(
+        view.key(KeyCode::Enter),
+        BrowserAction::Finish(BrowserOutcome::Insert(
+            "python3 -m pytest -q 'test_math.py::TestC::test_b[1]'".into()
+        ))
+    );
 }

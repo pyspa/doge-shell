@@ -11,7 +11,7 @@ fn top_level_cache_lookup(
     input: &str,
     cwd: &Path,
 ) -> Option<crate::completion::cache::CacheLookup<EnhancedCandidate>> {
-    let scope = engine.current_cache_scope(cwd);
+    let scope = engine.current_cache_scope(cwd, 50);
     engine.cache.lookup_scoped(scope, input)
 }
 
@@ -244,7 +244,9 @@ fn every_hand_dispatched_git_argument_case_matches_the_declared_json_provider() 
 #[tokio::test]
 async fn skill_subcommands_complete_project_skill_names() {
     let dir = tempdir().unwrap();
-    let root = dir.path();
+    // Leave an unmarked parent between the project and any TMPDIR markers
+    // so workspace discovery stops at this project's skills.
+    let root = dir.path().join("project");
     fs::create_dir_all(root.join(".git")).unwrap();
     let skill = root.join(".dogesh/skills/deploy-staging");
     fs::create_dir_all(&skill).unwrap();
@@ -267,11 +269,11 @@ async fn skill_subcommands_complete_project_skill_names() {
         "skill pin ",
         "skill unpin ",
     ] {
-        wait_for_candidate(&engine, line, root, "deploy-staging").await;
+        wait_for_candidate(&engine, line, &root, "deploy-staging").await;
     }
 
     // Not every argument position: `skill list` takes none.
-    let listed = engine.complete("skill list ", 11, root, 50, None).await;
+    let listed = engine.complete("skill list ", 11, &root, 50, None).await;
     assert!(
         !listed
             .candidates
@@ -652,20 +654,6 @@ async fn tilde_token_completes_user_home() {
             .map(|c| &c.text)
             .collect::<Vec<_>>()
     );
-}
-
-#[test]
-fn special_token_dispatch_ignores_normal_tokens() {
-    let engine = IntegratedCompletionEngine::new(Environment::new());
-    assert!(engine.collect_special_token_candidates("git").is_none());
-    assert!(engine.collect_special_token_candidates("--flag").is_none());
-    // A `$VAR/subpath` token is a path, not a bare variable.
-    assert!(
-        engine
-            .collect_special_token_candidates("$HOME/foo")
-            .is_none()
-    );
-    assert!(engine.collect_special_token_candidates("$").is_some());
 }
 
 #[test]
@@ -1106,7 +1094,7 @@ async fn system_command_top_level_cache_is_path_generation_scoped() {
 
     let engine = engine_with_path(&path_a);
     let input = "sudo command zz-";
-    let scope_a = engine.current_cache_scope(dir.path());
+    let scope_a = engine.current_cache_scope(dir.path(), 50);
     let first = engine
         .complete(input, input.len(), dir.path(), 50, None)
         .await;
@@ -1132,7 +1120,7 @@ async fn system_command_top_level_cache_is_path_generation_scoped() {
         .environment
         .write()
         .set_and_export_shell_var("PATH".to_string(), path_b.display().to_string());
-    let scope_b = engine.current_cache_scope(dir.path());
+    let scope_b = engine.current_cache_scope(dir.path(), 50);
     assert!(
         engine.cache.lookup_scoped(scope_b, input).is_none(),
         "PATH switch must not reuse the previous generation's top-level entry"
@@ -1170,7 +1158,7 @@ async fn system_command_top_level_cache_is_path_generation_scoped() {
         .environment
         .write()
         .set_and_export_shell_var("PATH".to_string(), path_a.display().to_string());
-    let scope_a2 = engine.current_cache_scope(dir.path());
+    let scope_a2 = engine.current_cache_scope(dir.path(), 50);
     assert!(
         engine.cache.lookup_scoped(scope_a2, input).is_none(),
         "A -> B -> A must still allocate a fresh top-level cache scope"
@@ -1304,9 +1292,20 @@ async fn git_checkout_is_not_exclusive_against_files() {
 
     let token_prefix = format!("{}/feat", dir.path().display());
     let input = format!("git checkout {token_prefix}");
-    let result = engine
-        .complete(&input, input.chars().count(), dir.path(), 50, None)
-        .await;
+    let mut refresh = engine.runtime().subscribe_refresh();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = engine
+                .complete(&input, input.chars().count(), dir.path(), 50, None)
+                .await;
+            if result.disposition != CompletionDisposition::Pending {
+                break result;
+            }
+            refresh.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
 
     assert!(
         result
@@ -2106,6 +2105,17 @@ async fn make_completes_project_targets() {
             "unexpected make candidate {junk} on the first completion pass: {texts:?}"
         );
     }
+
+    // Exercise the real Make database with the same prefix as the scoped task test.
+    let input = "make -s bu";
+    let result = engine
+        .complete(input, input.len(), dir.path(), 50, None)
+        .await;
+    assert!(
+        result.candidates.iter().any(|c| c.text == "build-target"),
+        "{input}: {:?}",
+        result.candidates
+    );
 }
 
 #[tokio::test]
@@ -2161,6 +2171,97 @@ async fn external_completer_runs_as_fallback() {
         result.replacement_range,
         Some(CompletionReplacementRange { start: 16, end: 21 })
     );
+}
+
+#[tokio::test]
+async fn path_component_labels_keep_explicit_parent_for_skim_matching() {
+    let dir = tempdir().unwrap();
+    for name in ["midpath-a", "midpath-b"] {
+        fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    let env = Environment::new_synthetic();
+    env.write()
+        .set_shell_var("DOGESH_COMPLETION_FISH_FALLBACK".into(), "off".into());
+    let engine = IntegratedCompletionEngine::new(env);
+    let result = engine
+        .complete(
+            "cat ./midpa/keep",
+            "cat ./midpa".len(),
+            dir.path(),
+            50,
+            None,
+        )
+        .await;
+    let query = result.path_component.unwrap().query();
+    assert_eq!(query, "./midpa");
+    let labels: Vec<_> = result.candidates.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(labels, ["./midpath-a", "./midpath-b"]);
+}
+
+#[tokio::test]
+async fn external_value_and_directory_component_can_share_one_tab_request() {
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join("zzint-directory")).unwrap();
+    fs::write(dir.path().join("zzint-file"), "").unwrap();
+    let environment = Environment::new();
+    {
+        let mut env = environment.write();
+        env.set_shell_var("DOGESH_COMPLETION_FISH_FALLBACK".into(), "off".into());
+        env.set_shell_var(
+            "DOGESH_EXTERNAL_COMPLETER".into(),
+            r"printf 'zzint-alpha/topic\n'".into(),
+        );
+    }
+    let mut engine = IntegratedCompletionEngine::new(environment);
+    engine.initialize_command_completion().unwrap();
+
+    let input = "unknown-command zzint/old";
+    let cursor = "unknown-command zzint".len();
+    let mut refresh = engine.runtime().subscribe_refresh();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = engine.complete(input, cursor, dir.path(), 50, None).await;
+            if result
+                .candidates
+                .iter()
+                .any(|c| c.text == "zzint-alpha/topic")
+            {
+                break result;
+            }
+            refresh.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let range = result.replacement_range.unwrap();
+    let component = result.path_component.unwrap();
+    let (candidates, edits) =
+        component.prepare(engine.to_candidates(result.candidates), input, range);
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+    for (display, expected, caret) in [
+        (
+            "zzint-directory",
+            "unknown-command zzint-directory/old",
+            "unknown-command zzint-directory".len(),
+        ),
+        (
+            "zzint-alpha/topic",
+            "unknown-command zzint-alpha/topic",
+            "unknown-command zzint-alpha/topic".len(),
+        ),
+    ] {
+        let candidate = candidates
+            .iter()
+            .find(|c| c.get_display_name().trim_end_matches('/') == display)
+            .unwrap();
+        let (edit, text) = edits.resolve(candidate.output().into_owned(), range.start, range);
+        assert_eq!(
+            replace_char_range(input, edit.start, edit.end, &text),
+            expected
+        );
+        assert_eq!(edit.start + text.chars().count(), caret);
+    }
 }
 
 #[tokio::test]
@@ -2307,6 +2408,7 @@ fi
 args="$*"
 if [ "$1" = "for-each-ref" ]; then
   case "$args" in
+    *"refs/heads"*"refs/tags"*"refs/remotes"*) printf 'main\nv1.0.0\norigin/release\norigin/HEAD\n' ;;
     *"refs/heads"*"refs/remotes"*) printf 'main\norigin/release\norigin/HEAD\n' ;;
     *"refs/remotes"*) printf 'origin/main\norigin/release\nupstream/dev\norigin/HEAD\n' ;;
     *"refs/heads"*"refs/tags"*) printf 'main\nv1.0.0\n' ;;
@@ -2421,9 +2523,16 @@ fi
         "#!/bin/sh\nif [ \"$1\" = \"list-timezones\" ]; then printf 'Asia/Tokyo\\nEurope/London\\n'; fi\n",
     );
 
+    write_executable_script(
+        &bin_dir.join("tar"),
+        "#!/bin/sh\nif [ \"$1\" = -tf ] && [ \"${2##*/}\" = sample.tar ]; then echo member-in-archive; fi\n",
+    );
+
     let engine = engine_with_path(&bin_dir);
 
     let cases = [
+        ("tar -xvfsample.tar memb", "member-in-archive"),
+        ("tar '-xPf' sample.tar '--' -c memb", "member-in-archive"),
         ("cargo build -p ap", "app-core"),
         ("cargo run --bin cl", "cli-tool"),
         ("git switch fe", "feature/demo"),
@@ -2440,6 +2549,10 @@ fi
         ("gh pr view 12", "123"),
         ("pip show req", "requests"),
         ("rustup default sta", "stable-x86_64-unknown-linux-gnu"),
+        (
+            "rustup target add --toolchain=sta",
+            "stable-x86_64-unknown-linux-gnu",
+        ),
         ("nmcli connection up ho", "home-wifi"),
         ("nmcli device disconnect wl", "wlan0"),
         ("pacman -R pa", "pacman"),
@@ -2539,6 +2652,125 @@ fn dynamic_provider_target_unwraps_command_wrappers() {
     let parsed = engine.convert_to_parsed_command_line("pacman -R ", "pacman -R ".len());
     let target = engine.dynamic_provider_target(&parsed);
     assert!(matches!(target, Cow::Borrowed(_)));
+}
+
+#[tokio::test]
+async fn pacman_options_follow_the_selected_operation() {
+    let dir = tempdir().unwrap();
+    let engine = engine_with_path(dir.path());
+    for (input, option, expected) in [
+        ("pacman -S --over", "--overwrite", true),
+        ("pacman -yuS --over", "--overwrite", true),
+        ("pacman --upgrade --over", "--overwrite", true),
+        ("sudo pacman -Syu --over", "--overwrite", true),
+        ("pacman -S pkg --overwrite glob --over", "--overwrite", true),
+        (
+            "pacman --config conf -Rns --print-f",
+            "--print-format",
+            true,
+        ),
+        ("pacman -F --machine", "--machinereadable", true),
+        ("pacman -Q -c", "-c", true),
+        ("pacman -Q --over", "--overwrite", false),
+        ("pacman -Rns --over", "--overwrite", false),
+    ] {
+        let result = engine
+            .complete(input, input.len(), dir.path(), 50, None)
+            .await;
+        assert_eq!(
+            result
+                .candidates
+                .iter()
+                .any(|candidate| candidate.text == option),
+            expected,
+            "{input}: {:?}",
+            result.candidates
+        );
+    }
+}
+
+#[tokio::test]
+async fn pacman_dynamic_targets_follow_modifiers_and_option_values() {
+    let dir = tempdir().unwrap();
+    write_executable_script(
+        &dir.path().join("pacman"),
+        r#"#!/bin/sh
+case "$1" in
+    -Slq) echo test-sync ;;
+    -Qq) case "$2" in
+        --dbpath=other) echo test-other-db ;;
+        *) echo test-local ;;
+    esac ;;
+    -Qg) echo 'test-installed-group member' ;;
+    -Sg) echo test-sync-group ;;
+esac
+"#,
+    );
+    write_executable_script(
+        &dir.path().join("pacman-conf"),
+        "#!/bin/sh\necho test-repo\n",
+    );
+    fs::write(dir.path().join("test-file.pkg.tar.gz"), "").unwrap();
+    fs::create_dir(dir.path().join("test-dir")).unwrap();
+    let engine = engine_with_path(dir.path());
+    let attached = "pacman -Qbtest-d";
+    let result = wait_for_candidate(&engine, attached, dir.path(), "test-dir").await;
+    assert_eq!(result.replacement_range.unwrap().start, "pacman -Qb".len());
+    for (input, expected) in [
+        ("pacman -Qbother test-", "test-other-db"),
+        ("pacman -Q --dbpath other test-", "test-other-db"),
+        ("pacman -g -Q test-", "test-installed-group"),
+        ("pacman --needed -S test-", "test-sync"),
+        ("pacman -S --ignore=linux,test-", "linux,test-sync"),
+        ("sudo pacman -Sl test-", "test-repo"),
+        ("pacman -Q --groups test-", "test-installed-group"),
+        ("pacman -Sg test-", "test-sync-group"),
+        ("pacman -Fl test-", "test-sync"),
+        ("pacman -Q --owns test-", "test-file.pkg.tar.gz"),
+        ("pacman -Qip test-", "test-file.pkg.tar.gz"),
+        ("pacman -U test-", "test-file.pkg.tar.gz"),
+        ("pacman -Syu --ignore test-", "test-sync"),
+        ("pacman -U --ignoregroup test-", "test-sync-group"),
+    ] {
+        let result = wait_for_candidate(&engine, input, dir.path(), expected).await;
+        assert!(
+            !result.candidates.iter().any(|c| c.text == "test-local"),
+            "{input}"
+        );
+    }
+    for separator in ["=", " "] {
+        let prefix = format!("pacman -S --ignore{separator}first,test-");
+        let input = format!("{prefix}old,last");
+        let result = engine
+            .complete(&input, prefix.len(), dir.path(), 50, None)
+            .await;
+        assert!(
+            result
+                .candidates
+                .iter()
+                .any(|c| c.text == "first,test-sync"),
+            "{input}: {:?}",
+            result.candidates
+        );
+        let range = result.replacement_range.unwrap();
+        assert_eq!(&input[range.start..range.end], "first,test-old");
+    }
+    for input in [
+        "pacman -F test-",
+        "pacman -S --overwrite test-",
+        "pacman -Qs test-",
+    ] {
+        let result = engine
+            .complete(input, input.len(), dir.path(), 50, None)
+            .await;
+        assert!(
+            !result
+                .candidates
+                .iter()
+                .any(|c| matches!(c.text.as_str(), "test-local" | "test-sync")),
+            "{input}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3259,4 +3491,221 @@ async fn project_task_scope_limits_dev_task_sources() {
             result.candidates
         );
     }
+}
+#[tokio::test]
+async fn omarchy_completes_nested_routes_options_and_installed_themes() {
+    let dir = tempdir().unwrap();
+    write_executable_script(
+        &dir.path().join("omarchy"),
+        "#!/bin/sh\n[ \"$*\" = 'theme list --folders' ] || exit 1\nprintf '%s\\n' custom-theme\n",
+    );
+    let engine = engine_with_path(dir.path());
+    for (input, expected) in [
+        ("omarchy th", "theme"),
+        ("omarchy theme bg ne", "next"),
+        ("omarchy menu su", "summon"),
+        ("omarchy commands --mar", "--markdown"),
+        ("omarchy agent --pro", "--provider"),
+        ("omarchy agent --provider fir", "fireworks"),
+        (
+            "omarchy network ethernet static 192.0.2.10/24 --ga",
+            "--gateway",
+        ),
+        ("omarchy screenshot region sa", "save"),
+        ("omarchy theme set custom-", "custom-theme"),
+        ("omarchy theme dir custom-", "custom-theme"),
+    ] {
+        wait_for_candidate(&engine, input, dir.path(), expected).await;
+    }
+}
+
+#[tokio::test]
+async fn recent_history_dynamic_completions_use_read_only_cli_queries() {
+    let dir = tempdir().unwrap();
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    write_executable_script(
+        &bin_dir.join("herdr"),
+        r##"#!/bin/sh
+case "$*" in
+  'session list --json') printf '%s\n' '{"sessions":[{"name":"work","running":true},{"name":"weekend","running":false}]}' ;;
+  'machine list --json') printf '%s\n' '[{"id":"machine-1","label":"workstation","target":"ssh-secret"}]' ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    write_executable_script(
+        &bin_dir.join("mise"),
+        r##"#!/bin/sh
+case "$*" in
+  'registry') printf 'node  core:node\npython  core:python\n' ;;
+  'plugins ls') printf 'node\npython\n' ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let engine = engine_with_path(&bin_dir);
+    let (notify_tx, mut notify_rx) = tokio::sync::mpsc::unbounded_channel();
+    engine.set_notifier(notify_tx);
+    for (input, expected) in [
+        ("herdr --session wo", "work"),
+        ("herdr session attach we", "weekend"),
+        ("herdr machine rename wo", "workstation"),
+        ("herdr machine rename --label laptop wo", "workstation"),
+        ("herdr --machine machine-", "machine-1"),
+        ("mise install no", "node"),
+        ("sudo mise install node py", "python"),
+        ("mise use py", "python"),
+        ("mise plugins uninstall no", "node"),
+    ] {
+        let result = wait_for_candidate_and_exact_cache(
+            &engine,
+            &mut notify_rx,
+            input,
+            dir.path(),
+            expected,
+        )
+        .await;
+        assert!(
+            result
+                .candidates
+                .iter()
+                .any(|candidate| candidate.text == expected)
+        );
+        assert!(
+            !result
+                .candidates
+                .iter()
+                .any(|candidate| candidate.text == "ssh-secret")
+        );
+    }
+}
+
+#[tokio::test]
+async fn constrained_slots_stop_before_untyped_external_fallback() {
+    let mut engine = IntegratedCompletionEngine::new(Environment::new_synthetic());
+    engine.initialize_command_completion().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    engine.environment.write().set_shell_var(
+        "DOGESH_EXTERNAL_COMPLETER".into(),
+        "printf 'zz-only-external\\n'".into(),
+    );
+    let generation = engine.dynamic.refresh_generation();
+    for (input, policy) in [
+        ("cd zz-only", GenericCompletion::Directory),
+        ("git -C zz-only", GenericCompletion::Directory),
+        ("sudo git -C zz-only", GenericCompletion::Directory),
+        ("rg --color zz-only", GenericCompletion::DeclaredValues),
+        ("rg zz-only", GenericCompletion::DeclaredValues),
+        ("sudo rg -e zz-only", GenericCompletion::DeclaredValues),
+        (
+            "grep --color=auto zz-only",
+            GenericCompletion::DeclaredValues,
+        ),
+        ("pytest -k zz-only", GenericCompletion::DeclaredValues),
+        (
+            "git commit --message=zz-only",
+            GenericCompletion::DeclaredValues,
+        ),
+        ("fg zz-only", GenericCompletion::DeclaredValues),
+        ("head -n zz-only", GenericCompletion::DeclaredValues),
+        ("zz-only", GenericCompletion::Command),
+        ("./zz-only", GenericCompletion::Command),
+    ] {
+        assert_eq!(
+            engine.generic_completion_at(input, input.len()),
+            policy,
+            "{input}"
+        );
+        let result = engine
+            .complete(input, input.len(), dir.path(), 20, None)
+            .await;
+        assert_eq!(engine.dynamic.refresh_generation(), generation, "{input}");
+        assert_eq!(
+            result.disposition,
+            CompletionDisposition::Allowed,
+            "{input}"
+        );
+        assert!(
+            result.candidates.is_empty(),
+            "{input}: {:?}",
+            result.candidates
+        );
+    }
+    let input = "cat zz-only";
+    let result = wait_for_candidate(&engine, input, dir.path(), "zz-only-external").await;
+    assert!(
+        result
+            .candidates
+            .iter()
+            .any(|c| c.text == "zz-only-external")
+    );
+}
+
+#[tokio::test]
+async fn go_task_completion_respects_source_and_make_silent() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("go.mod"), "module example").unwrap();
+    fs::write(dir.path().join("Makefile"), "build-make:\n\t@echo done\n").unwrap();
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"scripts":{"test-npm":"echo ok"}}"#,
+    )
+    .unwrap();
+    // Keep the option-scoping check independent of the host's make and fish.
+    // Discovery reads the database even when the sentinel goal fails.
+    let bin = tempdir().unwrap();
+    write_executable_script(
+        &bin.path().join("make"),
+        r#"#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = -pRrq ] && [ "$2" = : ] && [ -f Makefile ] || exit 1
+printf 'build-make:\n'
+exit 2
+"#,
+    );
+    let engine = engine_with_path(bin.path());
+    wait_for_candidate(&engine, "task go:t", dir.path(), "go:test").await;
+    for input in [
+        "task --source go te",
+        "task -s go te",
+        "task --source npm -s go te",
+    ] {
+        let result = wait_for_candidate(&engine, input, dir.path(), "test").await;
+        assert!(
+            !result
+                .candidates
+                .iter()
+                .any(|c| c.text == "test-npm" || c.text == "go:test"),
+            "{input}: {:?}",
+            result.candidates
+        );
+    }
+    // Make discovery is synchronous. A missing target is not pending Go work.
+    for input in ["make bu", "make -s bu", "make --silent bu"] {
+        let result = engine
+            .complete(input, input.len(), dir.path(), 50, None)
+            .await;
+        assert!(
+            result.candidates.iter().any(|c| c.text == "build-make"),
+            "{input}: {:?}",
+            result.candidates
+        );
+    }
+}
+
+#[tokio::test]
+async fn verification_completes_qualified_task_ids() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"scripts":{"test":"true","test:ui":"true"}}"#,
+    )
+    .unwrap();
+    let bin = tempdir().unwrap();
+    let engine = engine_with_path(bin.path());
+    let result =
+        wait_for_candidate(&engine, "pm verify test npm:t", dir.path(), "npm:test:ui").await;
+    assert!(result.candidates.iter().any(|c| c.text == "npm:test"));
+    assert!(!result.candidates.iter().any(|c| c.text == "test:ui"));
+    wait_for_candidate(&engine, "task te", dir.path(), "test:ui").await;
 }

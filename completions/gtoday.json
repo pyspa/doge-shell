@@ -1,0 +1,9 @@
+{
+  "command": "gtoday",
+  "description": "Summarize today's Git activity",
+  "global_options": [
+    { "long": "--all", "description": "Include all repositories in rrc list" },
+    { "long": "--json", "description": "Print repository counts and totals as JSON" },
+    { "short": "-h", "long": "--help", "description": "Show usage" }
+  ]
+}

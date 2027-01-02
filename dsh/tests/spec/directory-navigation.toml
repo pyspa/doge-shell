@@ -1,5 +1,186 @@
 version = 1
 
+[[case]]
+id = "directory-navigation.z-relative-alias-keeps-registration-directory"
+class = "dogesh"
+mode = "command"
+script = """
+ROOT=$(pwd)
+mkdir -p "work tree" "sub/work tree"
+echo FIRST > "work tree/id"; echo SECOND > "sub/work tree/id"
+z add go "work tree" > /dev/null
+z add back "$ROOT" > /dev/null
+z add later future > /dev/null
+mkdir future; echo FUTURE > future/id
+cd sub
+z go > /dev/null && cat id
+z back > /dev/null && test "$(pwd)" = "$ROOT" && echo BACK
+cd sub; z later > /dev/null && cat id
+"""
+[case.expect]
+status = 0
+stdout_exact = "FIRST\nBACK\nFUTURE\n"
+stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.z-failures-stop-and-chain"
+class = "dogesh"
+mode = "command"
+script = """
+pwd > before
+z absent && echo UNEXPECTED || echo NO_JUMP
+z rm missing && echo UNEXPECTED || echo NO_REMOVE
+pwd > after; cmp before after && echo PRESERVED
+z -l absent && echo LISTED
+mkdir sub; z add dest sub > /dev/null && z dest > /dev/null && z rm dest > /dev/null && echo OK
+"""
+[case.expect]
+status = 0
+stdout_exact = "NO_JUMP\nNO_REMOVE\nPRESERVED\nLISTED\nOK\n"
+stderr_contains = ["history not available", "no alias named 'missing'"]
+
+[[case]]
+id = "directory-navigation.z-add-unavailable-database"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir -p "$XDG_DATA_HOME/dogesh/dsh.db"
+z add blocked && echo UNEXPECTED
+"""
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["failed to add alias 'blocked'"]
+
+[[case]]
+id = "directory-navigation.rejects-extra-operands-before-moving"
+class = "dogesh"
+mode = "command"
+script = """
+ROOT=$(pwd); mkdir work "work tree"
+pushd work > /dev/null; cd "$ROOT"
+pwd > before; dirs -v > before-stack; SAVED=$OLDPWD
+cd work tree && echo UNEXPECTED
+echo CD:$?
+cd -1 extra && echo UNEXPECTED
+echo INDEX:$?
+pushd work tree && echo UNEXPECTED
+echo PUSH:$?
+popd +0 extra && echo UNEXPECTED
+echo POP:$?
+pwd > after; dirs -v > after-stack
+cmp before after && cmp before-stack after-stack && test "$OLDPWD" = "$SAVED" && echo PRESERVED
+cd "work tree" && echo QUOTED
+"""
+
+[case.expect]
+status = 0
+stdout_exact = "CD:1\nINDEX:1\nPUSH:1\nPOP:1\nPRESERVED\nQUOTED\n"
+stderr_contains = ["cd: too many arguments", "pushd: too many arguments", "popd: too many arguments"]
+
+[[case]]
+id = "directory-navigation.oversized-index-is-not-a-directory"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir ./+18446744073709551616 ./-18446744073709551616
+OLDPWD=sentinel
+dirs -v > before
+cd -18446744073709551616 && echo wrong > marker || echo CD:$?
+pushd +18446744073709551616 && echo wrong > marker || echo PUSH:$?
+popd -18446744073709551616 || echo POP:$?
+dirs -v > after
+cmp before after && test "$OLDPWD" = sentinel && echo PRESERVED
+cd ./-18446744073709551616 && echo EXPLICIT
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "CD:1\nPUSH:1\nPOP:1\nPRESERVED\nEXPLICIT\n"
+stderr_contains = [
+  "cd: 18446744073709551616: directory stack index out of range",
+  "pushd: 18446744073709551616: directory stack index out of range",
+  "popd: 18446744073709551616: directory stack index out of range",
+]
+files = [
+  { path = "-18446744073709551616/marker", exists = false },
+  { path = "+18446744073709551616/marker", exists = false },
+]
+
+[[case]]
+id = "directory-navigation.cd-help-reports-write-error"
+class = "dogesh"
+mode = "command"
+script = "cd --help 1</dev/null && echo WRONG || echo HELP:$?"
+
+[case.expect]
+status = 0
+stdout_exact = "HELP:1\n"
+stderr_contains = ["cd: write error"]
+
+[[case]]
+id = "directory-navigation.cd-option-terminator"
+class = "dogesh"
+mode = "command"
+script = """
+ROOT=$(pwd)
+mkdir ./-work ./-- ./home
+echo WORK > ./-work/tag; echo DASH > ./--/tag; echo HOME > ./home/tag
+cd -- -work && cat tag
+cd "$ROOT"; cd -- -- && cat tag
+cd "$ROOT"; -- && cat tag
+HOME="$ROOT/home"; cd -- && cat tag
+"""
+
+[case.expect]
+status = 0
+stdout_exact = "WORK\nDASH\nDASH\nHOME\n"
+stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.auto-cd-keeps-literal-stack-names"
+class = "dogesh"
+mode = "command"
+script = """
+ROOT=$(pwd); mkdir ./- ./+1 ./-0 ./old
+echo DASH > ./-/tag; echo PLUS > ./+1/tag; echo ZERO > ./-0/tag; echo OLD > old/tag
+echo ROOT > tag
+OLDPWD="$ROOT/old"; - > /dev/null && cat tag
+cd "$ROOT"; -0 > /dev/null && cat tag
+cd "$ROOT"; +1 > /dev/null && cat tag
+cd "$ROOT"; pushd old > /dev/null; cd +1 > /dev/null && cat tag
+cd - > /dev/null && cat tag
+"""
+
+[case.expect]
+status = 0
+stdout_exact = "DASH\nZERO\nPLUS\nROOT\nOLD\n"
+stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.z-checks-arity-before-changing-aliases"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir "work tree" sub
+z add here > /dev/null && z add x "work tree" > /dev/null && echo ADDED
+z aliases > before
+z add x sub extra && echo UNEXPECTED
+echo ADD:$?
+z aliases > after-add
+z rm x --typo && echo UNEXPECTED
+echo RM:$?
+z remove here extra && echo UNEXPECTED
+echo REMOVE:$?
+z aliases > after-remove
+cmp before after-add && cmp before after-remove && echo PRESERVED
+z rm x > /dev/null && z remove here > /dev/null && echo REMOVED
+"""
+[case.expect]
+status = 0
+stdout_exact = "ADDED\nADD:1\nRM:1\nREMOVE:1\nPRESERVED\nREMOVED\n"
+stderr_contains = ["usage: z add", "usage: z remove"]
+
 # Failed chdir must preserve the previous successful navigation target.
 [[case]]
 id = "directory-navigation.failed-absolute-cd-preserves-oldpwd"
@@ -67,4 +248,135 @@ script = "ROOT=$(pwd); mkdir a b; cd a; cd ../b; cd - > \"$ROOT/printed\"; echo 
 [case.expect]
 status = 0
 stdout_exact = "CD:0\nOUTPUT:0\n"
+stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.tilde-expanded-once"
+class = "dogesh"
+mode = "command"
+script = """
+ROOT=$(pwd); mkdir -p './~/child' 'home/child'
+echo LITERAL > './~/child/tag'; echo HOME > home/child/tag
+HOME="$ROOT/home"; TARGET='~/child'
+cd '~/child' && cat tag; cd "$ROOT"
+pushd "$TARGET" > /dev/null && cat tag; popd > /dev/null
+cd ~/child && cat tag; cd "$ROOT"
+pushd ~/child > /dev/null && cat tag; popd > /dev/null
+mkdir './~/literal-only'; echo AUTO > './~/literal-only/tag'
+'~/literal-only' && cat tag
+"""
+[case.expect]
+status = 0
+stdout_exact = "LITERAL\nLITERAL\nHOME\nHOME\nAUTO\n"
+stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.symlink-to-valid-unicode"
+class = "dogesh"
+mode = "command"
+script = """
+ROOT=$(pwd); mkdir 'work�'; echo OK > 'work�/tag'; ln -s 'work�' link
+cd link && cat tag
+cd "$ROOT"; pushd "$ROOT/link" > /dev/null && cat tag
+popd > /dev/null && test "$ROOT" = "$(pwd)" && echo BACK
+"""
+[case.expect]
+status = 0
+stdout_exact = "OK\nOK\nBACK\n"
+stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.empty-directory-preserves-state"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir work; cd work; SAVED=$OLDPWD
+dirs -v > before
+cd ""; echo CD:$?
+pushd ""; echo PUSH:$?
+dirs -v > after
+cmp before after && test "$OLDPWD" = "$SAVED" && echo PRESERVED
+"""
+[case.expect]
+status = 0
+stdout_exact = "CD:1\nPUSH:1\nPRESERVED\n"
+stderr_contains = ["cd:", "pushd:"]
+
+[[case]]
+id = "directory-navigation.cd-help"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir ./--help ./-h; echo LITERAL > ./--help/tag; echo SHORT > ./-h/tag
+cd -h > short && cd --help > long && cmp short long && cat short
+cd -- --help && cat tag
+cd ..; cd -- -h && cat tag
+"""
+[case.expect]
+status = 0
+stdout_contains = ["Usage: cd", "LITERAL", "SHORT"]
+stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.z-list-does-not-jump"
+class = "dogesh"
+mode = "command"
+script = """
+pwd > root; z add here > /dev/null
+mkdir sub; pushd sub > /dev/null
+pwd > before; dirs -v > before-stack; SAVED=$OLDPWD
+z -l here > alias-path && cmp ../root alias-path && echo ALIAS
+pwd > after; dirs -v > after-stack
+cmp before after && cmp before-stack after-stack && test "$OLDPWD" = "$SAVED" && echo PRESERVED
+z --list - > old-path && cmp ../root old-path && echo OLD
+pwd > after; dirs -v > after-stack
+cmp before after && cmp before-stack after-stack && test "$OLDPWD" = "$SAVED" && echo PRESERVED
+z here > /dev/null && pwd > jumped && cmp root jumped && echo JUMPED
+z - > /dev/null && pwd > returned && cmp before returned && echo RETURNED
+"""
+[case.expect]
+status = 0
+stdout_exact = "ALIAS\nPRESERVED\nOLD\nPRESERVED\nJUMPED\nRETURNED\n"
+stderr_exact = ""
+
+[[case]]
+id = "directory-navigation.dirs-checks-arguments-before-clearing"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir sub
+pushd sub > /dev/null
+dirs -v > before
+dirs -c --typo; echo BAD:$?
+dirs --typo -c; echo REVERSED:$?
+dirs -c --help > help && dirs --help -c > other && cmp help other && echo HELP
+dirs -v > after
+cmp before after && popd > /dev/null && echo PRESERVED
+pushd sub > /dev/null
+dirs -c && pwd > current && dirs -l > stack && cmp current stack && echo CLEARED
+"""
+[case.expect]
+status = 0
+stdout_exact = "BAD:1\nREVERSED:1\nHELP\nPRESERVED\nCLEARED\n"
+stderr_contains = ["dirs: --typo: invalid option"]
+
+[[case]]
+id = "directory-navigation.bare-pushd-swaps-only-top-two"
+class = "dogesh"
+mode = "command"
+script = """
+mkdir a b
+echo ROOT > tag; echo A > a/tag; echo B > b/tag
+pushd a > /dev/null; pushd ../b > /dev/null
+dirs -l > before
+pushd > /dev/null && cat tag
+pushd > /dev/null && cat tag
+dirs -l > after; cmp before after && echo RESTORED
+pushd +1 > /dev/null && cat tag
+popd > /dev/null && cat tag
+"""
+
+[case.expect]
+status = 0
+stdout_exact = "A\nB\nRESTORED\nA\nROOT\n"
 stderr_exact = ""

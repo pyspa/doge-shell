@@ -15,6 +15,14 @@
       "type": ["string", "null"],
       "description": "A brief description of the command"
     },
+    "short_option_clusters": {
+      "oneOf": [
+        { "type": "boolean" },
+        { "type": "string", "pattern": "^[A-Za-z0-9]+$" }
+      ],
+      "default": false,
+      "description": "Offer additional one-letter short options on an existing cluster. A string restricts suggestions to the listed letters, for example when GNU and BSD utilities differ."
+    },
     "global_options": {
       "type": "array",
       "description": "Options that apply to the command globally",
@@ -69,6 +77,15 @@
           "description": "Whether this option takes a value",
           "default": false
         },
+        "inherit": {
+          "type": "boolean",
+          "description": "Whether to offer this option in descendant subcommands. If omitted, use the existing defaults for its declaration level."
+        },
+        "value_attached_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "An optional value must be attached to this option. The following word is a separate argument."
+        },
         "required": {
           "type": "boolean",
           "description": "Whether this option is required",
@@ -84,7 +101,10 @@
           "description": "Type of value this option takes"
         },
         "argument": {
-          "$ref": "#/definitions/Argument",
+          "allOf": [
+            { "$ref": "#/definitions/Argument" },
+            { "properties": { "stop_after": { "enum": [false] } } }
+          ],
           "description": "Argument definition for this option value"
         }
       },
@@ -149,6 +169,10 @@
       "type": "object",
       "description": "Definition of a command argument",
       "required": ["name"],
+      "anyOf": [
+        { "properties": { "multiple": { "enum": [false] } } },
+        { "properties": { "stop_after": { "enum": [false] } } }
+      ],
       "properties": {
         "name": {
           "type": "string",
@@ -167,6 +191,11 @@
         "multiple": {
           "type": "boolean",
           "description": "Whether multiple values can be provided for this argument",
+          "default": false
+        },
+        "stop_after": {
+          "type": "boolean",
+          "description": "Stop positional completion after this final, non-repeating argument. Omit for partial command definitions.",
           "default": false
         },
         "type": {
@@ -463,6 +492,8 @@
                     "golangci_lint.linter",
                     "hatch.environment",
                     "helm.release",
+                    "herdr.machine",
+                    "herdr.session",
                     "ip.netns",
                     "ip.route_table",
                     "ipset.set",
@@ -495,6 +526,8 @@
                     "mdadm.array",
                     "meson.target",
                     "minikube.profile",
+                    "mise.plugin",
+                    "mise.registry_tool",
                     "mise.tool",
                     "mkinitcpio.preset",
                     "mount.mountpoint",
@@ -512,9 +545,14 @@
                     "nomad.volume",
                     "nox.session",
                     "ollama.model",
+                    "omarchy.theme",
                     "op.item",
+                    "pacman.installed_group",
+                    "pacman.installed_package",
                     "pacman.package",
                     "pacman.repository",
+                    "pacman.sync_group",
+                    "pacman.sync_package",
                     "pdm.script",
                     "pip.installed_package",
                     "pipenv.script",

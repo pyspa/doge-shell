@@ -338,7 +338,7 @@ pub(crate) fn split_segments(segments: &[ExpandedSegment], ifs: &IfsSpec) -> Vec
                 // Ordinary content character from a splittable segment:
                 // literal for splitting, brace-escaped for pattern.
                 cur_text.push(ch);
-                if matches!(ch, '\\' | '{' | '}') {
+                if matches!(ch, '\\' | '{' | '}' | ',') {
                     cur_pattern.push('\\');
                 }
                 cur_pattern.push(ch);
@@ -376,7 +376,7 @@ mod tests {
     fn splittable(text: &str) -> ExpandedSegment {
         let mut pattern = String::new();
         for ch in text.chars() {
-            if matches!(ch, '\\' | '{' | '}') {
+            if matches!(ch, '\\' | '{' | '}' | ',') {
                 pattern.push('\\');
             }
             pattern.push(ch);
@@ -592,7 +592,7 @@ mod tests {
         let fields = split_segments(&[splittable("{a,b}")], &IfsSpec::Default);
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].text, "{a,b}");
-        assert_eq!(fields[0].pattern, "\\{a,b\\}");
+        assert_eq!(fields[0].pattern, "\\{a\\,b\\}");
     }
     #[test]
     fn intrinsic_boundaries_preserve_fields_prefix_suffix_and_empty_arguments() {

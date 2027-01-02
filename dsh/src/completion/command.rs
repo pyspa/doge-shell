@@ -1,3 +1,7 @@
+//! Command, subcommand and option definitions loaded from completion JSON.
+//! The lookup helpers resolve aliases and option visibility along a command path.
+//! The database holds these definitions for completion and inline explanations.
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -6,6 +10,10 @@ use std::collections::HashMap;
 pub struct CommandCompletion {
     /// Command name (e.g., "git", "cargo", "docker")
     pub command: String,
+    /// Offer additional short flags on the same word when this CLI accepts clusters.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub short_option_clusters: Option<ShortOptionClusters>,
     /// Command description
     pub description: Option<String>,
     /// List of subcommands
@@ -17,6 +25,88 @@ pub struct CommandCompletion {
     /// Arguments that this command accepts (for top-level commands)
     #[serde(default)]
     pub arguments: Vec<Argument>,
+}
+
+impl CommandCompletion {
+    /// Top-level definitions visible at this point in the command line.
+    pub(crate) fn visible_top_level_options(
+        &self,
+        path: &[String],
+    ) -> impl Iterator<Item = &CommandOption> {
+        let at_root = path.is_empty();
+        self.global_options
+            .iter()
+            .filter(move |opt| at_root || opt.inherit != Some(false))
+    }
+
+    pub(crate) fn subcommands_on_path<'db>(
+        &'db self,
+        path: &[String],
+    ) -> impl Iterator<Item = &'db SubCommand> {
+        let mut children = &self.subcommands;
+        path.iter().map_while(move |name| {
+            let sub = children.iter().find(|s| s.matches(name))?;
+            children = &sub.subcommands;
+            Some(sub)
+        })
+    }
+
+    pub(crate) fn arguments_for_path(&self, path: &[String]) -> &[Argument] {
+        self.subcommands_on_path(path)
+            .last()
+            .map_or(self.arguments.as_slice(), |sub| sub.arguments.as_slice())
+    }
+
+    pub(super) fn has_scoped_options_on_path(&self, path: &[String]) -> bool {
+        self.global_options.iter().any(|opt| opt.inherit.is_some())
+            || self
+                .subcommands_on_path(path)
+                .any(|sub| sub.options.iter().any(|opt| opt.inherit.is_some()))
+    }
+
+    /// Options used to interpret argv, including inherited options along the path.
+    pub(crate) fn options_for_path(&self, path: &[String]) -> Vec<&CommandOption> {
+        self.collect_options(path, true)
+    }
+
+    pub(super) fn option_candidates_for_path(&self, path: &[String]) -> Vec<&CommandOption> {
+        self.collect_options(path, false)
+    }
+
+    fn collect_options(
+        &self,
+        path: &[String],
+        include_legacy_parents: bool,
+    ) -> Vec<&CommandOption> {
+        let mut options: Vec<_> = self.visible_top_level_options(path).collect();
+        for (depth, sub) in self.subcommands_on_path(path).enumerate() {
+            options.extend(sub.options.iter().filter(|opt| {
+                depth + 1 == path.len() || opt.inherit.unwrap_or(include_legacy_parents)
+            }));
+        }
+        options
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ShortOptionClusters {
+    All(bool),
+    Letters(String),
+}
+
+impl ShortOptionClusters {
+    pub(super) fn enabled(&self) -> bool {
+        !matches!(self, Self::All(false))
+    }
+
+    pub(super) fn allows(&self, letter: char) -> bool {
+        letter.is_ascii_alphanumeric()
+            && match self {
+                Self::All(all) => *all,
+                Self::Letters(letters) => letters.contains(letter),
+            }
+    }
 }
 
 /// Subcommand definition
@@ -40,6 +130,12 @@ pub struct SubCommand {
     pub subcommands: Vec<SubCommand>,
 }
 
+impl SubCommand {
+    pub(super) fn matches(&self, name: &str) -> bool {
+        self.name == name || self.aliases.iter().any(|alias| alias == name)
+    }
+}
+
 /// Option definition
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandOption {
@@ -49,9 +145,15 @@ pub struct CommandOption {
     pub long: Option<String>,
     /// Option description
     pub description: Option<String>,
+    /// Explicit visibility in descendants; omission preserves legacy completion definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherit: Option<bool>,
     /// Whether this option expects a following value.
     #[serde(default)]
     pub takes_value: bool,
+    /// An optional value belongs to the option word and never consumes the next argument.
+    #[serde(default)]
+    pub value_attached_only: bool,
     /// Whether this option may be specified more than once (JSON `multiple`).
     #[serde(default)]
     pub multiple: bool,
@@ -78,6 +180,10 @@ impl CommandOption {
     pub fn expects_value(&self) -> bool {
         self.argument.is_some() || self.value_type.is_some() || self.takes_value
     }
+
+    pub(super) fn takes_separate_value(&self) -> bool {
+        self.expects_value() && !self.value_attached_only
+    }
 }
 
 /// Argument definition
@@ -90,6 +196,10 @@ pub struct Argument {
     /// Whether the final argument definition can repeat
     #[serde(default)]
     pub multiple: bool,
+    /// A non-repeating final operand can explicitly close the positional list.
+    /// Omitted for partial signatures which still allow generic completion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_after: bool,
     /// Argument type
     #[serde(default, rename = "type")]
     pub arg_type: Option<ArgumentType>,
@@ -295,6 +405,7 @@ mod tests {
         assert_eq!(db.len(), 0);
 
         let git_completion = CommandCompletion {
+            short_option_clusters: None,
             command: "git".to_string(),
             description: Some("Git version control system".to_string()),
             subcommands: vec![],

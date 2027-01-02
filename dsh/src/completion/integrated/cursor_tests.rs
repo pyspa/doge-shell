@@ -49,6 +49,55 @@ fn cursor_unicode_regression() {
     assert_eq!(parsed.current_token, "あ");
 }
 
+#[tokio::test]
+async fn previous_output_pipe_completes_the_downstream_command() {
+    let engine = cursor_engine();
+    let cwd = tempfile::tempdir().unwrap();
+    for (marked, expected) in [
+        ("| git che§ck && echo 界", "| git checkout && echo 界"),
+        (" \t|git che§", " \t|git checkout"),
+        ("\n | git che§", "\n | git checkout"),
+        (" \\\n|\\\ngit che§", " \\\n|\\\ngit checkout"),
+        ("| cat | git che§", "| cat | git checkout"),
+    ] {
+        let (input, cursor, _) = at(&engine, marked);
+        let result = engine.complete(&input, cursor, cwd.path(), 20, None).await;
+        assert!(
+            result.candidates.iter().any(|c| c.text == "checkout"),
+            "{marked}: {result:?}"
+        );
+        let range = result.replacement_range.unwrap();
+        assert_eq!(
+            replace_char_range(&input, range.start, range.end, "checkout"),
+            expected
+        );
+        if cursor == input.chars().count() {
+            assert_eq!(
+                engine
+                    .ghost_completion(&input, cursor, cwd.path(), None)
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+    }
+    for marked in [
+        "§| git",
+        "|| git che§",
+        "\\\n|| git che§",
+        "\\\n|\\\n| git che§",
+        "|\\§\n git",
+        "|\\\n| git che§",
+        "|> git che§",
+        "|& git che§",
+        "| | git che§",
+        "echo; | git che§",
+        "# note\n| git che§",
+    ] {
+        let (input, cursor, _) = at(&engine, marked);
+        assert!(token_range_at_cursor(&input, cursor).is_none(), "{marked}");
+    }
+}
+
 #[test]
 fn cursor_wrapper_middle_regression() {
     let engine = cursor_engine();
@@ -88,7 +137,10 @@ async fn cursor_movement_does_not_reuse_other_token_candidates() {
     );
 }
 
-fn at(engine: &IntegratedCompletionEngine, marked: &str) -> (String, usize, ParsedCommandLine) {
+fn at(
+    engine: &IntegratedCompletionEngine,
+    marked: &str,
+) -> (String, usize, Arc<ParsedCommandLine>) {
     let byte = marked.find('§').unwrap();
     let cursor = marked[..byte].chars().count();
     let input = marked.replace('§', "");
@@ -147,7 +199,7 @@ async fn separator_matrix_keeps_providers_ranges_and_neighbors_together() {
 fn top_cache_empty(engine: &IntegratedCompletionEngine, input: &str, cwd: &Path) -> bool {
     engine
         .cache
-        .lookup_scoped(engine.current_cache_scope(cwd), input)
+        .lookup_scoped(engine.current_cache_scope(cwd, 30), input)
         .is_none()
 }
 
@@ -520,4 +572,206 @@ fn real_home_file_candidates_preserve_expansion_and_literal_tail() {
     }
     let ghost = crate::completion::shell_path::format_path_for_token(&candidate.text, &prefix);
     assert_eq!(ghost, formatted[0].output());
+}
+
+#[tokio::test]
+async fn reference_completion_replaces_only_the_name_at_the_cursor() {
+    use skim::SkimItem;
+    let engine = cursor_engine();
+    engine
+        .environment
+        .write()
+        .set_shell_var("DSH_REFERENCE".into(), "value".into());
+    let dir = tempfile::tempdir().unwrap();
+    for (marked, selected, expected) in [
+        (
+            "echo $DSH_RE§OLD/src",
+            "$DSH_REFERENCE",
+            "echo $DSH_REFERENCE/src",
+        ),
+        (
+            "echo \"$DSH_RE§/src\"",
+            "$DSH_REFERENCE",
+            "echo \"$DSH_REFERENCE/src\"",
+        ),
+        (
+            "echo 界 && echo \"設定:${DSH_RE§}/src\"",
+            "${DSH_REFERENCE}",
+            "echo 界 && echo \"設定:${DSH_REFERENCE}/src\"",
+        ),
+        (
+            "echo \"${DSH_RE§\"",
+            "${DSH_REFERENCE}",
+            "echo \"${DSH_REFERENCE}\"",
+        ),
+        (
+            "echo $DSH_\\\nRE§/src",
+            "$DSH_REFERENCE",
+            "echo $DSH_REFERENCE/src",
+        ),
+        ("echo ~roo§/src", "~root", "echo ~root/src"),
+        (
+            "sudo git --config-env=key=$DSH_RE§/src",
+            "$DSH_REFERENCE",
+            "sudo git --config-env=key=$DSH_REFERENCE/src",
+        ),
+        (
+            "echo \"$DSH_RE\"§",
+            "$DSH_REFERENCE",
+            "echo \"$DSH_REFERENCE\"",
+        ),
+    ] {
+        let (input, cursor, _) = at(&engine, marked);
+        let result = engine.complete(&input, cursor, dir.path(), 30, None).await;
+        let candidate = result
+            .candidates
+            .iter()
+            .find(|c| c.text == selected)
+            .unwrap_or_else(|| panic!("{marked}: {:?}", result.candidates));
+        let range = result.replacement_range.unwrap();
+        let formatted = crate::completion::shell_path::format_candidates_for_range(
+            vec![candidate.to_candidate()],
+            &input,
+            range,
+        );
+        assert_eq!(
+            replace_char_range(&input, range.start, range.end, &formatted[0].output()),
+            expected,
+            "{marked}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reference_completion_requires_an_expandable_shell_fragment() {
+    let engine = cursor_engine();
+    engine
+        .environment
+        .write()
+        .set_shell_var("DSH_REFERENCE".into(), "value".into());
+    let dir = tempfile::tempdir().unwrap();
+    for marked in [
+        "git '--config-env=$DSH_RE§'",
+        "git \"--config-env=~roo§\"",
+        r"echo \$DSH_RE§",
+        r#"echo "\$DSH_RE§""#,
+        "echo $$DSH_RE§",
+        "echo $((1+$DSH_RE§))",
+        "echo <(echo $DSH_RE§)",
+        "echo # $DSH_RE§",
+        "echo '${DSH_RE§}'",
+        "echo \"$(echo $DSH_RE§)\"",
+        "echo ${OTHER:-$DSH_RE§}",
+        "echo $DSH_RE/src§",
+        "echo $DSH_RE'§",
+    ] {
+        let (input, cursor, _) = at(&engine, marked);
+        let result = engine.complete(&input, cursor, dir.path(), 30, None).await;
+        assert!(
+            result.candidates.iter().all(|c| !matches!(
+                c.candidate_type,
+                CandidateType::VariableReference | CandidateType::HomeReference
+            )),
+            "{marked}: {:?}",
+            result.candidates
+        );
+    }
+}
+
+#[test]
+fn reference_completion_ghost_extends_the_active_name() {
+    let engine = cursor_engine();
+    for name in ["DSH_REF", "DSH_REFERENCE"] {
+        engine
+            .environment
+            .write()
+            .set_shell_var(name.into(), "value".into());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for input in [
+        "echo $DSH_REF",
+        "echo \"設定:$DSH_REF",
+        "git --config-env=key=$DSH_REF",
+    ] {
+        assert_eq!(
+            engine.ghost_completion(input, input.chars().count(), dir.path(), None),
+            Some(format!("{input}ERENCE")),
+            "{input}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ghost_subcommand_matching_does_not_execute_argument_scripts() {
+    let engine = cursor_engine();
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("called");
+    let script = format!(
+        "touch {}; printf 'status-from-script\\n'",
+        crate::completion::subprocess::shell_quote(marker.to_str().unwrap())
+    );
+    let definition = serde_json::from_value(serde_json::json!({
+        "command": "audit-ghost",
+        "subcommands": [{ "name": "status" }],
+        "arguments": [
+            { "name": "first", "type": { "type": "Script", "data": script } },
+            { "name": "second", "type": { "type": "Script", "data": script } }
+        ]
+    }))
+    .unwrap();
+    engine.command_completion.lock().add_command(definition);
+    let input = "audit-ghost sta";
+    assert_eq!(
+        engine.ghost_completion(input, input.len(), dir.path(), None),
+        Some("audit-ghost status".into())
+    );
+    assert!(!marker.exists());
+
+    let tab = engine
+        .complete(input, input.len(), dir.path(), 20, None)
+        .await;
+    assert!(
+        tab.candidates
+            .iter()
+            .any(|c| c.text == "status-from-script"),
+        "{:?}",
+        tab.candidates
+    );
+    assert!(marker.exists());
+}
+
+#[tokio::test]
+async fn completion_accuracy_attached_names_only_offer_long_options() {
+    let engine = cursor_engine();
+    engine.command_completion.lock().add_command(
+        serde_json::from_str(include_str!("../../../../completions/cargo.json")).unwrap(),
+    );
+    let cwd = tempfile::tempdir().unwrap();
+    for (name, prefix) in [
+        ("--", "--"),
+        ("--", "-"),
+        ("--features", "-"),
+        ("--features", "--"),
+    ] {
+        let input = format!("cargo build {name}=alpha");
+        let start = "cargo build ".len();
+        let result = engine
+            .complete(&input, start + prefix.len(), cwd.path(), 100, None)
+            .await;
+        assert!(
+            result.candidates.iter().any(|c| c.text == "--features"),
+            "{result:?}"
+        );
+        assert!(
+            result.candidates.iter().all(|c| c.text.starts_with("--")),
+            "{result:?}"
+        );
+        assert_eq!(
+            result.replacement_range,
+            Some(CompletionReplacementRange {
+                start,
+                end: start + name.len()
+            })
+        );
+    }
 }

@@ -16,6 +16,7 @@ use tracing::debug;
 
 mod options;
 mod pr;
+mod switch;
 mod worktree;
 // Explicit rather than glob: `skim::prelude::*` also exports an `Action`,
 // and two globs offering the same name are ambiguous.
@@ -23,9 +24,13 @@ use options::{Action, parse_options, show_usage};
 use pr::add_worktree_from_pr;
 use worktree::{add_worktree, open_editor, prune_worktrees, remove_worktree_interactive};
 
+pub(crate) fn changes_directory(args: &[&str]) -> bool {
+    parse_options(args).is_ok_and(|options| options.change_dir)
+}
+
 /// Built-in gwt command description
 pub fn description() -> &'static str {
-    "Manage git worktrees (add, list, remove)"
+    "Manage git worktrees (add, list, switch, remove)"
 }
 
 // Define local StringItem wrapper for gwt
@@ -60,6 +65,13 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     };
 
     match opts.action {
+        Action::Switch { json } => match switch::run(ctx, proxy, json) {
+            Ok(()) => ExitStatus::ExitedWith(0),
+            Err(e) => {
+                let _ = ctx.write_stderr(&format!("gwt: {e}"));
+                ExitStatus::ExitedWith(1)
+            }
+        },
         Action::List => list_worktrees(ctx, proxy),
         Action::Remove { force } => remove_worktree_interactive(ctx, proxy, force),
         Action::Prune => prune_worktrees(ctx, proxy),
@@ -340,8 +352,38 @@ mod tests {
     }
 
     #[test]
+    fn removal_rejects_targets_and_conflicting_options_in_either_order() {
+        for remove in ["-r", "-rf", "-fr"] {
+            for other in ["other", "-p", "--pr", "-P", "-n", "-b", "-e", "-ben"] {
+                for args in [[remove, other], [other, remove]] {
+                    assert!(parse_options(&args).is_err(), "accepted {args:?}");
+                }
+            }
+        }
+        for args in [&["-f"][..], &["--force", "other"], &["-p", "-f"]] {
+            assert!(parse_options(args).is_err(), "accepted {args:?}");
+        }
+        for args in [&["-fr"][..], &["--force", "-r"], &["-r", "--force"]] {
+            assert!(matches!(
+                parse_options(args).unwrap().action,
+                Action::Remove { force: true }
+            ));
+        }
+    }
+
+    #[test]
     fn test_parse_options_prune() {
         let opts = parse_options(&["-p"]).unwrap();
         assert!(matches!(opts.action, Action::Prune));
+    }
+}
+
+#[test]
+fn switch_is_exclusive() {
+    assert!(parse_options(&["--switch"]).is_ok());
+    assert!(parse_options(&["--switch", "--json"]).is_ok());
+    for other in ["-f", "-r", "-p", "main", "-b", "--pr"] {
+        assert!(parse_options(&["--switch", other]).is_err());
+        assert!(parse_options(&[other, "--switch"]).is_err());
     }
 }

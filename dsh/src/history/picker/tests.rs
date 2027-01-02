@@ -174,6 +174,68 @@ fn selection_clamps_when_filter_shrinks_results() {
 }
 
 #[test]
+fn viewport_formats_only_visible_matches_and_rebases_selection() {
+    let mut p = picker(
+        (0..5000)
+            .map(|i| entry(&format!("item {i}"), None, None))
+            .collect(),
+    );
+    assert_eq!(p.visible_rows(0), (vec![], None));
+    let (rows, selected) = p.visible_rows(26);
+    assert_eq!(rows.len(), 26);
+    assert_eq!(selected, Some(0));
+    assert_eq!(rows[25].command, "item 25");
+
+    p.on_key(key(KeyCode::End));
+    let (rows, selected) = p.visible_rows(26);
+    assert_eq!(rows.len(), 26);
+    assert_eq!(selected, Some(25));
+    assert_eq!(rows[0].command, "item 4974");
+    assert_eq!(rows[25].command, "item 4999");
+    assert_eq!(p.selected(), 4999);
+    assert_eq!(p.visible_rows(1).0[0].command, "item 4999");
+    assert_eq!(p.visible_rows(0), (vec![], None));
+
+    for ch in "item 499".chars() {
+        p.on_key(key(KeyCode::Char(ch)));
+    }
+    assert_eq!(p.visible_rows(26), (p.rows(), Some(p.selected())));
+    p.on_key(key(KeyCode::Char('x')));
+    assert_eq!(p.visible_rows(26), (vec![], None));
+}
+
+#[test]
+fn paging_follows_visible_rows_across_resizes_and_clamps_at_the_ends() {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut p = picker(
+        (0..40)
+            .map(|i| entry(&format!("item {i}"), None, None))
+            .collect(),
+    );
+    let render = |p: &mut HistoryPicker, height| {
+        let mut terminal = Terminal::new(TestBackend::new(100, height)).unwrap();
+        terminal.draw(|frame| draw(frame, p)).unwrap();
+    };
+    render(&mut p, 30);
+    p.on_key(key(KeyCode::PageDown));
+    assert_eq!(p.selected(), 26);
+    render(&mut p, 12);
+    p.on_key(key(KeyCode::PageUp));
+    assert_eq!(p.selected(), 18);
+    p.on_key(key(KeyCode::PageDown));
+    assert_eq!(p.selected(), 26);
+    render(&mut p, 30);
+    p.on_key(key(KeyCode::PageDown));
+    assert_eq!(p.selected(), 39);
+    p.on_key(key(KeyCode::PageUp));
+    p.on_key(key(KeyCode::PageUp));
+    assert_eq!(p.selected(), 0);
+    render(&mut p, 5);
+    p.on_key(key(KeyCode::PageDown));
+    assert_eq!(p.selected(), 1);
+}
+
+#[test]
 fn selection_moves_and_stops_at_the_ends() {
     let mut p = sample();
     assert_eq!(p.selected(), 0);
@@ -439,13 +501,14 @@ fn execution_project_scope_resolves_lazily_and_caches_context() {
     p.on_key(ctrl('e'));
     assert!(p.selected_entry().unwrap().context.is_none());
     std::fs::create_dir(dir.path().join(".git")).unwrap();
+    std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     p.base.current_project = Some(dir.path().to_string_lossy().into_owned());
     for _ in 0..3 {
         p.on_key(ctrl('r'));
     }
     assert_eq!(p.matched(), 1);
     assert_eq!(p.selected_entry().unwrap().context, p.base.current_project);
-    std::fs::remove_dir(dir.path().join(".git")).unwrap();
+    std::fs::remove_dir_all(dir.path().join(".git")).unwrap();
     p.on_key(ctrl('e'));
     p.on_key(ctrl('e'));
     assert_eq!(p.matched(), 1);
@@ -464,7 +527,7 @@ fn execution_render_shows_source_hint_on_narrow_terminal_and_sanitizes_labels() 
         p.set_width(width);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 8)).unwrap();
-        terminal.draw(|frame| draw(frame, &p)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut p)).unwrap();
         let text: String = terminal
             .backend()
             .buffer()

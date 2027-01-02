@@ -1,4 +1,5 @@
 //! A Tab request owns inline feedback, while the shared cache owns readiness.
+use crate::completion::dynamic::PathScanReceipt;
 use crate::completion::generators::system::SystemCommandScanStatus;
 
 #[derive(Default)]
@@ -11,6 +12,7 @@ struct Request {
     path_generation: u64,
     generation: u64,
     scan: u64,
+    scoped: bool,
 }
 impl PathFeedback {
     pub(crate) fn clear(&mut self) {
@@ -19,6 +21,7 @@ impl PathFeedback {
     pub(crate) fn is_active(&self) -> bool {
         self.request.is_some()
     }
+    #[cfg(test)]
     pub(crate) fn request(
         &mut self,
         input: &str,
@@ -26,14 +29,37 @@ impl PathFeedback {
         path_generation: u64,
         receipt: SystemCommandScanStatus,
     ) {
+        self.request_scan(
+            input,
+            cursor,
+            path_generation,
+            PathScanReceipt::Session(receipt),
+        );
+    }
+    pub(crate) fn request_scan(
+        &mut self,
+        input: &str,
+        cursor: usize,
+        path_generation: u64,
+        receipt: PathScanReceipt,
+    ) {
+        let (receipt, scoped) = match receipt {
+            PathScanReceipt::Session(status) => (status, false),
+            PathScanReceipt::Scoped(status) => (status, true),
+        };
         self.request = receipt.pending.map(|scan| Request {
             input: input.to_owned(),
             cursor,
             path_generation,
             generation: receipt.generation,
             scan,
+            scoped,
         });
     }
+    pub(crate) fn uses_scoped_scan(&self) -> bool {
+        self.request.as_ref().is_some_and(|request| request.scoped)
+    }
+
     pub(crate) fn text(
         &mut self,
         input: &str,

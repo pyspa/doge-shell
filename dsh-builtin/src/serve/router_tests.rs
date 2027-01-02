@@ -7,6 +7,114 @@ use std::{fs, path::Path};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+#[tokio::test]
+async fn production_serve_router_rejects_rebinding_hosts() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("index.html"), "private sentinel").unwrap();
+    for cors in [false, true] {
+        let app = build_router(&ServeConfig {
+            directory: dir.path().to_owned(),
+            enable_cors: cors,
+            ..ServeConfig::default()
+        })
+        .unwrap();
+        for host in [
+            "attacker.example:8000",
+            "localhost.attacker.example",
+            "127.0.0.1.attacker.example",
+            "attacker@localhost:8000",
+            "localhost:invalid",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/")
+                        .header("host", host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host}");
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            assert!(!String::from_utf8_lossy(&body).contains("private sentinel"));
+        }
+        for host in ["127.0.0.1:8000", "localhost:8000", "LOCALHOST:8000"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/")
+                        .header("host", host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{host}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn production_serve_router_checks_all_authority_sources() {
+    use axum::http::Version;
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("index.html"), "safe").unwrap();
+    let app = build_router(&ServeConfig {
+        directory: dir.path().to_owned(),
+        ..ServeConfig::default()
+    })
+    .unwrap();
+    let cases = [
+        (Request::builder().uri("/"), StatusCode::FORBIDDEN),
+        (
+            Request::builder().uri("/").version(Version::HTTP_10),
+            StatusCode::OK,
+        ),
+        (
+            Request::builder()
+                .uri("/")
+                .header("host", "localhost")
+                .header("host", "attacker.example"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Request::builder()
+                .uri("http://attacker.example/")
+                .header("host", "localhost"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Request::builder()
+                .uri("http://localhost/")
+                .header("host", "attacker.example"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Request::builder()
+                .uri("http://localhost/")
+                .version(Version::HTTP_2),
+            StatusCode::OK,
+        ),
+        (
+            Request::builder()
+                .uri("http://attacker.example/")
+                .version(Version::HTTP_2),
+            StatusCode::FORBIDDEN,
+        ),
+    ];
+    for (request, expected) in cases {
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+}
+
 async fn request(
     root: &Path,
     path: &str,
@@ -18,9 +126,16 @@ async fn request(
         serve_index: index,
         enable_cors: cors,
         ..ServeConfig::default()
-    });
+    })
+    .unwrap();
     let response = app
-        .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", "localhost:8000")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     let status = response.status();
@@ -63,7 +178,7 @@ async fn production_serve_router_rejects_outside_implicit_indexes() {
             let index = directory.join("index.html");
             symlink(target, &index).unwrap();
             let (status, _, body) = request(&root, url, true, false).await;
-            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(status, StatusCode::NOT_FOUND);
             assert!(!body.contains("OUTSIDE_SENTINEL"));
             fs::remove_file(index).unwrap();
         }
@@ -129,7 +244,7 @@ async fn production_serve_router_blocks_encoded_traversal() {
     fs::write(dir.path().join("outside.txt"), "OUTSIDE_SENTINEL").unwrap();
     for url in ["/%2e%2e/outside.txt", "/%2e%2e%2foutside.txt"] {
         let (status, _, body) = request(&root, url, true, false).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(!body.contains("OUTSIDE_SENTINEL"));
     }
 }
@@ -209,6 +324,7 @@ fn serve_occupied_port_returns_error_and_nonzero_builtin_status() {
 
 #[tokio::test]
 async fn production_serve_router_loopback_smoke() {
+    use axum::serve::ListenerExt;
     use std::time::Duration;
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("index.html"), "loopback root").unwrap();
@@ -216,10 +332,17 @@ async fn production_serve_router_loopback_smoke() {
     fs::write(dir.path().join("nested/a b.txt"), "loopback nested").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    // The listener owns the sole sender. Check its lifetime without racing
+    // another process for the same ephemeral port after cancellation.
+    let (accepted, mut connections) = tokio::sync::mpsc::channel(1);
+    let listener = listener.tap_io(move |_| {
+        let _ = accepted.try_send(());
+    });
     let app = build_router(&ServeConfig {
         directory: dir.path().to_path_buf(),
         ..ServeConfig::default()
-    });
+    })
+    .unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, app).await });
     // Collect results before assertions so every request outcome cleans up the listener.
     let results = async {
@@ -249,8 +372,10 @@ async fn production_serve_router_loopback_smoke() {
     let (root, nested) = results.unwrap();
     assert_eq!(root, "loopback root");
     assert_eq!(nested, "loopback nested");
-    // A fresh bind proves the owned listener was released by cancellation.
-    let _released = tokio::net::TcpListener::bind(address).await.unwrap();
+    connections
+        .try_recv()
+        .expect("our listener accepted a connection");
+    assert!(connections.is_closed(), "listener survived cancellation");
 }
 
 #[tokio::test]
@@ -326,7 +451,7 @@ async fn directory_redirect_never_exposes_outside_symlinks_or_traversal() {
             "/%2e%2e%2foutside",
         ] {
             let (status, headers, _) = request(&root, path, index, false).await;
-            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(status, StatusCode::NOT_FOUND);
             assert!(!headers.contains_key("location"));
         }
     }
@@ -339,15 +464,178 @@ async fn directory_redirect_cannot_become_a_network_path_reference() {
     // Backslash is a filename character on both supported Unix platforms.
     let directory_name = std::ffi::OsStr::new(r"\example.com");
     fs::create_dir(root.join(directory_name)).unwrap();
-    for path in [format!("/{}", root.display()), r"/\example.com".into()] {
-        let (status, headers, _) = request(&root, &path, false, false).await;
-        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
-        let base = reqwest::Url::parse("http://localhost/").unwrap();
-        let redirect = base.join(headers["location"].to_str().unwrap()).unwrap();
-        assert_eq!(redirect.host_str(), Some("localhost"), "{path}");
-        assert_eq!(
-            request(&root, redirect.path(), false, false).await.0,
-            StatusCode::OK
-        );
+    // A `//`-prefixed spelling decodes to an absolute path, which is refused
+    // before any redirect is built - so it can carry no Location at all.
+    let (status, headers, _) = request(&root, &format!("/{}", root.display()), false, false).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!headers.contains_key("location"));
+    let (status, headers, _) = request(&root, r"/\example.com", false, false).await;
+    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+    let base = reqwest::Url::parse("http://localhost/").unwrap();
+    let redirect = base.join(headers["location"].to_str().unwrap()).unwrap();
+    assert_eq!(redirect.host_str(), Some("localhost"));
+    assert_eq!(
+        request(&root, redirect.path(), false, false).await.0,
+        StatusCode::OK
+    );
+}
+
+/// A decoded absolute path used to be joined as-is (`join` replaces the base),
+/// so `/%2Fetc%2Fshadow` answered 403 and `/%2Fetc%2Fnope` 404 - an existence
+/// oracle for the whole filesystem. Anything outside the root is now one 404.
+#[tokio::test]
+async fn production_serve_router_has_no_existence_oracle_outside_the_root() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let secret = fs::canonicalize(dir.path()).unwrap().join("secret.txt");
+    fs::write(&secret, "OUTSIDE_SENTINEL").unwrap();
+    let missing = secret.with_file_name("missing.txt");
+    for target in [&secret, &missing] {
+        let raw = target.display().to_string();
+        for url in [format!("/{}", raw.replace('/', "%2F")), format!("/{raw}")] {
+            let (status, _, body) = request(&root, &url, true, false).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{url}");
+            assert!(!body.contains("OUTSIDE_SENTINEL"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn production_serve_file_sets_nosniff() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("data.txt"), "plain").unwrap();
+    let (status, headers, _) = request(dir.path(), "/data.txt", false, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+}
+
+#[tokio::test]
+async fn production_router_pins_file_and_index_streams_before_path_replacement() {
+    use std::os::unix::fs::symlink;
+    for index in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let public = dir.path().join("public");
+        fs::create_dir(&public).unwrap();
+        let name = if index { "index.html" } else { "file.txt" };
+        fs::write(public.join(name), "PUBLIC").unwrap();
+        let outside = dir.path().join("secret");
+        fs::write(&outside, "OUTSIDE_SENTINEL").unwrap();
+        let app = build_router(&ServeConfig {
+            directory: public.clone(),
+            ..ServeConfig::default()
+        })
+        .unwrap();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(if index { "/" } else { "/file.txt" })
+                    .header("host", "localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        // The body has not been read yet. Streaming must retain the descriptor
+        // opened at authorization rather than resolving a pathname on demand.
+        fs::remove_file(public.join(name)).unwrap();
+        symlink(outside, public.join(name)).unwrap();
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(body, "PUBLIC");
+    }
+}
+
+#[tokio::test]
+async fn production_router_never_serves_a_replaced_public_root() {
+    use std::os::unix::fs::symlink;
+    for link in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let public = dir.path().join("public");
+        let outside = dir.path().join("outside");
+        fs::create_dir(&public).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(public.join("file.txt"), "PUBLIC").unwrap();
+        fs::write(outside.join("file.txt"), "OUTSIDE_SENTINEL").unwrap();
+        fs::write(outside.join("private-name"), "private").unwrap();
+        let app = build_router(&ServeConfig {
+            directory: public.clone(),
+            serve_index: false,
+            ..ServeConfig::default()
+        })
+        .unwrap();
+        fs::rename(&public, dir.path().join("original")).unwrap();
+        if link {
+            symlink(&outside, &public).unwrap();
+        } else {
+            fs::rename(&outside, &public).unwrap();
+        }
+        for uri in ["/file.txt", "/"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("host", "localhost")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                if link {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::OK
+                }
+            );
+            let body = to_bytes(response.into_body(), 8192).await.unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(!body.contains("OUTSIDE_SENTINEL") && !body.contains("private-name"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_index_lists_readable_directories_without_search_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    for root_listing in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let public = dir.path().join("public");
+        let leaf = public.join("leaf");
+        fs::create_dir_all(&leaf).unwrap();
+        let limited = if root_listing { &public } else { &leaf };
+        fs::write(
+            limited.join("visible-name"),
+            "not readable without search permission",
+        )
+        .unwrap();
+        fs::set_permissions(limited, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(fs::read_dir(limited).is_ok());
+        let app = build_router(&ServeConfig {
+            directory: public.clone(),
+            serve_index: false,
+            ..ServeConfig::default()
+        });
+        let response = match app {
+            Ok(app) => Some(
+                app.oneshot(
+                    Request::builder()
+                        .uri(if root_listing { "/" } else { "/leaf/" })
+                        .header("host", "localhost")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+            ),
+            Err(_) => None,
+        };
+        fs::set_permissions(limited, fs::Permissions::from_mode(0o700)).unwrap();
+        let response = response.expect("readable public root must open");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 8192).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("visible-name"));
     }
 }

@@ -363,7 +363,7 @@ impl ChatGptClient {
         let response = Self::await_with_cancel(builder.send(), cancel_check).await?;
         let status = response.status();
         let retry_after = parse_retry_after(response.headers());
-        let text = Self::await_with_cancel(response.text(), cancel_check).await?;
+        let text = Self::await_with_cancel(read_capped_text(response), cancel_check).await?;
 
         if !status.is_success() {
             return Err(ApiError {
@@ -524,6 +524,28 @@ fn family_matches(model: &str, prefix: &str) -> bool {
     rest.is_empty() || rest.starts_with('-') || rest.starts_with('.')
 }
 
+/// Read a whole response body, refusing one larger than
+/// [`crate::stream::MAX_SSE_BUFFER_BYTES`] - the cap the streaming paths keep -
+/// instead of buffering whatever the server sends.
+async fn read_capped_text(mut response: reqwest::Response) -> Result<String> {
+    const LIMIT: usize = crate::stream::MAX_SSE_BUFFER_BYTES;
+    let too_large = || anyhow!("the OpenAI response exceeded the 16 MiB limit");
+    if response
+        .content_length()
+        .is_some_and(|len| len > LIMIT as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len().saturating_add(chunk.len()) > LIMIT {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
 async fn sleep_with_cancel(delay: Duration, cancel_check: Option<&dyn Fn() -> bool>) -> Result<()> {
     let sleep = async move {
         tokio::time::sleep(delay).await;
@@ -682,16 +704,21 @@ fn unsupported_field(
     })
 }
 
-fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    headers
+/// `Retry-After` in seconds, clamped to [`MAX_RETRY_DELAY`].
+///
+/// This runs on every response, so it must not panic on whatever a server
+/// sends: `Duration::from_secs_f64` does for `inf` or `1e20`. Clamp first,
+/// then convert fallibly; `NaN` and negatives are ignored.
+pub(crate) fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let secs = headers
         .get(reqwest::header::RETRY_AFTER)?
         .to_str()
         .ok()?
         .trim()
         .parse::<f64>()
         .ok()
-        .filter(|secs| *secs >= 0.0)
-        .map(Duration::from_secs_f64)
+        .filter(|secs| *secs >= 0.0)?;
+    Duration::try_from_secs_f64(secs.min(MAX_RETRY_DELAY.as_secs_f64())).ok()
 }
 
 fn error_message_from_value(data: &Value) -> Option<String> {

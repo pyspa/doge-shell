@@ -40,8 +40,21 @@
       "description": "Status current background AI task"
     },
     {
+      "name": "history",
+      "description": "List the last 10 completed AI tasks in this shell"
+    },
+    {
       "name": "output",
-      "description": "Output current background AI task"
+      "description": "Show masked output for the current task or a full task ID",
+      "arguments": [
+        {
+          "name": "task_id",
+          "required": false,
+          "type": {
+            "type": "String"
+          }
+        }
+      ]
     },
     {
       "name": "cancel",

@@ -1,8 +1,22 @@
-//! Shared small text-formatting helpers for list/preview output.
+//! Shared helpers for builtin text output.
 //!
 //! `bookmark` and `snippet` each render a one-line table of saved commands
 //! and each want the same "don't let one entry blow out the column width"
 //! truncation. This is that one implementation.
+
+use dsh_types::{Context, ExitStatus};
+
+/// When stdout is the requested result, a failed write must also fail the
+/// command so that a following `&&` cannot act on missing or partial output.
+pub(crate) fn output_status(ctx: &Context, name: &str, result: anyhow::Result<()>) -> ExitStatus {
+    match result {
+        Ok(()) => ExitStatus::ExitedWith(0),
+        Err(err) => {
+            let _ = ctx.write_stderr(&format!("{name}: write error: {err}"));
+            ExitStatus::ExitedWith(1)
+        }
+    }
+}
 
 /// Truncates `text` to `max_chars` with a trailing `...` once it is over 50
 /// characters; otherwise returns it unchanged.

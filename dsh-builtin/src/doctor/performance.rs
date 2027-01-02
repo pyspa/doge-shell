@@ -70,12 +70,17 @@ pub(super) fn check_performance(ctx: &Context, proxy: &mut dyn ShellProxy, args:
         let _ = ctx.write_stdout("skip latency-probes pass --latency to run");
     }
 
+    if proxy.private_mode() {
+        let _ = ctx.write_stdout("skip timing private mode");
+        return;
+    }
     let timing_file = crate::command_timing::get_timing_file_path();
-    match timing_file
-        .as_ref()
-        .and_then(crate::command_timing::CommandTiming::load_from_file)
-    {
-        Some(timing) => {
+    let timing = timing_file.as_deref().map_or(
+        Ok(None),
+        crate::command_timing::CommandTiming::try_load_from_file,
+    );
+    match timing {
+        Ok(Some(timing)) => {
             let _ = ctx.write_stdout(&format!("ok timing-entries {}", timing.stats.len()));
             let _ = ctx.write_stdout(&format!("ok timing-top limit={top_limit}"));
 
@@ -124,7 +129,10 @@ pub(super) fn check_performance(ctx: &Context, proxy: &mut dyn ShellProxy, args:
                 }
             }
         }
-        None => {
+        Err(err) => {
+            let _ = ctx.write_stdout(&format!("warn timing unreadable {err}"));
+        }
+        Ok(None) => {
             let display_path = timing_file
                 .as_ref()
                 .map(|path| path.display().to_string())

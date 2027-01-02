@@ -1,0 +1,43 @@
+{
+  "command": "set",
+  "description": "Set shell options or variables",
+  "global_options": [
+    {
+      "short": "-x",
+      "long": "--export",
+      "description": "Export the variable"
+    },
+    {
+      "short": "-o",
+      "description": "Enable shell option (e.g. -o NAME)"
+    },
+    {
+      "long": "+o",
+      "description": "Disable shell option"
+    },
+    {
+      "short": "-h",
+      "long": "--help",
+      "description": "Show help"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "name_or_key",
+      "description": "Option NAME, or variable KEY",
+      "required": false,
+      "type": {
+        "type": "String"
+      }
+    },
+    {
+      "name": "value",
+      "description": "Variable VALUE",
+      "required": false,
+      "multiple": true,
+      "type": {
+        "type": "String"
+      }
+    }
+  ]
+}

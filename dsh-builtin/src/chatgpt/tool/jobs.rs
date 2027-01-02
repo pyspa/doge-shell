@@ -69,13 +69,28 @@ fn back_off(id: &str, proxy: &mut dyn ChatToolHost) -> Duration {
     }
 
     let started = Instant::now();
-    while started.elapsed() < floor {
-        if crate::chatgpt::task_cancelled(proxy) {
-            break;
+    wait_floor(
+        floor,
+        || started.elapsed(),
+        || crate::chatgpt::task_cancelled(proxy),
+        std::thread::sleep,
+    )
+}
+
+fn wait_floor(
+    floor: Duration,
+    mut elapsed: impl FnMut() -> Duration,
+    mut cancelled: impl FnMut() -> bool,
+    mut sleep: impl FnMut(Duration),
+) -> Duration {
+    loop {
+        let elapsed = elapsed();
+        let remaining = floor.saturating_sub(elapsed);
+        if remaining.is_zero() || cancelled() {
+            return elapsed;
         }
-        std::thread::sleep(WAIT_POLL_INTERVAL.min(floor - started.elapsed()));
+        sleep(WAIT_POLL_INTERVAL.min(remaining));
     }
-    started.elapsed()
 }
 
 /// Wait for the job to leave `running`, or for `wait` to run out.
@@ -172,4 +187,26 @@ fn window(text: &str, offset: usize, limit: usize) -> &str {
     let start = text.ceil_char_boundary(offset.min(text.len()));
     let end = text.floor_char_boundary(start.saturating_add(limit.min(65536)).min(text.len()));
     &text[start..end]
+}
+
+#[test]
+fn stability_poll_deadline() {
+    let ms = Duration::from_millis;
+    for (ticks, cancel, expected) in [
+        (vec![59, 61], false, vec![1]),
+        (vec![59, 60], false, vec![1]),
+        (vec![0, 50, 60], false, vec![50, 10]),
+        (vec![1], true, vec![]),
+    ] {
+        let mut sleeps = Vec::new();
+        let mut clock = ticks.iter();
+        let elapsed = wait_floor(
+            ms(60),
+            || ms(*clock.next().unwrap()),
+            || cancel,
+            |d| sleeps.push(d.as_millis()),
+        );
+        assert_eq!(elapsed, ms(*ticks.last().unwrap()));
+        assert_eq!(sleeps, expected);
+    }
 }

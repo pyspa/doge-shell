@@ -1033,6 +1033,24 @@ fn parse_retry_after_reads_seconds() {
     assert_eq!(parse_retry_after(&empty), None);
 }
 
+/// Runs on every response, so a hostile or broken `Retry-After` must never
+/// panic `Duration::from_secs_f64` (it did for `inf` and `1e20`).
+#[test]
+fn parse_retry_after_never_panics_and_clamps_to_the_max_delay() {
+    let parse = |value: &str| {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, value.parse().unwrap());
+        parse_retry_after(&headers)
+    };
+    for huge in ["inf", "+inf", "infinity", "1e20", "1e300", "100000"] {
+        assert_eq!(parse(huge), Some(MAX_RETRY_DELAY), "{huge}");
+    }
+    for invalid in ["NaN", "-inf", "-1", "soon"] {
+        assert_eq!(parse(invalid), None, "{invalid}");
+    }
+    assert_eq!(parse("0.5"), Some(Duration::from_millis(500)));
+}
+
 #[test]
 fn api_key_provider_defaults_to_responses_and_chat_completions_is_opt_in() {
     let config = |api: Option<&'static str>| {
@@ -1051,4 +1069,374 @@ fn api_key_provider_defaults_to_responses_and_chat_completions_is_opt_in() {
     assert!(compat.responses.is_none());
     assert_ne!(default.cache_scope(), compat.cache_scope());
     assert!(ChatGptClient::try_from_config(&config(Some("typo"))).is_err());
+}
+
+#[test]
+fn api_key_responses_history_survives_model_changes_but_caches_and_accounts_stay_isolated() {
+    use crate::ChatClient;
+
+    let make = |model: &str, key: &str, endpoint: &str, protocol| {
+        let config = OpenAiConfig::new(Some(key.into()), Some(endpoint.into()), Some(model.into()))
+            .with_api_protocol(protocol);
+        ChatGptClient::try_from_config(&config).unwrap()
+    };
+    let responses = crate::ApiProtocol::Responses;
+    let prior = make("old", TEST_API_KEY, TEST_BASE_URL, responses);
+    let next = make("new", TEST_API_KEY, TEST_BASE_URL, responses);
+    let other_key = make("old", "other", TEST_BASE_URL, responses);
+    let other_route = make("old", TEST_API_KEY, "https://other.invalid", responses);
+    let history = [json!({crate::responses::CONTINUATION: {"model": "old"}})];
+    assert_ne!(prior.cache_scope(), next.cache_scope());
+    assert_eq!(prior.conversation_scope(), next.conversation_scope());
+    assert!(next.accepts_legacy_conversation_scope(&prior.cache_scope(), &history));
+    assert!(prior.accepts_legacy_conversation_scope(&prior.cache_scope(), &[]));
+    for refused in [other_key, other_route] {
+        assert_ne!(prior.conversation_scope(), refused.conversation_scope());
+        assert!(!refused.accepts_legacy_conversation_scope(&prior.cache_scope(), &history));
+    }
+    let compat = make(
+        "old",
+        TEST_API_KEY,
+        TEST_BASE_URL,
+        crate::ApiProtocol::ChatCompletions,
+    );
+    assert_eq!(compat.conversation_scope(), compat.cache_scope());
+    assert_ne!(compat.conversation_scope(), prior.conversation_scope());
+}
+
+/// A chat/completions stream that never sends a newline (or never closes an
+/// event) used to grow the splitter's buffer without bound; the Responses
+/// transport already stopped at 16 MiB.
+#[test]
+fn a_streamed_event_over_the_size_cap_is_refused() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = std::thread::spawn(move || {
+        use std::io::Write;
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_request(&mut stream);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ",
+        );
+        let block = vec![b'x'; 64 * 1024];
+        for _ in 0..(crate::stream::MAX_SSE_BUFFER_BYTES / block.len() + 2) {
+            if stream.write_all(&block).is_err() {
+                break;
+            }
+        }
+    });
+
+    let config = OpenAiConfig::from_getter(move |key| match key {
+        "AI_CHAT_API_KEY" => Some("test-key".to_string()),
+        "AI_CHAT_MODEL" => Some("local-model".to_string()),
+        "AI_CHAT_BASE_URL" => Some(format!("http://{addr}/v1")),
+        "AI_CHAT_ALLOW_INSECURE_HTTP" => Some("1".to_string()),
+        "AI_CHAT_TIMEOUT_SECS" => Some("10".to_string()),
+        "AI_CHAT_API" => Some("chat_completions".to_string()),
+        _ => None,
+    });
+    let client = ChatGptClient::try_from_config(&config).expect("client should initialize");
+    let messages = vec![json!({ "role": "user", "content": "hi" })];
+    let result = client.send_chat_streaming(
+        &messages,
+        &ChatRequestOptions::new(),
+        Some(&|| false),
+        &mut |_| {},
+    );
+    server.join().expect("fixture server thread panicked");
+    let error = result.expect_err("an oversized event must fail the stream");
+    assert!(error.to_string().contains("16 MiB"), "{error:#}");
+}
+
+/// A chat/completions client pointed at a local fixture server, with a
+/// sub-second request timeout (`with_timeout` skips the env clamp).
+fn local_stream_client(addr: std::net::SocketAddr, timeout: Duration) -> ChatGptClient {
+    let config = OpenAiConfig::from_getter(move |key| match key {
+        "AI_CHAT_API_KEY" => Some("test-key".to_string()),
+        "AI_CHAT_MODEL" => Some("local-model".to_string()),
+        "AI_CHAT_BASE_URL" => Some(format!("http://{addr}/v1")),
+        "AI_CHAT_ALLOW_INSECURE_HTTP" => Some("1".to_string()),
+        "AI_CHAT_API" => Some("chat_completions".to_string()),
+        _ => None,
+    })
+    .with_timeout(timeout);
+    ChatGptClient::try_from_config(&config).expect("client should initialize")
+}
+
+/// Hold the connection open, sending nothing more, until the client hangs up.
+fn stall_until_client_disconnects(mut stream: std::net::TcpStream) {
+    use std::io::Read;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    let mut buf = [0u8; 1024];
+    while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+}
+
+/// A server that accepts the connection but never sends headers used to hold
+/// a streaming turn for `MAX_TIMEOUT_SECS` (30 minutes): the configured
+/// request timeout only ran as an idle timer once the event stream began.
+#[test]
+fn a_stream_whose_headers_never_arrive_times_out_at_the_request_timeout() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_request(&mut stream);
+        stall_until_client_disconnects(stream);
+    });
+
+    let client = local_stream_client(addr, Duration::from_millis(300));
+    let messages = vec![json!({ "role": "user", "content": "hi" })];
+    let started = std::time::Instant::now();
+    let result = client.send_chat_streaming(
+        &messages,
+        &ChatRequestOptions::new(),
+        Some(&|| false),
+        &mut |_| {},
+    );
+    let elapsed = started.elapsed();
+    let error = result.expect_err("a silent server must time out");
+    drop(client);
+    server.join().expect("fixture server thread panicked");
+    assert!(error.to_string().contains("timed out"), "{error:#}");
+    assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+}
+
+/// The same bound applies to reading a non-2xx error body that never ends.
+#[test]
+fn a_stream_error_body_that_never_ends_times_out_at_the_request_timeout() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::Write;
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_request(&mut stream);
+        let _ = stream.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{\"error\":",
+        );
+        let _ = stream.flush();
+        stall_until_client_disconnects(stream);
+    });
+
+    let client = local_stream_client(addr, Duration::from_millis(300));
+    let messages = vec![json!({ "role": "user", "content": "hi" })];
+    let started = std::time::Instant::now();
+    let result = client.send_chat_streaming(
+        &messages,
+        &ChatRequestOptions::new(),
+        Some(&|| false),
+        &mut |_| {},
+    );
+    let elapsed = started.elapsed();
+    let error = result.expect_err("a stalled error body must time out");
+    drop(client);
+    server.join().expect("fixture server thread panicked");
+    assert!(error.to_string().contains("timed out"), "{error:#}");
+    assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+}
+
+/// Write `head`, then `count` copies of `block`, then `tail`, ignoring a
+/// client that hangs up early (it is expected to, once over the cap).
+fn write_oversized(
+    stream: &mut std::net::TcpStream,
+    head: &[u8],
+    block: &[u8],
+    count: usize,
+    tail: &[u8],
+) {
+    use std::io::Write;
+    if stream.write_all(head).is_err() {
+        return;
+    }
+    for _ in 0..count {
+        if stream.write_all(block).is_err() {
+            return;
+        }
+    }
+    let _ = stream.write_all(tail);
+}
+
+/// Enough 64 KiB blocks to go past the 16 MiB cap.
+const OVERSIZED_BLOCKS: usize = crate::stream::MAX_SSE_BUFFER_BYTES / (64 * 1024) + 2;
+
+/// The cumulative limit is inclusive and applies even when EOF flushes the
+/// final event before its terminating blank line arrives.
+#[test]
+fn streamed_reply_size_limit_at_normal_completion_and_eof() {
+    const BLOCK_BYTES: usize = 64 * 1024;
+    let limit = crate::stream::MAX_SSE_BUFFER_BYTES;
+    for ending in ["\n\ndata: [DONE]\n\n", "\n"] {
+        for extra_byte in ["", "y"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_request(&mut stream);
+                let event = format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"content":"x".repeat(BLOCK_BYTES)}}]})
+                );
+                let last = format!(
+                    "data: {}{ending}",
+                    json!({"choices":[{"delta":{"content":extra_byte},"finish_reason":"stop"}]})
+                );
+                write_oversized(
+                    &mut stream,
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                    event.as_bytes(),
+                    limit / BLOCK_BYTES,
+                    last.as_bytes(),
+                );
+            });
+
+            let client = local_stream_client(addr, Duration::from_secs(10));
+            let messages = [json!({"role":"user","content":"hi"})];
+            let mut displayed_bytes = 0;
+            let result = client.send_chat_streaming(
+                &messages,
+                &ChatRequestOptions::new(),
+                Some(&|| false),
+                &mut |delta| displayed_bytes += delta.len(),
+            );
+            server.join().expect("fixture server thread panicked");
+            assert_eq!(displayed_bytes, limit);
+            if extra_byte.is_empty() {
+                let response = result.expect("a reply exactly at the limit must succeed");
+                assert_eq!(response["choices"][0]["finish_reason"], "stop");
+                assert_eq!(
+                    response["choices"][0]["message"]["content"]
+                        .as_str()
+                        .unwrap()
+                        .len(),
+                    limit
+                );
+            } else {
+                let error = result.expect_err("a reply one byte over the limit must fail");
+                assert!(error.to_string().contains("16 MiB"), "{error:#}");
+            }
+        }
+    }
+}
+
+/// Tool-call arguments accumulate the same way as text.
+#[test]
+fn the_cumulative_cap_counts_tool_call_arguments_and_names() {
+    let mut aggregator = DeltaAggregator::new();
+    aggregator.apply(&json!({ "choices": [{ "delta": { "content": "abc" } }] }));
+    aggregator.apply(&json!({ "choices": [{ "delta": { "tool_calls": [{
+        "index": 0, "function": { "name": "exec", "arguments": "{\"a\":1}" }
+    }] } }] }));
+    assert_eq!(aggregator.accumulated_bytes(), 3 + 4 + 7);
+}
+
+#[test]
+fn streamed_reasoning_is_replayed_to_the_provider_without_rendering_it() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        read_request(&mut first);
+        first
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        let chunks = [
+            json!({"delta":{"role":"assistant","reasoning_content":"first "}}),
+            json!({"delta":{"reasoning_content":"second","content":"checking"}}),
+            json!({"delta":{"tool_calls":[{"index":0,"id":"one","type":"function","function":{"name":"ls","arguments":"{}"}}]},"finish_reason":"tool_calls"}),
+        ];
+        for choice in chunks {
+            write!(first, "data: {}\n\n", json!({"choices":[choice]})).unwrap();
+        }
+        first.write_all(b"data: [DONE]\n\n").unwrap();
+        drop(first);
+        let (mut second, _) = listener.accept().unwrap();
+        let body = read_request(&mut second);
+        reply(
+            &mut second,
+            "200 OK",
+            &json!({"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}),
+        );
+        body
+    });
+    let client = local_stream_client(addr, Duration::from_secs(5));
+    let mut messages = vec![json!({"role":"user","content":"hi"})];
+    let mut rendered = String::new();
+    let response = client
+        .send_chat_streaming(&messages, &ChatRequestOptions::new(), None, &mut |text| {
+            rendered.push_str(text)
+        })
+        .unwrap();
+    let turn = crate::turn::interpret_response(&response).unwrap();
+    messages.push(turn.assistant_message.unwrap());
+    messages.push(json!({"role":"tool","tool_call_id":"one","content":"ok"}));
+    client
+        .send_chat(&messages, &ChatRequestOptions::new(), None)
+        .unwrap();
+    let request = server.join().unwrap();
+    assert_eq!(rendered, "checking");
+    assert_eq!(request["messages"][1]["reasoning_content"], "first second");
+    assert_eq!(request["messages"][1]["tool_calls"][0]["id"], "one");
+}
+
+/// A non-streaming reply is read through the same cap instead of an
+/// unbounded `response.text()`.
+#[test]
+fn a_non_streaming_reply_over_the_size_cap_is_refused() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_request(&mut stream);
+        write_oversized(
+            &mut stream,
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"",
+            &vec![b'x'; 64 * 1024],
+            OVERSIZED_BLOCKS,
+            b"\"},\"finish_reason\":\"stop\"}]}",
+        );
+    });
+
+    let client = local_stream_client(addr, Duration::from_secs(10));
+    let messages = vec![json!({ "role": "user", "content": "hi" })];
+    let result = client.send_chat(&messages, &ChatRequestOptions::new(), None);
+    drop(client);
+    server.join().expect("fixture server thread panicked");
+    let error = result.expect_err("an oversized body must be refused");
+    assert!(error.to_string().contains("16 MiB"), "{error:#}");
+}
+
+/// The error body of a failed streaming request is capped as well.
+#[test]
+fn a_streaming_error_body_over_the_size_cap_is_refused() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_request(&mut stream);
+        write_oversized(
+            &mut stream,
+            b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+            &vec![b'x'; 64 * 1024],
+            OVERSIZED_BLOCKS,
+            b"",
+        );
+    });
+
+    let client = local_stream_client(addr, Duration::from_secs(10));
+    let messages = vec![json!({ "role": "user", "content": "hi" })];
+    let result = client.send_chat_streaming(
+        &messages,
+        &ChatRequestOptions::new(),
+        Some(&|| false),
+        &mut |_| {},
+    );
+    drop(client);
+    server.join().expect("fixture server thread panicked");
+    let error = result.expect_err("an oversized error body must be refused");
+    assert!(error.to_string().contains("16 MiB"), "{error:#}");
 }

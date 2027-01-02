@@ -58,3 +58,13 @@ printf '%s\n' '[ "$1" -gt 128 ] && [ "$(kill -l "$1")" = STOP ] && echo observed
 status = 0
 stdout_contains = ["observed-stop-status"]
 stdout_not_contains = ["forbidden-after-stop"]
+
+[[case]]
+id = "signal.saved-command-sigterm-maps-to-143"
+class = "dogesh"
+mode = "command"
+script = "snippet add stop 'kill -TERM $$' > /dev/null; snippet run stop > /dev/null"
+
+[case.expect]
+status = 143
+stderr_exact = ""

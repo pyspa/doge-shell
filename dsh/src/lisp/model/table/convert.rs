@@ -57,40 +57,62 @@ impl Table {
 
     /// Creates a table from an array of JSON objects.
     fn from_json_objects(objects: &[JsonValue]) -> Result<Self, String> {
-        // Collect all unique column names (preserving order of first appearance)
-        let mut columns: Vec<String> = Vec::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-
+        let mut table = Self::empty();
+        let mut seen = std::collections::HashSet::new();
         for obj in objects {
             if let JsonValue::Object(map) = obj {
-                for key in map.keys() {
-                    if !seen.contains(key) {
-                        seen.insert(key.clone());
-                        columns.push(key.clone());
-                    }
-                }
+                table.append_json_object(map, &mut seen);
             }
         }
-
-        let mut table = Self::new(columns);
-
-        for obj in objects {
-            if let JsonValue::Object(map) = obj {
-                let mut record = Record::new();
-                for (key, value) in map {
-                    record.set(key.clone(), json_to_value(value));
-                }
-                table.rows.push(record);
-            }
-        }
-
         Ok(table)
     }
 
-    /// Creates a table from a CSV string.
+    fn append_json_object(
+        &mut self,
+        map: &serde_json::Map<String, JsonValue>,
+        seen: &mut std::collections::HashSet<String>,
+    ) {
+        let mut record = Record::new();
+        for (key, value) in map {
+            if !seen.contains(key) {
+                seen.insert(key.clone());
+                self.columns.push(key.clone());
+            }
+            record.set(key.clone(), json_to_value(value));
+        }
+        self.rows.push(record);
+    }
+
+    /// Decode one object at a time. Return only the failing physical line.
+    pub(crate) fn from_json_lines(text: &str) -> Result<Self, usize> {
+        let mut table = Self::empty();
+        let mut seen = std::collections::HashSet::new();
+        for (index, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(JsonValue::Object(map)) = serde_json::from_str(line) else {
+                return Err(index + 1);
+            };
+            table.append_json_object(&map, &mut seen);
+        }
+        Ok(table)
+    }
+
+    /// Creates a table from CSV, rejecting duplicate headers before a later
+    /// cell can overwrite an earlier one in a name-keyed record.
     pub fn from_csv(csv_str: &str) -> Result<Self, String> {
         let mut rdr = csv::Reader::from_reader(csv_str.as_bytes());
-        let headers = rdr.headers().map_err(|e| e.to_string())?.clone();
+        let headers = rdr.headers().map_err(|e| e.to_string())?;
+        let mut positions = std::collections::HashMap::new();
+        for (index, header) in headers.iter().enumerate() {
+            let position = index + 1;
+            if let Some(first) = positions.insert(header, position) {
+                return Err(format!(
+                    "duplicate CSV header {header:?} at columns {first} and {position}"
+                ));
+            }
+        }
 
         let columns: Vec<String> = headers.iter().map(|h| h.to_string()).collect();
         let mut table = Self::new(columns.clone());

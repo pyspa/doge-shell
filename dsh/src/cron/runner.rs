@@ -7,7 +7,7 @@
 //! half, the external tick `cron setup` prints the unit for.
 //!
 //! Unlike `sched`'s old runner, this task does not execute anything itself —
-//! it only calls the same [`tick::run_once`] an external tick does, which
+//! it shares [`tick::start_claims`] with the external tick. [`tick::run_once`]
 //! claims due jobs and hands each to its own spawned process. What happened
 //! is read back from the store (`cron history`, `cron status`), not reported
 //! over a channel to this task, because the process that ran it may not be
@@ -53,7 +53,7 @@ pub async fn cron_runner_task(
     health: Arc<parking_lot::RwLock<dsh_types::cron::job::CronHealth>>,
 ) {
     let owner = tick::owner_id();
-    activate_startup_jobs(&store);
+    run_startup_jobs(&store, &owner).await;
     refresh_health(&store, &health);
     loop {
         let now = chrono::Utc::now().timestamp();
@@ -77,35 +77,26 @@ pub async fn cron_runner_task(
     }
 }
 
-/// Arms every enabled, unblocked `@reboot` job (`Schedule::AtStartup`) so
-/// this session's first scan claims and runs it.
-///
-/// `next_run_at` is permanently `NULL` for this schedule kind (see
-/// `clock::next_run_at`), and the due-job query only ever looks at rows
-/// where it is set - so without this, nothing in the ordinary claim path
-/// could ever make one fire, and `@reboot` would be silently inert forever.
-/// A session start is the only stand-in this design has for "the machine
-/// started" (there is no persistent daemon to notice an actual reboot), so
-/// this runs once per session rather than once per boot; an external
-/// `cron tick` has no comparable moment and does not do this.
-fn activate_startup_jobs(store: &SqliteCronStore) {
-    let now = chrono::Utc::now().timestamp();
-    let jobs = match store.list() {
-        Ok(jobs) => jobs,
+/// Keep startup events local to this session. Only jobs eligible at the
+/// start can run, and a pause or edit while waiting still takes effect.
+async fn run_startup_jobs(store: &SqliteCronStore, owner: &str) {
+    let ids = match store.startup_job_ids(chrono::Utc::now().timestamp()) {
+        Ok(ids) => ids,
         Err(error) => {
-            tracing::warn!("cron: could not list jobs to arm @reboot schedules: {error}");
+            tracing::warn!("cron: startup scan failed: {error}");
             return;
         }
     };
-    for job in jobs {
-        if job.paused || job.blocked {
-            continue;
+    for (index, batch) in ids.chunks(tick::MAX_PER_TICK).enumerate() {
+        if index > 0 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        if !matches!(job.schedule, dsh_types::schedule::Schedule::AtStartup) {
-            continue;
-        }
-        if let Err(error) = store.trigger(&job.name, now) {
-            tracing::warn!("cron: could not arm @reboot job {}: {error}", job.name);
+        let now = chrono::Utc::now().timestamp();
+        match store.claim_startup_batch(batch, now, owner) {
+            Ok(claims) => {
+                tick::start_claims(store, claims, now);
+            }
+            Err(error) => tracing::warn!("cron: startup batch failed: {error}"),
         }
     }
 }
@@ -189,7 +180,7 @@ mod tests {
     /// `@reboot` (`Schedule::AtStartup`) carries a permanently `NULL`
     /// `next_run_at`, so nothing about the ordinary due-job query can ever
     /// pick it up - unlike the test above, this one does *not* call
-    /// `store.trigger` itself; the runner starting is what has to arm it.
+    /// `store.trigger` itself; the startup scan claims it directly.
     #[tokio::test]
     async fn a_reboot_job_fires_once_when_the_session_starts() {
         let (_dir, store) = store();
@@ -219,7 +210,7 @@ mod tests {
         .await;
 
         handle.abort();
-        picked_up.expect("the runner never armed and claimed the @reboot job");
+        picked_up.expect("the runner never claimed the @reboot job");
         // Firing once must not turn into firing every scan thereafter: a
         // fresh `next_run_at` of `NULL` is the schedule's steady state.
         assert_eq!(store.get("on-boot").unwrap().next_run_at, None);

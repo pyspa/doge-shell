@@ -50,14 +50,14 @@ mod tests {
             _ => panic!("Expected ReplaceRange variant"),
         }
 
-        let replace = InteractiveAction::ReplaceAll {
+        let replace = InteractiveAction::ReplaceLogicalInput {
             text: "replacement".to_string(),
         };
         match replace {
-            InteractiveAction::ReplaceAll { text } => {
+            InteractiveAction::ReplaceLogicalInput { text } => {
                 assert_eq!(text, "replacement");
             }
-            _ => panic!("Expected ReplaceAll variant"),
+            _ => panic!("Expected ReplaceLogicalInput variant"),
         }
     }
 
@@ -119,6 +119,34 @@ mod tests {
 
         assert_eq!(repl.input.as_str(), "bc");
         assert!(!repl.state.should_exit);
+    }
+
+    #[tokio::test]
+    async fn backspace_before_a_stop_keeps_the_stop_on_its_text() {
+        use crate::repl::placeholder::{PlaceholderSpan, PlaceholderState};
+
+        let mut shell = Shell::new(Environment::new());
+        let mut repl = Repl::new(&mut shell);
+        // Stops at `src` (0..3) and `dst` (5..8); Backspace at 5 deletes the
+        // second separator char (index 4), so `dst` now starts at 4.
+        repl.input.reset("src  dst".to_string());
+        repl.state.placeholders = PlaceholderState::new(
+            &[
+                PlaceholderSpan { start: 0, end: 3 },
+                PlaceholderSpan { start: 5, end: 8 },
+            ],
+            0,
+        );
+        repl.input.move_to(5);
+
+        handler::handle_key_event(&mut repl, &key(KeyCode::Backspace, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert_eq!(repl.input.as_str(), "src dst");
+
+        let state = repl.state.placeholders.as_mut().expect("stops kept");
+        assert_eq!(state.cursor(), 0);
+        assert_eq!(state.next(), 4);
     }
 
     #[tokio::test]
@@ -225,6 +253,139 @@ mod tests {
             InteractiveAction::ReplaceAllAndExecute { text } => assert_eq!(text, "cd /repo"),
             _ => panic!("expected ReplaceAllAndExecute"),
         }
+    }
+
+    #[tokio::test]
+    async fn accepting_an_ai_suggestion_does_not_record_an_unexecuted_command() {
+        let mut shell = Shell::new(Environment::new_synthetic());
+        let history = Arc::new(ParkingMutex::new(History::new()));
+        shell.cmd_history = Some(history.clone());
+        let mut repl = Repl::new(&mut shell);
+        repl.input.reset("echo".into());
+        repl.ai_ui
+            .suggestion_manager
+            .update_candidates(vec![crate::suggestion::SuggestionState {
+                full: "echo suggested".into(),
+                source: crate::suggestion::SuggestionSource::Ai,
+            }]);
+        assert!(repl.accept_active_suggestion());
+        assert_eq!(repl.input.as_str(), "echo suggested");
+        assert!(history.lock().get_recent_context(10).is_empty());
+    }
+
+    async fn stash_key(repl: &mut Repl<'_>, name: &str) {
+        use crate::repl::keybind::{BoundAction, action_name, chord};
+        let action = action_name::action_from_name(name).unwrap();
+        repl.shell
+            .environment
+            .write()
+            .variable_state
+            .keybindings
+            .insert(
+                chord::parse_chord("f6").unwrap(),
+                BoundAction::Action(action),
+            );
+        let flow = handler::handle_key_event(repl, &key(KeyCode::F(6), KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert!(matches!(flow, ReplControlFlow::Continue));
+    }
+
+    #[tokio::test]
+    async fn input_stash_preserves_unicode_multiline_edits_without_submission() {
+        let mut shell = Shell::new(Environment::new_synthetic());
+        let history = Arc::new(ParkingMutex::new(History::new()));
+        shell.cmd_history = Some(history.clone());
+        let mut repl = Repl::new(&mut shell);
+        let prefix = "true &&\n";
+        repl.state.multiline_buffer = prefix.into();
+        repl.input.reset("echo '日本'".into());
+        repl.input.insert_str("\n# メモ");
+        repl.input.insert_str("!");
+        assert!(repl.input.undo());
+        repl.input.move_to(7);
+        repl.input.completion = Some("stale".into());
+        stash_key(&mut repl, "stash-input").await;
+        assert!(repl.state.multiline_buffer.is_empty() && repl.input.is_empty());
+        assert!(!repl.input.undo() && !repl.input.redo());
+        let revision = repl.input.edit_revision();
+        stash_key(&mut repl, "restore-input").await;
+        assert!(repl.input.edit_revision() > revision);
+        assert_eq!(repl.input.as_str(), "true &&\necho '日本'\n# メモ");
+        assert_eq!(repl.input.cursor(), prefix.chars().count() + 7);
+        assert!(repl.input.completion.is_none());
+        assert!(history.lock().get_recent_context(10).is_empty());
+        assert!(repl.input.redo());
+        assert!(repl.input.as_str().ends_with("メモ!"));
+        assert!(repl.input.undo() && repl.input.undo());
+        assert_eq!(repl.input.as_str(), "true &&\necho '日本'");
+    }
+
+    #[tokio::test]
+    async fn input_stash_separates_new_typing_from_the_saved_undo_run() {
+        let mut shell = Shell::new(Environment::new_synthetic());
+        let mut repl = Repl::new(&mut shell);
+        repl.input.insert('a');
+        stash_key(&mut repl, "stash-input").await;
+        stash_key(&mut repl, "restore-input").await;
+        repl.input.insert('b');
+        assert!(repl.input.undo());
+        assert_eq!(repl.input.as_str(), "a");
+        assert!(repl.input.undo());
+        assert!(repl.input.is_empty());
+    }
+
+    #[tokio::test]
+    async fn input_stash_guards_the_slot_and_requires_an_empty_primary_prompt() {
+        let mut shell = Shell::new(Environment::new_synthetic());
+        let mut repl = Repl::new(&mut shell);
+        stash_key(&mut repl, "stash-input").await;
+        repl.input.insert_str("echo original");
+        stash_key(&mut repl, "stash-input").await;
+        repl.input.insert_str("other");
+        stash_key(&mut repl, "stash-input").await;
+        stash_key(&mut repl, "restore-input").await;
+        assert_eq!(repl.input.as_str(), "other");
+        repl.input.clear();
+        repl.state.multiline_buffer = "false &&\n".into();
+        stash_key(&mut repl, "restore-input").await;
+        assert!(repl.input.is_empty());
+        assert_eq!(repl.state.multiline_buffer, "false &&\n");
+        repl.state.multiline_buffer.clear();
+        stash_key(&mut repl, "restore-input").await;
+        assert_eq!(repl.input.as_str(), "echo original");
+        assert!(!repl.automatic_suggestion_allowed());
+        repl.handle_completion_refresh();
+        assert!(repl.input.completion.is_none());
+        repl.input.clear();
+        stash_key(&mut repl, "restore-input").await;
+        assert!(repl.input.is_empty());
+    }
+
+    #[tokio::test]
+    async fn arrow_history_restores_the_continuation_draft_cursor_and_undo() {
+        let mut history = History::new();
+        history.write_batch(vec![("cargo test".into(), 1)]).unwrap();
+        let mut shell = Shell::new(Environment::new_synthetic());
+        shell.cmd_history = Some(Arc::new(ParkingMutex::new(history)));
+        let mut repl = Repl::new(&mut shell);
+        repl.state.multiline_buffer = "false &&\n".into();
+        repl.input.reset("ca".into());
+        repl.input.insert('r');
+        repl.input.move_to(1);
+        handler::handle_key_event(&mut repl, &key(KeyCode::Up, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert!(repl.state.multiline_buffer.is_empty());
+        assert_eq!(repl.input.as_str(), "cargo test");
+        handler::handle_key_event(&mut repl, &key(KeyCode::Down, KeyModifiers::NONE))
+            .await
+            .unwrap();
+        assert_eq!(repl.state.multiline_buffer, "false &&\n");
+        assert_eq!((repl.input.as_str(), repl.input.cursor()), ("car", 1));
+        assert_eq!(repl.terminal_ui.prompt_mark_cache, "..> ");
+        assert!(repl.input.undo());
+        assert_eq!(repl.input.as_str(), "ca");
     }
 
     #[tokio::test]
@@ -431,6 +592,7 @@ mod tests {
 
         let mut repl = Repl::new(&mut shell);
         repl.input.reset("status".to_string());
+        repl.input.move_to(3);
 
         let up_result = handler::handle_key_event(&mut repl, &key(KeyCode::Up, KeyModifiers::NONE))
             .await
@@ -453,6 +615,7 @@ mod tests {
                 .unwrap();
         assert!(matches!(down_result, ReplControlFlow::Continue));
         assert_eq!(repl.input.as_str(), "status");
+        assert_eq!(repl.input.cursor(), 3);
         assert!(
             !repl
                 .input
@@ -479,5 +642,42 @@ mod tests {
                 ][..]
             )
         );
+    }
+
+    #[tokio::test]
+    async fn up_down_restores_a_unicode_draft_and_starts_a_fresh_search_after_editing() {
+        let mut shell = Shell::new(Environment::new());
+        let mut history = History::new();
+        history
+            .write_batch(vec![
+                ("echo 日本語 old".into(), 1),
+                ("echo 日本語 new".into(), 2),
+            ])
+            .unwrap();
+        shell.cmd_history = Some(Arc::new(ParkingMutex::new(history)));
+        let mut repl = Repl::new(&mut shell);
+        repl.input.reset("日本語".into());
+        repl.input.move_to(1);
+
+        for code in [
+            KeyCode::Up,
+            KeyCode::Delete,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Down,
+        ] {
+            handler::handle_key_event(&mut repl, &key(code, KeyModifiers::NONE))
+                .await
+                .unwrap();
+        }
+        assert_eq!(repl.input.as_str(), "日本語");
+        assert_eq!(repl.input.cursor(), 1);
+
+        for code in [KeyCode::Up, KeyCode::Char('!'), KeyCode::Down] {
+            handler::handle_key_event(&mut repl, &key(code, KeyModifiers::NONE))
+                .await
+                .unwrap();
+        }
+        assert_eq!(repl.input.as_str(), "echo 日本語 new!");
     }
 }

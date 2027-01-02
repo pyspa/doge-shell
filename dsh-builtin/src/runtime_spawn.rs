@@ -9,6 +9,13 @@
 
 use crate::ShellProxy;
 use anyhow::{Context as _, Result};
+use std::io;
+use std::os::fd::{BorrowedFd, OwnedFd, RawFd};
+
+// The Context retains ownership of each descriptor, including redirected streams.
+pub(crate) fn duplicate_fd(fd: RawFd) -> io::Result<OwnedFd> {
+    unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()
+}
 
 /// Build an isolated child [`std::process::Command`] for `program`.
 ///

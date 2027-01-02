@@ -232,7 +232,12 @@ impl IntegratedCompletionEngine {
         parsed_command_line: &ParsedCommandLine,
         current_dir: &Path,
     ) -> Vec<EnhancedCandidate> {
-        if !leading_completion_words_match(parsed_command_line, &["run"]) {
+        if !leading_completion_words_match(parsed_command_line, &["run"])
+            || !matches!(
+                parsed_command_line.completion_context,
+                parser::CompletionContext::Argument { arg_index: 0, .. }
+            )
+        {
             return Vec::new();
         }
         self.dynamic.collect_project_task_candidates(
@@ -309,10 +314,6 @@ impl IntegratedCompletionEngine {
         request: &CompletionRequest,
         parsed_command_line: &ParsedCommandLine,
     ) -> CandidateBatch {
-        if self.scalar_option_value_context(parsed_command_line) {
-            return CandidateBatch::empty();
-        }
-
         let candidates = self.dynamic.collect_fish_fallback_candidates(
             request.current_dir,
             request.input,

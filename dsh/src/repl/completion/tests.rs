@@ -20,6 +20,31 @@ fn file_context(input: &str, environment: &Arc<RwLock<Environment>>) -> FileSyst
             &std::env::current_dir().unwrap(),
         )
         .unwrap()
+        .0
+}
+
+fn fallback_suggestion(
+    input_state: &Input,
+    input: &str,
+    environment: &Arc<RwLock<Environment>>,
+) -> Option<SuggestionState> {
+    let mut engine =
+        crate::completion::integrated::IntegratedCompletionEngine::new(environment.clone());
+    engine.initialize_command_completion().unwrap();
+    let (filesystem, policy, token) = engine.filesystem_context_for_input(
+        input,
+        input.chars().count(),
+        &std::env::current_dir().unwrap(),
+    )?;
+    completion_suggestion(input_state, input, token, &filesystem, &policy, |word| {
+        path_command_suggestion(
+            environment,
+            input,
+            word,
+            filesystem.current_dir(),
+            |_, _| true,
+        )
+    })
 }
 
 #[test]
@@ -29,12 +54,21 @@ fn git_path_ghost_uses_the_same_directory_as_tab() {
     let input = format!("git -C {} checkout audit_ghost_", dir.path().display());
     let state = completion_input(&input);
     let environment = Environment::new_isolated();
-    let suggestion = completion_suggestion(
-        &state,
-        &input,
-        &environment,
-        &file_context(&input, &environment),
-    );
+    let suggestion = fallback_suggestion(&state, &input, &environment);
+    assert_eq!(suggestion.map(|s| s.full), Some(format!("{input}target")));
+}
+
+#[test]
+fn path_ghost_completes_the_last_word_after_a_multibyte_word() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("audit_mb_target"), "").unwrap();
+    // Long enough that the multibyte word's byte span reaches past the char
+    // cursor at end of line; a char cursor would mark it current instead.
+    let multibyte = "日本語".repeat(40);
+    let input = format!("cat {multibyte} {}/audit_mb_", dir.path().display());
+    let state = completion_input(&input);
+    let environment = Environment::new_isolated();
+    let suggestion = fallback_suggestion(&state, &input, &environment);
     assert_eq!(suggestion.map(|s| s.full), Some(format!("{input}target")));
 }
 
@@ -51,12 +85,7 @@ fn path_suggestion_follows_logical_home_changes() {
         environment
             .write()
             .set_shell_var("HOME".into(), home.display().to_string());
-        let suggestion = completion_suggestion(
-            &state,
-            input,
-            &environment,
-            &file_context(input, &environment),
-        );
+        let suggestion = fallback_suggestion(&state, input, &environment);
         assert_eq!(
             suggestion.map(|s| s.full),
             Some(format!("cat ~/audit_{name}.txt"))
@@ -112,10 +141,13 @@ fn test_mcp_form_completion() {
 #[test]
 fn test_next_word_chunk() {
     // Normal word
-    assert_eq!(next_word_chunk("hello world"), Some("hello ".to_string()));
+    assert_eq!(
+        next_word_chunk("", "hello world"),
+        Some("hello ".to_string())
+    );
 
     // With whitespace
-    assert_eq!(next_word_chunk("  hello"), Some("  hello".to_string()));
+    assert_eq!(next_word_chunk("", "  hello"), Some("  hello".to_string()));
 
     // Trailing whitespace included if it's part of the first "chunk" logic?
     // Implementation: loop chars. if whitespace: if in_word break.
@@ -129,15 +161,15 @@ fn test_next_word_chunk() {
     // So it grabs leading whitespace + word.
 
     assert_eq!(
-        next_word_chunk("  hello world"),
+        next_word_chunk("", "  hello world"),
         Some("  hello ".to_string())
     );
 
     // Single word
-    assert_eq!(next_word_chunk("hello"), Some("hello".to_string()));
+    assert_eq!(next_word_chunk("", "hello"), Some("hello".to_string()));
 
     // Empty
-    assert_eq!(next_word_chunk(""), None);
+    assert_eq!(next_word_chunk("", ""), None);
 }
 
 #[test]
@@ -161,7 +193,7 @@ fn test_argument_path_completion_preserves_escaped_style() {
     .unwrap();
 
     assert_eq!(completion.full, expected);
-    assert_eq!(completion.suffix, "o.txt");
+    assert_eq!(completion.full.strip_prefix(&input), Some("o.txt"));
 }
 
 #[test]
@@ -184,7 +216,7 @@ fn test_argument_path_completion_replaces_quoted_raw_token() {
     .unwrap();
 
     assert_eq!(completion.full, expected);
-    assert_eq!(completion.suffix, "o.txt");
+    assert_eq!(completion.full.strip_prefix(&input), Some("o.txt"));
 }
 
 #[test]
@@ -209,7 +241,7 @@ fn test_argument_path_completion_directory_only() {
     .unwrap();
 
     assert_eq!(completion.full, expected);
-    assert_eq!(completion.suffix, "odir/");
+    assert_eq!(completion.full.strip_prefix(&input), Some("odir/"));
 }
 
 #[test]
@@ -224,13 +256,7 @@ fn test_command_path_completion_preserves_escaped_style() {
     let input_state = completion_input(&input);
     let environment = Environment::new();
 
-    let suggestion = completion_suggestion(
-        &input_state,
-        &input,
-        &environment,
-        &file_context(&input, &environment),
-    )
-    .unwrap();
+    let suggestion = fallback_suggestion(&input_state, &input, &environment).unwrap();
 
     assert_eq!(suggestion.full, expected);
     assert_eq!(suggestion.source, SuggestionSource::Completion);
@@ -256,7 +282,7 @@ fn test_command_path_completion_replaces_quoted_raw_token() {
     .unwrap();
 
     assert_eq!(completion.full, expected);
-    assert_eq!(completion.suffix, "odir/");
+    assert_eq!(completion.full.strip_prefix(&input), Some("odir/"));
 }
 
 #[test]
@@ -271,12 +297,7 @@ fn test_command_path_completion_keeps_directory_only_policy() {
     let environment = Environment::new();
 
     assert_eq!(
-        completion_suggestion(
-            &input_state,
-            &input,
-            &environment,
-            &file_context(&input, &environment)
-        ),
+        fallback_suggestion(&input_state, &input, &environment),
         None
     );
 }
@@ -290,16 +311,45 @@ fn test_command_prefix_completion_still_uses_environment_first() {
         .write()
         .set_executable_names(vec!["zz-test-command".to_string()]);
 
-    let suggestion = completion_suggestion(
-        &input_state,
-        input,
-        &environment,
-        &file_context(input, &environment),
-    )
-    .unwrap();
+    let suggestion = fallback_suggestion(&input_state, input, &environment).unwrap();
 
     assert_eq!(suggestion.full, "zz-test-command");
     assert_eq!(suggestion.source, SuggestionSource::Completion);
+}
+
+#[test]
+fn fallback_completion_extends_only_a_literal_command_at_line_end() {
+    let environment = Environment::new_synthetic();
+    environment.write().set_executable_names(vec![
+        "audit-esc\u{1b}ape".into(),
+        "audit-space name".into(),
+        "audit-space names".into(),
+    ]);
+    for (input, expected) in [
+        (
+            "echo 日本語 && audit-sp",
+            Some("echo 日本語 && audit-space\\ name"),
+        ),
+        (
+            "echo 日本語 | audit-sp",
+            Some("echo 日本語 | audit-space\\ name"),
+        ),
+        ("echo audit-sp", None),
+        (
+            "echo a && audit-space\\ name",
+            Some("echo a && audit-space\\ names"),
+        ),
+        ("echo a && audit-esc", None),
+        ("echo a && $VAR'audit-sp'", None),
+    ] {
+        let state = completion_input(input);
+        let suggestion = fallback_suggestion(&state, input, &environment);
+        assert_eq!(
+            suggestion.as_ref().map(|s| s.full.as_str()),
+            expected,
+            "{input}"
+        );
+    }
 }
 
 #[test]

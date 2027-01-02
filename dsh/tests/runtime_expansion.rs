@@ -69,6 +69,17 @@ fn cwd_sensitive_glob() {
 }
 
 #[test]
+fn absolute_glob_preserves_directory_suffix() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("sub")).unwrap();
+    std::fs::write(root.path().join("plain"), "x").unwrap();
+
+    let base = root.path().display();
+    let out = stdout_of(&format!(r#"printf '[%s]\n' "{base}"/*/"#));
+    assert_eq!(out, format!("[{base}/sub/]\n"));
+}
+
+#[test]
 fn tilde_sees_same_line_home() {
     let home = tempfile::tempdir().expect("tempdir");
     let home_str = home.path().to_string_lossy().to_string();
@@ -116,6 +127,25 @@ fn alias_body_remains_dynamic() {
         stdout.lines().any(|line| line.trim() == home_str),
         "alias body $HOME must resolve at use time, got {stdout:?}"
     );
+}
+
+#[test]
+fn alias_query_and_command_lookup_round_trip_the_same_body() {
+    let listing = run_interactive(&[
+        r#"alias probe="printf '<%s>\\n' 'one two' 'three'""#,
+        "alias probe",
+        "command -v probe",
+    ]);
+    assert!(listing.status.success(), "{listing:?}");
+    let output = String::from_utf8(listing.stdout).unwrap();
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines.len(), 2, "{output:?}");
+    let definition = format!("alias {}", lines[0]);
+    assert_eq!(definition, lines[1]);
+    let replay = run_interactive(&[&definition, "probe"]);
+    assert!(replay.status.success(), "{replay:?}");
+    assert_eq!(replay.stdout, b"<one two>\n<three>\n");
+    assert!(replay.stderr.is_empty(), "{replay:?}");
 }
 
 #[test]
@@ -484,6 +514,69 @@ fn glob_uses_changed_cwd_inside_substitution() {
         out.contains("inner-a.txt") && out.contains("inner-b.txt"),
         "inner glob must see changed cwd, got {out:?}"
     );
+}
+
+#[test]
+fn glob_never_substitutes_a_lossy_path_for_an_argument_or_redirect() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join(OsStr::from_bytes(b"odd\xff.txt"));
+    if let Err(err) = std::fs::write(&original, "original") {
+        // Some filesystems (notably APFS) reject non-UTF-8 directory entries.
+        assert!(
+            matches!(err.raw_os_error(), Some(libc::EILSEQ | libc::EINVAL)),
+            "{err}"
+        );
+        return;
+    }
+    std::fs::write(dir.path().join("ok.txt"), "untouched").unwrap();
+    let out = run_command(&format!(
+        "cd '{}'; echo changed > odd*.txt || echo blocked; echo *.txt > args || echo skipped",
+        dir.path().display()
+    ));
+    assert_eq!(out.stdout, b"blocked\nskipped\n", "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr)
+            .matches("non-UTF-8")
+            .count(),
+        2
+    );
+    assert_eq!(std::fs::read(&original).unwrap(), b"original");
+    assert!(!dir.path().join("odd�.txt").exists());
+    assert!(!dir.path().join("args").exists());
+
+    // Quoted hyphens and hyphens between ranges stay literal on the byte matcher.
+    for pattern in [r"[o\-x]dd?.txt", "[a-z-A-Z]dd?.txt"] {
+        let out = run_command(&format!(
+            "cd '{}'; echo changed > {pattern} || echo blocked",
+            dir.path().display()
+        ));
+        assert_eq!(out.stdout, b"blocked\n", "{pattern}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("non-UTF-8"));
+        assert_eq!(std::fs::read(&original).unwrap(), b"original");
+    }
+
+    // The recursive hidden-name filter must match the original byte width of '?'.
+    let hidden = dir.path().join(OsStr::from_bytes(b".\xff"));
+    let sibling = dir.path().join(".a");
+    std::fs::write(&hidden, "hidden").unwrap();
+    std::fs::write(&sibling, "sibling").unwrap();
+    let out = run_command(&format!(
+        "cd '{}'; echo **/.? > args || echo skipped; echo changed > **/.? || echo blocked",
+        dir.path().display()
+    ));
+    assert_eq!(out.stdout, b"skipped\nblocked\n", "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr)
+            .matches("non-UTF-8")
+            .count(),
+        2
+    );
+    assert!(!dir.path().join("args").exists());
+    assert_eq!(std::fs::read(hidden).unwrap(), b"hidden");
+    assert_eq!(std::fs::read(sibling).unwrap(), b"sibling");
 }
 
 #[test]

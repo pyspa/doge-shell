@@ -1,13 +1,8 @@
 use crate::completion::command::{
     ArgumentType, CommandCompletion, CompletionCandidate, SubCommand,
 };
-use crate::completion::integrated::matches_prefix;
-use crate::completion::parser::ParsedCommandLine; // Circular dependency if we call back?
-// Actually SubCommandGenerator needs access to `generate_candidates_for_type` which is currently in CompletionGenerator.
-// Ideally, `generate_candidates_for_type` should be a shared utility or trait.
-// For now, let's duplicate or move `generate_candidates_for_type` to a shared place?
-// Or, SubCommandGenerator shouldn't depend on CompletionGenerator.
-// It generates arguments too.
+use crate::completion::fuzzy::fuzzy_rank;
+use crate::completion::parser::{CompletionContext, ParsedCommandLine};
 use anyhow::Result;
 
 pub struct SubCommandGenerator;
@@ -20,8 +15,9 @@ impl SubCommandGenerator {
         arg_generator_fn: impl Fn(&ArgumentType, &ParsedCommandLine) -> Result<Vec<CompletionCandidate>>,
     ) -> Result<Vec<CompletionCandidate>> {
         let mut candidates = Vec::with_capacity(16);
-        let current_subcommand =
-            Self::find_current_subcommand(command_completion, &parsed.subcommand_path);
+        let current_subcommand = command_completion
+            .subcommands_on_path(&parsed.subcommand_path)
+            .last();
 
         if let Some(subcommand) = current_subcommand {
             // Nested subcommand candidates
@@ -60,29 +56,72 @@ impl SubCommandGenerator {
         Ok(candidates)
     }
 
-    fn find_current_subcommand<'b>(
-        command_completion: &'b CommandCompletion,
-        subcommand_path: &[String],
-    ) -> Option<&'b SubCommand> {
-        if subcommand_path.is_empty() {
+    pub(super) fn argument_fallback(
+        definition: &CommandCompletion,
+        parsed: &ParsedCommandLine,
+    ) -> Vec<CompletionCandidate> {
+        Self::argument_slot(definition, parsed).map_or_else(Vec::new, |(children, query)| {
+            Self::match_subcommands(children, &query)
+        })
+    }
+
+    /// Avoid allocating a list of descriptions for each ghost-text probe.
+    pub(crate) fn has_argument_fallback(
+        definition: &CommandCompletion,
+        parsed: &ParsedCommandLine,
+    ) -> bool {
+        Self::argument_slot(definition, parsed).is_some_and(|(children, query)| {
+            children
+                .iter()
+                .flat_map(Self::names)
+                .any(|name| crate::completion::fuzzy_match_score(name, &query).is_some())
+        })
+    }
+
+    fn names(sc: &SubCommand) -> impl Iterator<Item = &String> {
+        std::iter::once(&sc.name).chain(&sc.aliases)
+    }
+
+    /// A non-prefix word is parsed as an argument. Recover subcommands only
+    /// in an untyped first slot. Git aliases share this slot and are collected
+    /// separately by the dynamic provider.
+    fn argument_slot<'a>(
+        definition: &'a CommandCompletion,
+        parsed: &ParsedCommandLine,
+    ) -> Option<(&'a [SubCommand], String)> {
+        if !matches!(
+            parsed.completion_context,
+            CompletionContext::Argument {
+                arg_index: 0,
+                arg_type: None
+            }
+        ) {
             return None;
         }
-
-        let mut current_subcommands = &command_completion.subcommands;
-        let mut current_subcommand = None;
-
-        for subcommand_name in subcommand_path {
-            current_subcommand = current_subcommands
-                .iter()
-                .find(|sc| sc.name == *subcommand_name || sc.aliases.contains(subcommand_name));
-
-            {
-                let sc = current_subcommand?;
-                current_subcommands = &sc.subcommands;
-            }
+        let (arguments, children) = definition
+            .subcommands_on_path(&parsed.subcommand_path)
+            .last()
+            .map_or((&definition.arguments, &definition.subcommands), |sub| {
+                (&sub.arguments, &sub.subcommands)
+            });
+        if children.is_empty() || arguments.first().is_some_and(|arg| {
+            !matches!(&arg.arg_type, Some(ArgumentType::Dynamic { provider, .. }) if provider == "git.alias")
+        }) {
+            return None;
         }
-
-        current_subcommand
+        let query = parsed.completion_query();
+        if query.is_empty()
+            || query.starts_with(['-', '.', '~'])
+            || query.contains('/')
+            || parsed.source.as_ref().is_some_and(|source| {
+                crate::completion::context::scan_scoped_options(definition, source)
+                    .terminator
+                    .is_some_and(|index| index < source.cursor_word)
+            })
+        {
+            return None;
+        }
+        Some((children, query))
     }
 
     /// Match subcommands with **prefix-first, fuzzy-fallback** semantics: when
@@ -93,38 +132,31 @@ impl SubCommandGenerator {
         subcommands: &[SubCommand],
         current_token: &str,
     ) -> Vec<CompletionCandidate> {
-        let build = |matcher: &dyn Fn(&str, &str) -> bool| -> Vec<CompletionCandidate> {
-            subcommands
-                .iter()
-                .filter_map(|sc| {
-                    Self::matched_subcommand_text(sc, current_token, matcher)
-                        .map(|text| CompletionCandidate::subcommand(text, sc.description.clone()))
-                })
-                .collect()
-        };
-
-        let prefix = build(&|token: &str, value: &str| value.starts_with(token));
+        let prefix: Vec<_> = subcommands
+            .iter()
+            .filter_map(|sc| {
+                Self::names(sc)
+                    .find(|name| name.starts_with(current_token))
+                    .map(|name| {
+                        CompletionCandidate::subcommand(name.clone(), sc.description.clone())
+                    })
+            })
+            .collect();
         if !prefix.is_empty() {
             return prefix;
         }
-        // No prefix match anywhere: allow fuzzy matches.
-        build(&|token: &str, value: &str| matches_prefix(token, value))
-    }
-
-    fn matched_subcommand_text(
-        subcommand: &SubCommand,
-        current_token: &str,
-        matcher: &dyn Fn(&str, &str) -> bool,
-    ) -> Option<String> {
-        if matcher(current_token, &subcommand.name) {
-            return Some(subcommand.name.clone());
-        }
-
-        subcommand
-            .aliases
+        subcommands
             .iter()
-            .find(|alias| matcher(current_token, alias))
-            .cloned()
+            .filter_map(|sc| {
+                let (score, name) = Self::names(sc)
+                    .filter_map(|name| fuzzy_rank(name, current_token).map(|score| (score, name)))
+                    .max_by_key(|(score, _)| *score)?;
+                let mut candidate =
+                    CompletionCandidate::subcommand(name.clone(), sc.description.clone());
+                candidate.priority = candidate.priority.saturating_add_signed(score as i32);
+                Some(candidate)
+            })
+            .collect()
     }
 }
 

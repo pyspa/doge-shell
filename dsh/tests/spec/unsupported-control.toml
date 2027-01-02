@@ -125,3 +125,641 @@ echo $(words)
 status = 0
 stdout_contains = ["if for while"]
 stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.heredoc-stdin"
+class = "dogesh"
+mode = "interactive"
+script = """
+cat <<'END'
+echo BODY > body
+END
+echo AFTER
+"""
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+files = [{ path = "body", exists = false }]
+
+[[case]]
+id = "unsupported-control.strict-command"
+class = "dogesh"
+mode = "command"
+script = "set -euo pipefail; false | true; echo AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "unsupported-control.strict-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "set -e\nfalse\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "unsupported-control.bang-command"
+class = "dogesh"
+mode = "command"
+script = "! false"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["--allow-chat"]
+
+[[case]]
+id = "unsupported-control.bang-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "! false\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["--allow-chat"]
+
+[[case]]
+id = "unsupported-control.negation-after-and"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE > before; true && ! false || echo WRONG > marker"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported shell negation"]
+files = [{ path = "before", exists = false }, { path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negation-adjacent-group"
+class = "dogesh"
+mode = "command"
+script = "false || !(echo BODY > inside) && echo WRONG > marker"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported shell negation"]
+files = [{ path = "inside", exists = false }, { path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negation-substitution-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "echo $(! false || echo WRONG > marker)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported shell negation"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negation-before-separate-header-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "true && ! false; if true; then echo NO; fi\necho AFTER > marker\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported shell negation"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negation-after-separate-header-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "if true; then echo NO; fi; true && ! false\necho AFTER > marker\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported shell negation"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negated-complete-header-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "true && ! if true; then echo NO; fi\necho AFTER\n"
+[case.expect]
+status = 0
+stdout_exact = "AFTER\n"
+stderr_contains = ["unsupported control keyword `if`"]
+
+[[case]]
+id = "unsupported-control.bang-is-data"
+class = "dogesh"
+mode = "command"
+script = "test ! -e missing && echo ! '!'; echo OK > !; cat !"
+[case.expect]
+status = 0
+stdout_exact = "! !\nOK\n"
+stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.heredoc-leading-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "<<-END cat\necho BODY\nEND\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+
+[[case]]
+id = "unsupported-control.heredoc-command"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE; cat <<END\necho BODY\nEND"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+
+[[case]]
+id = "unsupported-control.shift-and-literals"
+class = "dogesh"
+mode = "interactive"
+script = """
+echo '<<END' "<<" $((2 << 2)) # <<TAG
+echo OK
+"""
+[case.expect]
+status = 0
+stdout_exact = "<<END << 8\nOK\n"
+stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.strict-expanded"
+class = "dogesh"
+mode = "command"
+script = "opt=-u; set $opt; echo AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "unsupported-control.strict-long"
+class = "dogesh"
+mode = "interactive"
+script = "set -o errexit\necho AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unknown option"]
+
+[[case]]
+id = "unsupported-control.skipped-strict-and-normal-failure"
+class = "dogesh"
+mode = "command"
+script = "false && set -e; false; echo OK; false || echo RECOVER; set -x KEY -e; echo VALUE:$KEY"
+[case.expect]
+status = 0
+stdout_exact = "OK\nRECOVER\nVALUE:-e\n"
+stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.bang-continuation"
+class = "dogesh"
+mode = "command"
+script = "\\\n  ! false; echo AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["--allow-chat"]
+
+[[case]]
+id = "unsupported-control.strict-group-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "(set -e)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "unsupported-control.strict-substitution-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "var=$(set -e)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported option"]
+
+[[case]]
+id = "unsupported-control.function-body-is-not-a-command"
+class = "dogesh"
+mode = "interactive"
+script = "backup() # unused\n(echo BODY > marker)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.function-with-open-condition"
+class = "dogesh"
+mode = "interactive"
+script = "echo PREFIX > prefix; backup ( ) if false; then\necho BODY > marker\nfi\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+files = [{ path = "prefix", exists = false }, { path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.function-header-as-data"
+class = "dogesh"
+mode = "interactive"
+script = "echo 'backup()' # ignored()\necho \"backup ( )\"\n(echo AFTER)\n"
+[case.expect]
+status = 0
+stdout_exact = "backup()\nbackup ( )\nAFTER\n"
+stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.hyphenated-function-name"
+class = "dogesh"
+mode = "interactive"
+script = "backup-db()\n(echo BODY > marker)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.array-assignment"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE > before; names=(echo DATA > inside); echo AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error", "array assignment", "$("]
+files = [{ path = "before", exists = false }, { path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.export-array-nested"
+class = "dogesh"
+mode = "command"
+script = "echo $(command export names=(echo DATA > inside))"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.double-bracket"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE > before; [[ -d . ]] || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["syntax error", "[[", "test"]
+files = [{ path = "before", exists = false }]
+
+[[case]]
+id = "unsupported-control.compatibility-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "[[ -d . ]] || echo WRONG\necho AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["[[", "test"]
+
+[[case]]
+id = "unsupported-control.compatibility-data"
+class = "dogesh"
+mode = "command"
+script = """names=$(printf doge); echo "$names"; echo (printf hi); echo '[[' 'x=(printf a)' ']]'; x='(literal)'; echo "$x"; test -d . && echo OK"""
+[case.expect]
+status = 0
+stdout_exact = "doge\nhi\n[[ x=(printf a) ]]\n(literal)\nOK\n"
+stderr_exact = ""
+
+[[case]]
+id = "unsupported-control.array-with-adjacent-text"
+class = "dogesh"
+mode = "command"
+script = "names=(echo DATA > inside)#comment"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.indexed-array"
+class = "dogesh"
+mode = "command"
+script = "names[1]=(echo DATA > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.double-bracket-negated"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE; ! [[ -d missing ]] && echo OK || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported [["]
+
+[[case]]
+id = "unsupported-control.double-bracket-timed"
+class = "dogesh"
+mode = "command"
+script = "time -p [[ -d . ]] || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported [["]
+
+[[case]]
+id = "unsupported-control.bracket-group"
+class = "dogesh"
+mode = "command"
+script = "echo BEFORE; [[( -d . ) ]] || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported [["]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.arithmetic-subscript"
+class = "dogesh"
+mode = "command"
+script = "a[1 + 1]=(echo BAD > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.append-prefix"
+class = "dogesh"
+mode = "command"
+script = "a+=1 b=(echo BAD > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.indexed-prefix"
+class = "dogesh"
+mode = "command"
+script = "a[0]=1 b=(echo BAD > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.timed-prefix"
+class = "dogesh"
+mode = "command"
+script = "time FOO=bar names=(echo BAD > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.empty-array"
+class = "dogesh"
+mode = "command"
+script = "names=()"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.empty-array-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "export names=()\necho WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+
+[[case]]
+id = "unsupported-control.empty-array-in-group"
+class = "dogesh"
+mode = "interactive"
+script = "(names=())\necho WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+
+[[case]]
+id = "unsupported-control.empty-array-in-substitution"
+class = "dogesh"
+mode = "interactive"
+script = "echo \"$(names=())\"\necho WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+
+[[case]]
+id = "unsupported-control.nested-subscript"
+class = "dogesh"
+mode = "command"
+script = "a[off[i]+1]=(echo DATA > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.bitwise-subscript"
+class = "dogesh"
+mode = "command"
+script = "a[1 & 1]=(echo DATA > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.indexed-assignment-before-array"
+class = "dogesh"
+mode = "command"
+script = "a[1 & 1]=ok names=(echo DATA > inside)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.indexed-assignment"
+class = "dogesh"
+mode = "command"
+script = "a[0]=value || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+
+[[case]]
+id = "unsupported-control.command-substitution-in-index"
+class = "dogesh"
+mode = "command"
+script = "a[$(echo BAD > index; echo 1)]=ok names=(echo DATA > inside) || echo WRONG"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }, { path = "index", exists = false }]
+
+[[case]]
+id = "unsupported-control.multiline-index-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "a[1 +\n1]=2 names=(echo DATA > inside) || echo WRONG\necho AFTER"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["array assignment"]
+files = [{ path = "inside", exists = false }]
+
+[[case]]
+id = "unsupported-control.timed-condition-stdin"
+class = "dogesh"
+mode = "interactive"
+script = """
+echo PREFIX > prefix; time -p if false; then
+echo BODY > body
+fi
+echo AFTER
+"""
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `if`"]
+files = [{ path = "prefix", exists = false }, { path = "body", exists = false }]
+
+[[case]]
+id = "unsupported-control.prefixed-function-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "true && ! time -p backup-db()\n(echo BODY > body)\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported function definition"]
+files = [{ path = "body", exists = false }]
+
+[[case]]
+id = "unsupported-control.adjacent-condition"
+class = "dogesh"
+mode = "command"
+script = "echo PREFIX > prefix; if(echo CONDITION > condition; false)"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `if`"]
+files = [{ path = "prefix", exists = false }, { path = "condition", exists = false }]
+
+[[case]]
+id = "unsupported-control.adjacent-loop-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "while(false); do\necho BODY > body\ndone\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `while`"]
+files = [{ path = "body", exists = false }]
+
+[[case]]
+id = "unsupported-control.nested-after-group-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "time if (false) then if false; then true; fi\necho BODY > marker\nfi\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `if`"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.complete-function-group-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "time -p function f() (echo BODY > marker)\necho AFTER\n"
+[case.expect]
+status = 0
+stdout_exact = "AFTER\n"
+stderr_contains = ["unsupported control keyword `function`"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.negated-group-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "time if !(true) then if false; then true; fi\necho BODY > marker\nfi\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `if`"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.implicit-for-list-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "function f() for x do while false; do true; done\necho BODY > marker\ndone\necho AFTER\n"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["unsupported control keyword `function`"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.complete-braced-for-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "function f() for x; { echo BODY > marker; }\necho AFTER\n"
+[case.expect]
+status = 0
+stdout_exact = "AFTER\n"
+stderr_contains = ["unsupported control keyword `function`"]
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "unsupported-control.complete-case-stdin"
+class = "dogesh"
+mode = "interactive"
+script = "time case x in x) echo BODY > marker ;& if) true ;;& esac\necho AFTER\n"
+[case.expect]
+status = 0
+stdout_exact = "AFTER\n"
+stderr_contains = ["unsupported control keyword `case`"]
+files = [{ path = "marker", exists = false }]

@@ -82,6 +82,8 @@ pub(crate) struct TestShellProxy {
     pub direnv_allowed: bool,
     pub output_history: Vec<OutputEntry>,
     pub command_blocks: Vec<CommandBlock>,
+    pub verification: crate::task::verification::Session,
+    pub full_block_reads: AtomicUsize,
     pub snippets: HashMap<String, Snippet>,
     pub bookmarks: HashMap<String, (String, i64)>,
     pub last_command: Option<String>,
@@ -142,6 +144,8 @@ pub(crate) struct TestShellProxy {
     /// Empty by default; set per-test to model PATH A vs PATH B without
     /// touching process-global `std::env::PATH`.
     pub command_search_paths: Vec<PathBuf>,
+    /// Number of `exit_shell` calls.
+    pub exit_requests: usize,
 }
 
 impl Default for TestShellProxy {
@@ -182,6 +186,8 @@ impl Default for TestShellProxy {
             direnv_allowed: false,
             output_history: Vec::new(),
             command_blocks: Vec::new(),
+            verification: Default::default(),
+            full_block_reads: AtomicUsize::new(0),
             snippets: HashMap::new(),
             bookmarks: HashMap::new(),
             last_command: None,
@@ -205,12 +211,67 @@ impl Default for TestShellProxy {
             shell_options: ShellOptions::default(),
             effective_config: None,
             command_search_paths: Vec::new(),
+            exit_requests: 0,
         }
     }
 }
 
+impl crate::shell_capabilities::SavedEntryCapability for TestShellProxy {
+    fn try_list_snippets(&self) -> Result<Vec<Snippet>> {
+        Ok(self.list_snippets())
+    }
+    fn try_get_snippet(&self, name: &str) -> Result<Option<Snippet>> {
+        Ok(self.get_snippet(name))
+    }
+    fn try_remove_snippet(&mut self, name: &str) -> Result<bool> {
+        Ok(self.remove_snippet(name))
+    }
+    fn try_list_bookmarks(&self) -> Result<Vec<(String, String, i64)>> {
+        Ok(self.list_bookmarks())
+    }
+    fn try_get_bookmark(&self, name: &str) -> Result<Option<(String, i64)>> {
+        Ok(self.get_bookmark(name))
+    }
+    fn try_remove_bookmark(&mut self, name: &str) -> Result<bool> {
+        Ok(self.remove_bookmark(name))
+    }
+    fn try_list_dir_aliases(&self) -> Result<Vec<(String, String)>> {
+        Ok(self.list_dir_aliases())
+    }
+    fn try_get_dir_alias(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.get_dir_alias(name))
+    }
+    fn try_remove_dir_alias(&mut self, name: &str) -> Result<bool> {
+        Ok(self.remove_dir_alias(name))
+    }
+}
+
+impl crate::shell_capabilities::CommandBlockPairCapability for TestShellProxy {
+    fn verification_book(&self) -> crate::task::verification::Session {
+        self.verification.clone()
+    }
+
+    fn command_block_activity(&self) -> Vec<crate::shell_capabilities::CommandActivity> {
+        self.command_blocks
+            .iter()
+            .filter_map(crate::shell_capabilities::CommandActivity::from_block)
+            .collect()
+    }
+
+    fn command_block_pair(
+        &self,
+        selection: crate::block_diff::Selection,
+    ) -> Result<crate::block_diff::Pair, String> {
+        selection.resolve(self.command_blocks.len(), |i| {
+            self.command_blocks.get(i.checked_sub(1)?)
+        })
+    }
+}
+
 impl ShellProxy for TestShellProxy {
-    fn exit_shell(&mut self) {}
+    fn exit_shell(&mut self) {
+        self.exit_requests += 1;
+    }
 
     fn get_github_status(&self) -> (usize, usize, usize) {
         (0, 0, 0)
@@ -371,6 +432,7 @@ impl ShellProxy for TestShellProxy {
     }
 
     fn get_command_blocks(&self) -> Vec<CommandBlock> {
+        self.full_block_reads.fetch_add(1, Ordering::Relaxed);
         self.command_blocks.clone()
     }
 
@@ -893,6 +955,12 @@ pub(crate) fn test_runtime(
 impl crate::shell_capabilities::EffectiveConfigCapability for TestShellProxy {
     fn effective_config(&self) -> Option<crate::effective_config::EffectiveConfig> {
         self.effective_config
+    }
+}
+
+impl crate::shell_capabilities::CommandLookup for TestShellProxy {
+    fn command_matches(&self, _: &str, _: bool) -> Vec<crate::shell_capabilities::CommandMatch> {
+        Vec::new()
     }
 }
 

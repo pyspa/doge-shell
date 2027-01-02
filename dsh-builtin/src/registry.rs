@@ -18,11 +18,12 @@ use dsh_types::{Context, ExitStatus};
 use crate::ShellProxy;
 use crate::background::BackgroundBuiltinMode;
 use crate::{
-    abbr, add_path, ai_watch, alias, bg, blocks, bookmark, cd, chatgpt, command_timing, commit_ai,
-    comp_gen, cron, dashboard, dirstack, dmv, doctor, eproject, eview, exit, exit_description,
-    export, fg, ga, gco, gh_notify, glog, gpr, gwt, help, history, include, jobs, lisp, magit, mcp,
-    notebook_play, out, output_gen, procs, project, read, reload, removed_sched, safe_run, serve,
-    set, skill, snippet, task, tm, trigger, uuid, var, wait, z,
+    abbr, add_path, ai_watch, alias, bg, blocks, bookmark, cd, cdf, chatgpt, command_timing,
+    commit_ai, comp_gen, cron, dashboard, dirstack, dmv, doctor, ed, ef, eproject, eview, exit,
+    exit_description, export, fg, ga, gcd, gco, gh_notify, glog, gpr, gstatus, gtoday, gwt, help,
+    history, include, jobs, lisp, magit, mcp, notebook_play, out, output_gen, procs, project, read,
+    reload, removed_sched, safe_run, serve, set, skill, snippet, task, tm, trigger, uuid, var,
+    wait, z,
 };
 
 pub type BuiltinFuture<'a> = Pin<Box<dyn Future<Output = ExitStatus> + 'a>>;
@@ -146,8 +147,48 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
             ),
         ),
         // Core shell commands
+        (
+            "command",
+            new(
+                crate::discovery::query,
+                "Locate commands or bypass aliases and Lisp functions",
+                Reexec,
+            ),
+        ),
+        (
+            "type",
+            new(
+                crate::discovery::query,
+                "Describe command resolution",
+                Reexec,
+            ),
+        ),
         ("exit", new(exit, exit_description(), ParentSessionRequired)),
         ("cd", new(cd::command, cd::description(), Reexec)),
+        (
+            "gpush",
+            new(
+                crate::git_sync::push,
+                "Push HEAD to a selected remote branch",
+                ParentSessionRequired,
+            ),
+        ),
+        (
+            "gpull",
+            new(
+                crate::git_sync::pull,
+                "Fast-forward from a selected remote branch",
+                ParentSessionRequired,
+            ),
+        ),
+        (
+            "up",
+            new(crate::up::command, "Move to a parent directory", Reexec),
+        ),
+        (
+            "cdf",
+            new(cdf::command, cdf::description(), ParentSessionRequired),
+        ),
         (
             "history",
             new(
@@ -224,6 +265,18 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
         ),
         ("abbr", new(abbr::command, abbr::description(), Reexec)),
         ("alias", new(alias::command, alias::description(), Reexec)),
+        (
+            "unalias",
+            new(alias::unalias, "Remove command aliases", Reexec),
+        ),
+        (
+            "unset",
+            new(
+                export::unset,
+                "Remove shell variables and their export attributes",
+                Reexec,
+            ),
+        ),
         (
             "export",
             new(export::command, export::description(), Reexec),
@@ -339,6 +392,18 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
             new(glog::command, glog::description(), ParentSessionRequired),
         ),
         (
+            "gcd",
+            new(gcd::command, gcd::description(), ParentSessionRequired),
+        ),
+        (
+            "gtoday",
+            new(gtoday::command, gtoday::description(), Reexec),
+        ),
+        (
+            "gstatus",
+            new(gstatus::command, gstatus::description(), Reexec),
+        ),
+        (
             "gco",
             new(gco::command, gco::description(), ParentSessionRequired),
         ),
@@ -378,6 +443,14 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
                 ParentSessionRequired,
             ),
         ),
+        (
+            "resume",
+            new(
+                crate::resume::command,
+                "Resume work from command history",
+                ParentSessionRequired,
+            ),
+        ),
         ("help", new(help::command, help::description(), Reexec)),
         // Emacs integration commands
         (
@@ -387,6 +460,14 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
         (
             "magit",
             new(magit::command, magit::description(), ParentSessionRequired),
+        ),
+        (
+            "ef",
+            new(ef::command, ef::description(), ParentSessionRequired),
+        ),
+        (
+            "ed",
+            new(ed::command, ed::description(), ParentSessionRequired),
         ),
         (
             "eproject",

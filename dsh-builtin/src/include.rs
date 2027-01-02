@@ -40,10 +40,12 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     bash_cmd.env_clear().envs(&before);
     bash_cmd.arg("-c");
 
-    // We need to source the script with arguments if provided
+    // include imports exports, not script output. Scope the redirection to
+    // source so only the environment dump goes to the capture pipe.
     let escaped_script = shell_escape_single(script);
+    let source = format!("source {escaped_script} >/dev/null && env -0");
     let source_cmd = if args.is_empty() {
-        format!("source {} && env -0", escaped_script)
+        source
     } else {
         // To pass arguments to the sourced script, we can use:
         // set -- arg1 arg2 ...; source script
@@ -52,10 +54,13 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             .map(|a| shell_escape_single(a))
             .collect::<Vec<_>>()
             .join(" ");
-        format!("set -- {}; source {} && env -0", args_str, escaped_script)
+        format!("set -- {args_str}; {source}")
     };
 
-    bash_cmd.arg(&source_cmd);
+    // A sourced script can exit bash successfully before env runs. Only
+    // publish a snapshot if env succeeded and its last record was complete.
+    const END: &str = "DOGESH_ENV_END";
+    bash_cmd.arg(format!(r"{source_cmd} && builtin printf '{END}\0'"));
 
     // Capture the output
     match bash_cmd.output() {
@@ -70,16 +75,27 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
             let stdout = output.stdout;
             let mut new_env: HashMap<String, String> = HashMap::new();
 
-            // Split by null byte
-            for part in stdout.split(|&b| b == 0) {
-                if part.is_empty() {
-                    continue;
+            let mut complete = false;
+            for part in stdout.split_inclusive(|&b| b == 0) {
+                let Some(part) = part.strip_suffix(&[0]) else {
+                    break;
+                };
+                if part == END.as_bytes() {
+                    complete = true;
+                    break;
                 }
-                if let Ok(s) = std::str::from_utf8(part)
-                    && let Some((key, value)) = s.split_once('=')
-                {
-                    new_env.insert(key.to_string(), value.to_string());
-                }
+                let Some((key, value)) = std::str::from_utf8(part)
+                    .ok()
+                    .and_then(|s| s.split_once('='))
+                    .filter(|(key, _)| !key.is_empty())
+                else {
+                    break;
+                };
+                new_env.insert(key.to_string(), value.to_string());
+            }
+            if !complete || new_env.is_empty() {
+                let _ = ctx.write_stderr("include: incomplete environment snapshot");
+                return ExitStatus::ExitedWith(1);
             }
 
             // Diff against the shell-runtime snapshot bash was given:
@@ -168,6 +184,30 @@ mod tests {
     }
 
     #[test]
+    fn early_exit_cannot_publish_an_incomplete_environment() {
+        for (script, expected_status, expected_hello) in [
+            ("export HELLO=world\nexit 0", 1, None),
+            ("printf 'FAKE=value\\0'\nexit 0", 1, None),
+            ("export HELLO=world\nexit 7", 7, None),
+            ("export HELLO=world\nreturn 0", 0, Some("world")),
+        ] {
+            let mut proxy = fake_proxy();
+            proxy.set_env_var("KEEP".into(), "ok".into());
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), script).unwrap();
+            let argv = vec!["include".into(), file.path().display().to_string()];
+            let status = command(&test_ctx(), argv, &mut proxy);
+            assert!(
+                matches!(status, ExitStatus::ExitedWith(n) if n == expected_status),
+                "{script}"
+            );
+            assert_eq!(proxy.get_var("KEEP").as_deref(), Some("ok"));
+            assert_eq!(proxy.get_var("HELLO").as_deref(), expected_hello);
+            assert!(proxy.get_var("FAKE").is_none());
+        }
+    }
+
+    #[test]
     fn test_include_unset() {
         use std::io::Write;
         let mut proxy = fake_proxy();
@@ -213,6 +253,38 @@ mod tests {
             proxy.get_var("DOGESH_INCLUDE_SEEN").as_deref(),
             Some("seed-value")
         );
+    }
+
+    #[test]
+    fn script_output_is_not_part_of_the_environment() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            file.path(),
+            "printf 'LOG=ready\\nOTHER=value\\0'\nprintf 'starting'\nexport IMPORTED=\"${1-default}\"",
+        )
+        .unwrap();
+        for argument in [None, Some("two words")] {
+            let mut proxy = fake_proxy();
+            proxy.set_env_var("KEEP".into(), "original".into());
+            let mut argv = vec!["include".into(), file.path().display().to_string()];
+            if let Some(arg) = argument {
+                argv.push(arg.into());
+            }
+            let status = command(&test_ctx(), argv, &mut proxy);
+            assert!(matches!(status, ExitStatus::ExitedWith(0)));
+            assert!(proxy.get_var("LOG").is_none());
+            assert_eq!(proxy.get_var("KEEP").as_deref(), Some("original"));
+            assert_eq!(
+                proxy.get_var("IMPORTED").as_deref(),
+                Some(argument.unwrap_or("default"))
+            );
+            assert!(
+                !proxy
+                    .child_process_environment()
+                    .keys()
+                    .any(|k| k.starts_with("starting"))
+            );
+        }
     }
 
     #[test]

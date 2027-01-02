@@ -23,6 +23,15 @@ pub(crate) struct ReplState {
 }
 
 impl ReplState {
+    /// The editable line follows any input already submitted to the continuation prompt.
+    pub(super) fn logical_input<'a>(&self, line: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.multiline_buffer.is_empty() {
+            line.into()
+        } else {
+            format!("{}{line}", self.multiline_buffer).into()
+        }
+    }
+
     pub fn new(current_dir: PathBuf) -> Self {
         Self {
             should_exit: false,
@@ -51,6 +60,11 @@ pub enum ShellEvent {
 
 #[derive(Debug)]
 pub enum InteractiveAction {
+    ChangeDirectory {
+        path: String,
+        draft: Option<String>,
+    },
+    FileOpened(PathBuf),
     Patch {
         backspace_count: usize,
         text: String,
@@ -62,7 +76,8 @@ pub enum InteractiveAction {
         end: usize,
         text: String,
     },
-    ReplaceAll {
+    /// Replace the draft, including the prefix already entered at continuation prompts.
+    ReplaceLogicalInput {
         text: String,
     },
     /// Replace the buffer and run it immediately.
@@ -154,6 +169,5 @@ pub(crate) fn apply_completion_range(
     if input.as_str() != expected_input || input.cursor() != expected_cursor {
         return false;
     }
-    input.replace_range_chars(start, end, text);
-    true
+    input.replace_range_chars(start, end, text)
 }

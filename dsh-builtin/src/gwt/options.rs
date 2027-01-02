@@ -13,6 +13,7 @@ pub(super) struct CommandOptions {
 /// Command action type
 pub(super) enum Action {
     List,
+    Switch { json: bool },
     Remove { force: bool },
     Prune,
     Add { branch: String, create_new: bool },
@@ -22,6 +23,18 @@ pub(super) enum Action {
 
 /// Parse command line options
 pub(super) fn parse_options(args: &[&str]) -> Result<CommandOptions, String> {
+    if args.contains(&"--switch") {
+        let json = match args {
+            ["--switch"] => false,
+            ["--switch", "--json"] | ["--json", "--switch"] => true,
+            _ => return Err("usage: gwt --switch [--json]".into()),
+        };
+        return Ok(CommandOptions {
+            action: Action::Switch { json },
+            change_dir: !json,
+            open_editor: false,
+        });
+    }
     if args.is_empty() {
         return Ok(CommandOptions {
             action: Action::List,
@@ -93,6 +106,16 @@ pub(super) fn parse_options(args: &[&str]) -> Result<CommandOptions, String> {
         i += 1;
     }
 
+    // Removal chooses a worktree interactively. Never discard a requested
+    // target or silently give removal precedence over a different action.
+    if force && !remove {
+        return Err("--force requires -r".to_string());
+    }
+    if remove && (branch.is_some() || prune || from_pr || create_new || open_editor || !change_dir)
+    {
+        return Err("-r accepts only -f or --force, without a branch name".to_string());
+    }
+
     // Determine final action
     if remove {
         Ok(CommandOptions {
@@ -134,6 +157,12 @@ pub(super) fn show_usage(ctx: &Context) {
     ctx.write_stderr("Usage: gwt [OPTIONS] [<branch>]").ok();
     ctx.write_stderr("").ok();
     ctx.write_stderr("Options:").ok();
+    ctx.write_stderr(
+        "  --switch       Select an existing worktree by branch, path or last command",
+    )
+    .ok();
+    ctx.write_stderr("  --switch --json  List switch targets without changing directory")
+        .ok();
     ctx.write_stderr("  (no args)      List worktrees").ok();
     ctx.write_stderr("  <branch>       Create worktree and cd to it (default)")
         .ok();

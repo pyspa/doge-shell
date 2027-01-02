@@ -1,9 +1,4 @@
-# doge-shell supports Linux and macOS, and a macOS host is the only thing that
-# can prove the `#[cfg(target_os = "macos")]` arms even compile: `cargo check`
-# only ever sees the host's arm, and cross-compiling to Darwin from Linux is out
-# (rusqlite bundles SQLite and mac-notification-sys builds Objective-C, so both
-# want the Apple SDK). That is what the macos-latest leg of the matrix is for.
-#
+# Exercise both supported hosts. Linux builds do not compile macOS-only code.
 # See docs/ai/skills/doge-shell-repo/references/platform-support.md.
 name: CI
 permissions:
@@ -30,8 +25,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
-      # Never let one platform's failure hide the other's; which of the two
-      # broke is the first thing worth knowing.
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -59,9 +52,6 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # dsh/tests/ launch the shell as a child process, and a test binary
-      # inherits fd 0. There is no tty on a runner, but closing it keeps the
-      # suite honest about never reading one.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -95,23 +85,28 @@ jobs:
           cargo test -p dsh-builtin --lib
           agent::sandbox::tests::real_sandbox -- --ignored --nocapture
 
-      # Fail fast on a runaway suite: a healthy workspace run takes a few
-      # minutes, so hitting this 15-minute step timeout means a regression,
-      # not a slow day.
-      - name: Test
+      # Split each platform's workspace across the two existing runners. The lib
+      # suite includes lifecycle_property. Without integration targets Cargo
+      # doesn't build the standalone dogesh used by re-exec helpers.
+      # Test children inherit fd 0. Keep stdin disconnected on both platforms.
+      - name: Unit tests and doctests
         timeout-minutes: 15
-        run: cargo test --workspace < /dev/null
+        run: |
+          cargo build -p doge-shell --bin dogesh
+          cargo test --workspace --lib --bins < /dev/null
+          cargo test --workspace --doc < /dev/null
 
       - name: Agent eval fixture contract
         run: |
           python3 scripts/check-agent-eval-schemas.py
           python3 scripts/check-agent-eval-fixtures.py
+          python3 scripts/check-agent-eval-fixtures.py --case shell-proxy-capability --smoke
           python3 scripts/test-check-agent-eval-support.py
+          python3 scripts/test-agent-eval-evidence.py
           python3 scripts/check-agent-eval-support.py
           python3 scripts/check-agent-context-budget.py
 
-      # The lint job runs this on Linux; this leg proves the script (and the
-      # routing eval it ends with) under macOS's BSD grep/sed/find.
+      # Run the guidance checks with macOS BSD tools as well as Linux tools.
       - name: AI guidance (macOS)
         if: runner.os == 'macOS'
         run: scripts/check-ai-guidance.sh
@@ -121,8 +116,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
-      # Never let one platform's failure hide the other's; which of the two
-      # broke is the first thing worth knowing.
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -145,25 +138,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y mold
 
-      - name: Shell execution contract
+      # Let Cargo expand the quoted glob to every integration target, including
+      # the shell, resource and execution boundary contracts and future suites.
+      - name: Integration tests and contracts
         timeout-minutes: 15
-        run: cargo test -p doge-shell --test shell_contract < /dev/null
-
-      - name: Resource ownership contract
-        timeout-minutes: 15
-        run: cargo test -p doge-shell --test resource_contract < /dev/null
-
-      - name: Lifecycle property
-        timeout-minutes: 10
-        run: cargo test -p doge-shell --lib lifecycle_property < /dev/null
-
-      - name: Execution boundary regressions
-        timeout-minutes: 15
-        run: >
-          cargo test -p doge-shell --test fd_ownership
-          --test reexec_subshell --test substitution --test pipeline_semantics
-          --test background_builtin --test wait_semantics
-          --test async_exit_semantics --test harness_contract < /dev/null
+        run: cargo test --workspace --test '*' < /dev/null
 
   lint:
     name: lint

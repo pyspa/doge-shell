@@ -19,7 +19,10 @@ fn engine() -> IntegratedCompletionEngine {
     engine
 }
 
-fn at(engine: &IntegratedCompletionEngine, marked: &str) -> (String, usize, ParsedCommandLine) {
+fn at(
+    engine: &IntegratedCompletionEngine,
+    marked: &str,
+) -> (String, usize, Arc<ParsedCommandLine>) {
     let cursor = marked[..marked.find('§').unwrap()].chars().count();
     let input = marked.replace('§', "");
     let parsed = engine.convert_to_parsed_command_line(&input, cursor);
@@ -66,6 +69,8 @@ fn prefix_commands_keep_absolute_source_replacement_and_wrapper_context() {
         ">out ",
         "2>&1 ",
         "X=value >out Y=two ",
+        "X=value>out ",
+        ">out>other ",
     ] {
         for leader in ["", "echo 界 && "] {
             for wrapper in ["", "sudo -n ", "env KEY=value "] {
@@ -97,6 +102,8 @@ fn assignment_source_syntax_is_not_inferred_from_decoded_equals() {
         r"X\=value arg§",
         "X'='value arg§",
         "\"X=value\" arg§",
+        "X\\\n\\=value arg§",
+        "X\\\n'='value arg§",
     ] {
         let (_, _, parsed) = at(&engine, marked);
         assert_eq!(parsed.command, "X=value", "{marked}: {parsed:?}");
@@ -210,12 +217,7 @@ async fn literal_option_names_preserve_value_query_and_insertion_source() {
 #[test]
 fn malformed_prefix_redirects_do_not_dispatch_a_later_command() {
     let engine = engine();
-    for marked in [
-        "> >out git che§ckout",
-        "X=value>out git che§ckout",
-        ">out>other git che§ckout",
-        "2>&'1' git che§ckout",
-    ] {
+    for marked in ["> >out git che§ckout", "2>&'1' git che§ckout"] {
         let input = marked.replace('§', "");
         let complete = crate::parser::ShellParser::parse(crate::parser::Rule::commands, &input)
             .ok()
@@ -312,6 +314,8 @@ fn prefix_recognition_matches_execution_syntax_without_running_values() {
         ">out ",
         "2>&1 ",
         "X=value >out Y=two ",
+        "X=value>out ",
+        ">out>other ",
     ] {
         let input = format!("{prefix}git remote rename");
         let pairs =
@@ -374,7 +378,7 @@ fn ordinary_fd_prefixes_follow_doge_execution_argv0() {
         assert_eq!(parsed.command, command.as_str(), "{marked}: {parsed:?}");
     }
     let (_, _, parsed) = at(&engine, "2>& 1 git che§");
-    assert!(parsed.source.unwrap().suppressed);
+    assert!(parsed.source.as_ref().unwrap().suppressed);
 }
 
 #[test]
@@ -416,4 +420,26 @@ async fn inherited_inline_quote_matches_choices_and_selector_query() {
         "a'b"
     );
     assert_eq!(parsed.current_token, "a'b\"");
+}
+
+#[test]
+fn inline_ghost_ranks_only_values_that_preserve_inherited_quotes() {
+    let engine = engine();
+    engine.command_completion.lock().add_command(
+        serde_json::from_value(serde_json::json!({
+            "command": "pick", "global_options": [{
+                "long": "--mode", "takes_value": true,
+                "value_type": {"type": "Choice", "data": ["al", "al\\", "alpha"]}
+            }]
+        }))
+        .unwrap(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let input = "pick '--mode=al";
+    assert_eq!(
+        engine
+            .ghost_completion(input, input.len(), dir.path(), None)
+            .as_deref(),
+        Some("pick '--mode=alpha")
+    );
 }

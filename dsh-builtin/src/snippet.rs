@@ -1,5 +1,9 @@
+//! List, inspect, edit and run saved shell commands.
+//! Keep storage failures distinct from missing entries, and pass command
+//! text through the shell dispatcher without trimming shell whitespace.
+
 use super::ShellProxy;
-use crate::text::truncate_preview;
+use crate::text::{output_status, truncate_preview};
 use dsh_types::{Context, ExitStatus};
 use std::borrow::Cow;
 use tabled::{Table, Tabled};
@@ -93,7 +97,7 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
         _ => {
             if argv.len() >= 4 && (argv[1] == "add" || argv[1] == "-a") {
                 let name = &argv[2];
-                let command = argv[3..].join(" ");
+                let command = dsh_types::text::saved_shell_command(&argv[3..]);
                 add_snippet(ctx, name, &command, None, proxy)
             } else {
                 ctx.write_stderr("snippet: invalid arguments").ok();
@@ -121,18 +125,20 @@ Examples:
   snippet add test "cargo test --all"
   snippet run deploy
   snippet list"#;
-    ctx.write_stdout(help).ok();
-    ExitStatus::ExitedWith(0)
+    output_status(ctx, "snippet", ctx.write_stdout(help))
 }
 
 /// List all snippets in a formatted table
 fn list_all_snippets(ctx: &Context, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    let snippets = proxy.list_snippets();
+    let snippets = match proxy.try_list_snippets() {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
 
     if snippets.is_empty() {
-        ctx.write_stdout("No snippets defined. Use 'snippet add <name> <command>' to create one.")
-            .ok();
-        return ExitStatus::ExitedWith(0);
+        let result = ctx
+            .write_stdout("No snippets defined. Use 'snippet add <name> <command>' to create one.");
+        return output_status(ctx, "snippet", result);
     }
 
     let entries: Vec<SnippetEntry> = snippets
@@ -146,22 +152,22 @@ fn list_all_snippets(ctx: &Context, proxy: &mut dyn ShellProxy) -> ExitStatus {
         .collect();
 
     let table = Table::new(entries).to_string();
-    ctx.write_stdout(&table).ok();
-    ExitStatus::ExitedWith(0)
+    output_status(ctx, "snippet", ctx.write_stdout(&table))
 }
 
 /// Show a specific snippet's details
 fn show_specific_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if let Some(snippet) = proxy.get_snippet(name) {
-        ctx.write_stdout(&format!("Name: {}", snippet.name)).ok();
-        ctx.write_stdout(&format!("Command: {}", snippet.command))
-            .ok();
+    let entry = match proxy.try_get_snippet(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if let Some(snippet) = entry {
+        let mut details = format!("Name: {}\nCommand: {}", snippet.name, snippet.command);
         if let Some(desc) = snippet.description {
-            ctx.write_stdout(&format!("Description: {}", desc)).ok();
+            details.push_str(&format!("\nDescription: {desc}"));
         }
-        ctx.write_stdout(&format!("Uses: {}", snippet.use_count))
-            .ok();
-        ExitStatus::ExitedWith(0)
+        details.push_str(&format!("\nUses: {}", snippet.use_count));
+        output_status(ctx, "snippet", ctx.write_stdout(&details))
     } else {
         ctx.write_stderr(&format!("snippet: no snippet named '{name}'"))
             .ok();
@@ -190,7 +196,11 @@ fn add_snippet(
     }
 
     // Check if snippet already exists
-    if proxy.get_snippet(name).is_some() {
+    let entry = match proxy.try_get_snippet(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if entry.is_some() {
         ctx.write_stderr(&format!(
             "snippet: snippet '{name}' already exists. Use 'snippet edit {name}' to modify it."
         ))
@@ -214,7 +224,11 @@ fn add_snippet(
 
 /// Remove a snippet
 fn remove_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if proxy.remove_snippet(name) {
+    let removed = match proxy.try_remove_snippet(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if removed {
         ctx.write_stdout(&format!("✓ Removed snippet: {name}")).ok();
         ExitStatus::ExitedWith(0)
     } else {
@@ -226,7 +240,11 @@ fn remove_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> Exit
 
 /// Run a snippet
 fn run_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if let Some(snippet) = proxy.get_snippet(name) {
+    let entry = match proxy.try_get_snippet(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if let Some(snippet) = entry {
         // Record usage
         proxy.record_snippet_use(name);
 
@@ -234,7 +252,7 @@ fn run_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitSta
         ctx.write_stdout(&format!("▶ Running: {}", snippet.command))
             .ok();
         match crate::dispatch_shell_command(ctx, proxy, snippet.command) {
-            Ok(_) => ExitStatus::ExitedWith(0),
+            Ok(status) => status,
             Err(e) => {
                 ctx.write_stderr(&format!("snippet: execution failed: {e}"))
                     .ok();
@@ -250,17 +268,21 @@ fn run_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitSta
 
 /// Edit a snippet in external editor
 fn edit_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitStatus {
-    if let Some(snippet) = proxy.get_snippet(name) {
+    let entry = match proxy.try_get_snippet(name) {
+        Ok(value) => value,
+        Err(error) => return database_error(ctx, error),
+    };
+    if let Some(snippet) = entry {
         // Open the command in external editor
         match proxy.open_editor(&snippet.command, "sh") {
             Ok(new_command) => {
-                let new_command = new_command.trim();
-                if new_command.is_empty() {
+                // Whitespace can be shell data, including a final escaped space.
+                if new_command.trim().is_empty() {
                     ctx.write_stderr("snippet: command cannot be empty").ok();
                     return ExitStatus::ExitedWith(1);
                 }
                 if new_command != snippet.command {
-                    if proxy.update_snippet(name, new_command, snippet.description.as_deref()) {
+                    if proxy.update_snippet(name, &new_command, snippet.description.as_deref()) {
                         ctx.write_stdout(&format!("✓ Updated snippet: {name}")).ok();
                     } else {
                         ctx.write_stderr(&format!("snippet: failed to update snippet '{name}'"))
@@ -283,6 +305,11 @@ fn edit_snippet(ctx: &Context, name: &str, proxy: &mut dyn ShellProxy) -> ExitSt
             .ok();
         ExitStatus::ExitedWith(1)
     }
+}
+
+fn database_error(ctx: &Context, error: anyhow::Error) -> ExitStatus {
+    let _ = ctx.write_stderr(&format!("snippet: cannot access database: {error}"));
+    ExitStatus::ExitedWith(1)
 }
 
 #[cfg(test)]
@@ -331,6 +358,32 @@ mod tests {
     }
 
     #[test]
+    fn edit_preserves_shell_whitespace_and_rejects_blank_or_failed_edits() {
+        let pid = nix::unistd::getpid();
+        let ctx = Context::new_safe(pid, pid, false);
+        let original = "  echo value\\ ";
+        let edited = "\techo changed\\ \n\n";
+        let mut proxy = TestShellProxy::default();
+        proxy.add_snippet("test".into(), original.into(), Some("description".into()));
+
+        for (response, status, expected) in [
+            (Some(original), 0, original),
+            (Some(edited), 0, edited),
+            (Some("  \n\t"), 1, edited),
+            (None, 1, edited),
+        ] {
+            proxy.open_editor_response = response.map(str::to_owned);
+            assert_eq!(
+                edit_snippet(&ctx, "test", &mut proxy),
+                ExitStatus::ExitedWith(status)
+            );
+            let saved = proxy.get_snippet("test").unwrap();
+            assert_eq!(saved.command, expected);
+            assert_eq!(saved.description.as_deref(), Some("description"));
+        }
+    }
+
+    #[test]
     fn test_run_snippet_dispatches_shell_command_without_duplicate_sh() {
         use nix::unistd::getpid;
         let mut proxy = TestShellProxy {
@@ -348,7 +401,7 @@ mod tests {
         assert_eq!(
             proxy.dispatched,
             vec![(
-                "sh".to_string(),
+                "/bin/sh".to_string(),
                 vec!["-c".to_string(), "echo hello".to_string()]
             )]
         );

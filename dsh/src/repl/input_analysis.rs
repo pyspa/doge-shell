@@ -7,115 +7,53 @@ use crate::terminal::renderer::TerminalRenderer;
 use anyhow::Result;
 use pest::Parser;
 
-/// Result of input analysis, containing syntax highlighting and completion info
-#[derive(Clone)]
+/// Syntax highlighting and execution status for the editable input.
 pub(crate) struct InputAnalysis {
-    pub(crate) completion_full: Option<String>,
-    pub(crate) completion: Option<String>,
     pub(crate) color_ranges: Option<Vec<(usize, usize, ColorType)>>,
     pub(crate) can_execute: bool,
 }
 
-/// Cached redraw only needs completion metadata; color ranges already live on
-/// `Input` until the input text changes.
-pub(crate) struct CachedInputAnalysis {
-    pub(crate) completion_full: Option<String>,
-    pub(crate) completion: Option<String>,
-}
-
-/// Analyze shell input for syntax highlighting and inline completion.
-///
-/// This function parses the input via the Pest grammar, determines completion
-/// candidates (command name or argument/path), and computes color ranges for
-/// syntax highlighting.
-pub(crate) fn analyze_input(
-    repl: &Repl<'_>,
-    input: &str,
-    mut completion: Option<String>,
-) -> InputAnalysis {
-    // Skip syntax highlighting for AI commands (starting with !)
-    if input.starts_with('!') || crate::ai_task_input::classify(input).is_some() {
+pub(crate) fn analyze_input(repl: &Repl<'_>, input: &str) -> InputAnalysis {
+    if crate::ai_task_input::chat_prompt(input).is_some() {
         return InputAnalysis {
-            completion_full: None,
-            completion: None,
             color_ranges: None,
             can_execute: true,
         };
     }
 
-    let filesystem = completion
-        .is_none()
-        .then(|| {
-            let current_dir = repl.terminal_ui.prompt.read().current_path().to_path_buf();
-            repl.completion_ui
-                .integrated_completion
-                .filesystem_context_for_input(input, repl.input.cursor(), &current_dir)
-        })
-        .flatten();
+    if let Some(words) = completion_lib::command_segment::plain_word_ranges(input) {
+        let tokens = words
+            .enumerate()
+            .map(|(index, range)| parser::HighlightToken {
+                start: range.start,
+                end: range.end,
+                kind: if index == 0 {
+                    parser::HighlightKind::Command
+                } else {
+                    parser::HighlightKind::Argument
+                },
+            })
+            .collect();
+        let (mut ranges, can_execute) = super::render::highlight_result_to_ranges(
+            repl,
+            parser::HighlightResult {
+                tokens,
+                error: None,
+            },
+            input,
+        );
+        apply_cached_path_highlighting(input, &mut ranges);
+        return InputAnalysis {
+            color_ranges: Some(ranges),
+            can_execute,
+        };
+    }
+    analyze_with_grammar(repl, input)
+}
 
+fn analyze_with_grammar(repl: &Repl<'_>, input: &str) -> InputAnalysis {
     match ShellParser::parse(Rule::commands, input) {
         Ok(pairs) => {
-            // 1. Get words for completion check
-            let words = repl.input.get_words_from_pairs(pairs.clone());
-            let mut completion_full = None;
-
-            for (ref rule, ref span, current) in words {
-                let word = span.as_str();
-                if word.is_empty() {
-                    continue;
-                }
-
-                match rule {
-                    Rule::argv0
-                        // Completion logic for command names
-                        if current && completion.is_none() => {
-                            if let Some(file) = repl.shell.environment.read().search_prefix(word) {
-                                if file.len() >= input.len() && file.starts_with(input) {
-                                    completion = Some(file[input.len()..].to_string());
-                                }
-                                completion_full = Some(file);
-                                break;
-                            } else if let Some(filesystem) = filesystem.as_ref()
-                                && let Some(path_completion) =
-                                super::completion::complete_path_for_span(
-                                    input,
-                                    span.start(),
-                                    span.end(),
-                                    true,
-                                    filesystem,
-                                )
-                            {
-                                completion = Some(path_completion.suffix);
-                                completion_full = Some(path_completion.full);
-                                break;
-                            }
-                        }
-                    Rule::args => {
-                        // Completion logic for arguments
-                        if current
-                            && completion.is_none()
-                            && let Some(filesystem) = filesystem.as_ref()
-                            && let Some(path_completion) =
-                                super::completion::complete_path_for_span(
-                                    input,
-                                    span.start(),
-                                    span.end(),
-                                    false,
-                                    filesystem,
-                                )
-                        {
-                            completion = Some(path_completion.suffix);
-                            completion_full = Some(path_completion.full);
-                            break;
-                        }
-                    }
-                    _ => {
-                        // For other rule types, leave them with default color
-                    }
-                }
-            }
-
-            // 2. Compute color ranges using the same pairs
             let consumed = pairs.clone().next().map(|pair| pair.as_span().end());
             let (mut color_ranges, can_execute) =
                 repl.compute_color_ranges_from_pairs(pairs, input);
@@ -125,8 +63,6 @@ pub(crate) fn analyze_input(
             append_unparsed_tail_highlighting(input, consumed, &mut color_ranges);
 
             InputAnalysis {
-                completion_full,
-                completion,
                 color_ranges: Some(color_ranges),
                 can_execute,
             }
@@ -136,8 +72,6 @@ pub(crate) fn analyze_input(
             // empty plan, so there is nothing to mark as an error either.
             if input.trim().is_empty() {
                 return InputAnalysis {
-                    completion_full: None,
-                    completion: None,
                     color_ranges: Some(Vec::new()),
                     can_execute: false,
                 };
@@ -150,8 +84,6 @@ pub(crate) fn analyze_input(
                 ranges.push((token.start, token.end, ColorType::Error));
             }
             InputAnalysis {
-                completion_full: None,
-                completion: None,
                 color_ranges: Some(ranges),
                 can_execute: false,
             }
@@ -160,10 +92,9 @@ pub(crate) fn analyze_input(
 }
 
 fn apply_cached_path_highlighting(input: &str, color_ranges: &mut [(usize, usize, ColorType)]) {
+    let paths = completion_lib::path::HighlightPaths::default();
     for (start, end, kind) in color_ranges.iter_mut() {
-        if is_path_like_argument_color(*kind)
-            && completion_lib::is_path_cached_for_shell_token(&input[*start..*end])
-        {
+        if is_path_like_argument_color(*kind) && paths.contains(&input[*start..*end]) {
             *kind = ColorType::ValidPath;
         }
     }
@@ -330,6 +261,27 @@ mod tests {
         Repl::new(shell)
     }
 
+    #[tokio::test]
+    async fn literal_highlighting_agrees_with_the_execution_grammar() {
+        let mut shell = Shell::new(Environment::new_synthetic());
+        let repl = new_repl(&mut shell);
+        for input in [
+            "",
+            "  ",
+            "echo",
+            " echo  a -n  ",
+            "git status --short",
+            "cd ../a-b/c_2",
+            "12\t3 ./a  0",
+            "/bin/echo --",
+        ] {
+            let actual = analyze_input(&repl, input);
+            let expected = analyze_with_grammar(&repl, input);
+            assert_eq!(actual.color_ranges, expected.color_ranges, "{input:?}");
+            assert_eq!(actual.can_execute, expected.can_execute, "{input:?}");
+        }
+    }
+
     fn cache_spaced_file() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let spaced = dir.path().join("dir with space");
@@ -411,10 +363,8 @@ mod tests {
         let expected = format!("ls {}/dir\\ with\\ space/foo.txt", dir.path().display());
         repl.input.reset(input.clone());
 
-        let analysis = analyze_input(&repl, &input, None);
-
-        assert_eq!(analysis.completion_full.as_deref(), Some(expected.as_str()));
-        assert_eq!(analysis.completion.as_deref(), Some("o.txt"));
+        repl.print_input(&mut Vec::new(), false, true);
+        assert_eq!(repl.input.completion.as_deref(), Some(expected.as_str()));
     }
 
     #[tokio::test]
@@ -432,10 +382,8 @@ mod tests {
         let expected = format!("{}/dir\\ with\\ space/foodir/", dir.path().display());
         repl.input.reset(input.clone());
 
-        let analysis = analyze_input(&repl, &input, None);
-
-        assert_eq!(analysis.completion_full.as_deref(), Some(expected.as_str()));
-        assert_eq!(analysis.completion.as_deref(), Some("odir/"));
+        repl.print_input(&mut Vec::new(), false, true);
+        assert_eq!(repl.input.completion.as_deref(), Some(expected.as_str()));
     }
 
     #[tokio::test]
@@ -449,7 +397,7 @@ mod tests {
         let input = format!("ls {raw}");
         repl.input.reset(input.clone());
 
-        let analysis = analyze_input(&repl, &input, None);
+        let analysis = analyze_input(&repl, &input);
         let range = range_with_text(&analysis, &input, &raw).unwrap();
 
         assert!(matches!(range.2, ColorType::ValidPath));
@@ -466,7 +414,7 @@ mod tests {
         let input = format!("ls {raw}");
         repl.input.reset(input.clone());
 
-        let analysis = analyze_input(&repl, &input, None);
+        let analysis = analyze_input(&repl, &input);
         let range = range_with_text(&analysis, &input, &raw).unwrap();
 
         assert!(matches!(range.2, ColorType::ValidPath));
@@ -484,7 +432,7 @@ mod tests {
         repl.input.reset(input.clone());
 
         assert!(completion_lib::is_path_cached_for_shell_token(&raw));
-        let analysis = analyze_input(&repl, &input, None);
+        let analysis = analyze_input(&repl, &input);
         let range = range_with_text(&analysis, &input, &raw).unwrap();
 
         assert!(matches!(range.2, ColorType::ValidPath));
@@ -500,7 +448,7 @@ mod tests {
         let input = format!("ls {raw}");
         repl.input.reset(input.clone());
 
-        let analysis = analyze_input(&repl, &input, None);
+        let analysis = analyze_input(&repl, &input);
         let range = range_with_text(&analysis, &input, raw).unwrap();
 
         assert!(matches!(range.2, ColorType::Argument));

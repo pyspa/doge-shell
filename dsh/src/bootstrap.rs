@@ -5,6 +5,18 @@ use anyhow::Result;
 use std::sync::Arc;
 use tracing::debug;
 
+/// Keep the multi-thread scheduler (including its blocking pool) for jobs
+/// and helpers, but avoid starting a worker per CPU for short-lived scripts.
+pub(crate) fn build_runtime(interactive_input: bool) -> std::io::Result<tokio::runtime::Runtime> {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    // Let Tokio handle explicit settings, including its usual validation.
+    if !interactive_input && std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        let available = std::thread::available_parallelism().map_or(1, usize::from);
+        builder.worker_threads(available.min(4));
+    }
+    builder.enable_all().build()
+}
+
 /// Owns work that is useful only while an interactive shell is alive.
 ///
 /// Short-lived filesystem loader threads are joined when they have already
@@ -142,13 +154,11 @@ pub fn setup_panic_handler() {
         tracing::error!("PANIC OCCURRED: {payload} at {location}");
 
         // 3. Also output to stderr (maintain default behavior)
-        eprintln!("\n=== doge-shell PANIC ===");
-        eprintln!("Message: {payload}");
-        eprintln!("Location: {location}");
-        eprintln!("Thread: {thread_name}");
-        eprintln!("Timestamp: {timestamp}");
-        eprintln!("See log files in state directory for detailed information");
-        eprintln!("========================\n");
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "\n=== doge-shell PANIC ===\nMessage: {payload}\nLocation: {location}\nThread: {thread_name}\nTimestamp: {timestamp}\nSee log files in state directory for detailed information\n========================\n"
+        );
     }));
 }
 
@@ -210,6 +220,46 @@ mod tests {
     use std::fs;
     use std::thread;
     use std::time::Duration;
+
+    #[test]
+    fn runtime_limits_only_implicit_noninteractive_workers() {
+        // Tokio reads the process environment when building the runtime.
+        // Isolate the override from other concurrently running tests.
+        const PROBE: &str = "DOGESH_TEST_RUNTIME_WORKERS";
+        if let Some(mode) = std::env::var_os(PROBE) {
+            let available = thread::available_parallelism().map_or(1, usize::from);
+            let expected = if mode == "override" {
+                6
+            } else if mode == "interactive" {
+                available
+            } else {
+                available.min(4)
+            };
+            let runtime = build_runtime(mode == "interactive").unwrap();
+            assert_eq!(runtime.metrics().num_workers(), expected);
+            assert_eq!(
+                runtime.handle().runtime_flavor(),
+                tokio::runtime::RuntimeFlavor::MultiThread
+            );
+            return;
+        }
+
+        for mode in ["script", "interactive", "override"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "bootstrap::tests::runtime_limits_only_implicit_noninteractive_workers",
+                ])
+                .env(PROBE, mode)
+                .env_remove("TOKIO_WORKER_THREADS");
+            if mode == "override" {
+                child.env("TOKIO_WORKER_THREADS", "6");
+            }
+            let result = child.output().unwrap();
+            assert!(result.status.success(), "{mode}: {result:?}");
+        }
+    }
 
     #[test]
     fn startup_background_tasks_do_not_wait_for_running_loader_threads() {

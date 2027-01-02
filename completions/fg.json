@@ -5,6 +5,7 @@
   "arguments": [
     {
       "name": "job",
+      "stop_after": true,
       "description": "Job specification",
       "required": false,
       "type": { "type": "Dynamic", "data": { "provider": "shell.job" } }

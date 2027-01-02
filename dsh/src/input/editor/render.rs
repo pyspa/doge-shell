@@ -12,6 +12,13 @@ impl Input {
     /// line, the hint and the cursor restore into one buffer so the terminal sees
     /// a single atomic frame; flushing mid-way would split it across writes.
     pub fn print<W: Write>(&self, out: &mut W, ghost_suffix: Option<&str>) {
+        self.print_with_suffix(
+            out,
+            ghost_suffix.map(|text| (text, self.config.ghost_color)),
+        );
+    }
+
+    pub(crate) fn print_with_suffix(&self, out: &mut impl Write, suffix: Option<(&str, Color)>) {
         if let Some(color_ranges) = &self.color_ranges {
             // Write colored segments directly to reduce allocation
             self.write_colored_ranges_to(out, color_ranges).ok();
@@ -25,14 +32,8 @@ impl Input {
             }
         }
 
-        if let Some(suffix) = ghost_suffix.filter(|s| !s.is_empty()) {
-            for (i, line) in suffix.split('\n').enumerate() {
-                if i > 0 {
-                    out.write_all(b"\r\n").ok();
-                }
-                out.write_fmt(format_args!("{}", line.with(self.config.ghost_color)))
-                    .ok();
-            }
+        if let Some((text, color)) = suffix {
+            write_suffix(out, text, color);
         }
     }
 
@@ -49,7 +50,27 @@ impl Input {
         let mut last_end = 0;
 
         // color_ranges is already sorted by start position in compute_color_ranges
-        for &(start, end, color_type) in color_ranges {
+        let mut ranges = color_ranges.iter().copied().peekable();
+        while let Some((start, mut end, color_type)) = ranges.next() {
+            if start < last_end || start >= end || input_str.get(start..end).is_none() {
+                continue;
+            }
+            // Plain spaces have no foreground ink. Keep one ANSI run across
+            // adjacent arguments, never across a newline or a history match.
+            while color_type == ColorType::Argument
+                && let Some(&(next, stop, ColorType::Argument)) = ranges.peek()
+                && next < stop
+                && input_str.get(next..stop).is_some()
+                && input_str
+                    .get(end..next)
+                    .is_some_and(|gap| gap.bytes().all(|b| b == b' '))
+            {
+                end = stop;
+                ranges.next();
+            }
+            let Some(colored_text) = input_str.get(start..end) else {
+                continue;
+            };
             // Add any uncolored text before this range
             if start > last_end {
                 let prefix = &input_str[last_end..start];
@@ -62,7 +83,6 @@ impl Input {
             }
 
             // Add the colored text for this range
-            let colored_text = &input_str[start..end];
             let color = match color_type {
                 ColorType::CommandExists => self.config.command_exists_color,
                 ColorType::CommandNotExists => self.config.command_not_exists_color,
@@ -97,7 +117,7 @@ impl Input {
             }
 
             // Update the last processed position
-            last_end = end.max(last_end);
+            last_end = end;
         }
 
         // Add any remaining uncolored text after the last range
@@ -144,11 +164,7 @@ impl Input {
         let current_byte = self.byte_index();
         let is_end = current_byte == self.input.len();
 
-        out.write_fmt(format_args!(
-            "{}",
-            completion.with(self.config.completion_color)
-        ))
-        .ok();
+        write_suffix(out, &completion, self.config.completion_color);
 
         if !is_end {
             let tmp = &self.input[current_byte..];
@@ -167,4 +183,59 @@ impl Input {
             Some((pre, post))
         }
     }
+}
+
+fn write_suffix(out: &mut impl Write, suffix: &str, color: Color) {
+    for (i, line) in suffix.split('\n').enumerate() {
+        if i > 0 {
+            out.write_all(b"\r\n").ok();
+        }
+        write!(out, "{}", line.with(color)).ok();
+    }
+}
+
+#[test]
+fn stability_color_ranges() {
+    use crossterm::style::Stylize;
+    let mut input = Input::new(InputConfig::default());
+    input.reset("a日🐕".into());
+    let expected = format!(
+        "{}{}",
+        "a".with(input.config.error_color),
+        "日🐕".with(input.config.fg_color)
+    );
+    for invalid in [(0, 1), (0, 4), (4, 1), (2, 4), (1, 3), (9, 10), (4, 4)] {
+        let mut buf = Vec::new();
+        input
+            .write_colored_ranges_to(
+                &mut buf,
+                &[
+                    (0, 1, ColorType::Error),
+                    (invalid.0, invalid.1, ColorType::Argument),
+                ],
+            )
+            .unwrap();
+        assert_eq!(buf, expected.as_bytes());
+    }
+}
+
+#[test]
+fn contiguous_argument_colors_share_one_run_but_keep_line_breaks() {
+    let mut input = Input::new(InputConfig::default());
+    input.reset("ab  cd\nef".into());
+    let mut buf = Vec::new();
+    input
+        .write_colored_ranges_to(
+            &mut buf,
+            &[
+                (0, 2, ColorType::Argument),
+                (4, 6, ColorType::Argument),
+                (7, 9, ColorType::Argument),
+            ],
+        )
+        .unwrap();
+    let rendered = String::from_utf8(buf).unwrap();
+    assert!(rendered.contains("ab  cd"));
+    assert!(rendered.contains("\r\n"));
+    assert!(rendered.contains("ef"));
 }

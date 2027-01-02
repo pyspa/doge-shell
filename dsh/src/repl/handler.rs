@@ -1,10 +1,11 @@
+//! Terminal input dispatch for the REPL, including configured key bindings.
+
 use crate::repl::Repl;
 use crate::repl::key_action::{KeyAction, KeyContext, determine_key_action};
 use crate::repl::keybind::{BoundAction, Resolved};
 use crate::repl::render;
 use crate::repl::state::{ReplControlFlow, ShellEvent};
 use crate::terminal::renderer::TerminalRenderer;
-use crate::utils::editor::open_editor;
 use anyhow::Result;
 use arboard::Clipboard;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -129,7 +130,6 @@ fn placeholders_invalidated_by(action: &KeyAction) -> bool {
             | KeyAction::HistorySearch
             | KeyAction::Undo
             | KeyAction::Redo
-            | KeyAction::OpenEditor
             | KeyAction::OpenBlockBrowser
             | KeyAction::OpenCommandPalette
             | KeyAction::MacroRecord
@@ -152,6 +152,13 @@ pub(crate) async fn handle_key_event(
     repl: &mut Repl<'_>,
     ev: &KeyEvent,
 ) -> Result<ReplControlFlow> {
+    repl.discard_edited_history_draft();
+    let result = dispatch_key_event(repl, ev).await;
+    repl.discard_edited_history_draft();
+    result
+}
+
+async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplControlFlow> {
     repl.completion_ui.path_feedback.clear();
     // DEBUG: Log all key events to trace the issue
     debug!(
@@ -203,17 +210,18 @@ pub(crate) async fn handle_key_event(
     };
 
     // --- KeyAction-based dispatch for simple actions ---
+    repl.sync_input_preferences();
     let ctx = KeyContext {
-        cursor_at_end: repl.input.cursor() == repl.input.len(),
+        cursor_at_end: repl.input.cursor_at_end(),
         input_empty: repl.input.is_empty(),
-        has_suggestion: repl.ai_ui.suggestion_manager.active.is_some()
+        has_suggestion: repl.inline_suggestion_suffix().is_some()
             || (repl.input.is_empty()
                 && repl
                     .ai_ui
                     .auto_fix_suggestion
                     .as_ref()
                     .is_some_and(|fix| fix.has_fix())),
-        has_completion: repl.input.completion.is_some(),
+        has_completion: repl.completion_suffix().is_some(),
         completion_mode: repl.completion_ui.completion.completion_mode(),
         cursor_at_start: repl.input.cursor() == 0,
         next_char: repl.input.char_at(repl.input.cursor()),
@@ -259,6 +267,31 @@ pub(crate) async fn handle_key_event(
 
     // Handle actions
     match action {
+        KeyAction::StashInput => {
+            if repl.input_stash.is_some() || (ctx.input_empty && !ctx.multiline_active) {
+                return Ok(ReplControlFlow::Continue);
+            }
+            // Bring earlier lines back into view on restore, with the same
+            // prefix in every undo/redo snapshot as in the editable buffer.
+            if ctx.multiline_active {
+                repl.input
+                    .prepend_continuation(&repl.state.multiline_buffer);
+                repl.state.multiline_buffer.clear();
+            }
+            repl.input_stash = Some(Box::new(repl.input.take_draft()));
+            reset_completion = true;
+        }
+        KeyAction::RestoreInput => {
+            if !ctx.input_empty || ctx.multiline_active {
+                return Ok(ReplControlFlow::Continue);
+            }
+            let Some(draft) = repl.input_stash.take() else {
+                return Ok(ReplControlFlow::Continue);
+            };
+            repl.input.restore_draft(*draft);
+            repl.restored_input_revision = Some(repl.input.edit_revision());
+            reset_completion = true;
+        }
         KeyAction::InsertLastArgument => {
             reset_completion = input_shortcuts::handle_insert_last_argument(repl);
         }
@@ -319,6 +352,10 @@ pub(crate) async fn handle_key_event(
         KeyAction::AcceptSuggestionFull => {
             reset_completion = completion::handle_accept_suggestion_full(repl);
         }
+        KeyAction::InspectSuggestion => {
+            completion::inspect_suggestion(repl);
+            return Ok(ReplControlFlow::Continue);
+        }
         KeyAction::RotateSuggestionForward => {
             reset_completion = completion::handle_rotate_suggestion_forward(repl);
         }
@@ -338,27 +375,11 @@ pub(crate) async fn handle_key_event(
             return navigation::handle_cursor_word_right(repl, 0).await;
         }
         KeyAction::ExpandAbbreviationAndInsertSpace => {
-            if crate::ai_task_input::classify(repl.input.as_str()).is_none()
-                && let Some(word) = repl.input.get_current_word_for_abbr()
-            {
-                let expansion = {
-                    let environment = repl.shell.environment.read();
-                    super::abbreviation::resolve(
-                        repl.input.as_str(),
-                        repl.input.cursor(),
-                        &word,
-                        &environment.variable_state.abbreviations,
-                        &environment.variable_state.command_abbreviations,
-                    )
-                };
-                if let Some(expansion) = expansion
-                    && repl.input.replace_current_word(&expansion)
-                {
-                    reset_completion = true;
-                }
+            if super::abbreviation::expand(repl, " ") {
+                reset_completion = true;
+            } else {
+                repl.input.insert(' ');
             }
-
-            repl.input.insert(' ');
             if repl
                 .completion_ui
                 .completion
@@ -420,15 +441,9 @@ pub(crate) async fn handle_key_event(
             reset_completion = true;
         }
         KeyAction::TriggerCompletion => match completion::handle_trigger_completion(repl).await? {
-            ReplControlFlow::Continue => {
-                reset_completion = true;
-            }
-            ReplControlFlow::RunInteractive(f) => {
-                return Ok(ReplControlFlow::RunInteractive(f));
-            }
-            control_flow => {
-                return Ok(control_flow);
-            }
+            None => return Ok(ReplControlFlow::Continue),
+            Some(ReplControlFlow::Continue) => reset_completion = true,
+            Some(flow) => return Ok(flow),
         },
         KeyAction::Execute => {
             repl.ai_ui.current_ai_explanation = None;
@@ -437,11 +452,34 @@ pub(crate) async fn handle_key_event(
             return Ok(ReplControlFlow::ExecuteCurrentInput);
         }
         KeyAction::ExecuteBackground => {
-            if crate::ai_task_input::classify(repl.input.as_str()).is_some() {
+            if crate::ai_task_input::classify(&repl.state.logical_input(repl.input.as_str()))
+                .is_some()
+            {
                 return Ok(ReplControlFlow::ExecuteCurrentInput);
             }
             execution::handle_execute_background(repl).await?;
             return Ok(ReplControlFlow::Continue);
+        }
+        KeyAction::Resume => {
+            let targets = crate::proxy::resume::targets(repl.shell);
+            return Ok(ReplControlFlow::RunInteractive(Box::new(move || {
+                Ok(crate::proxy::resume::select(targets?, "")?.map(|target| {
+                    crate::repl::state::InteractiveAction::ChangeDirectory {
+                        path: target.cwd,
+                        draft: Some(target.command),
+                    }
+                }))
+            })));
+        }
+        KeyAction::Pick(source) => return pick::handle(repl, source),
+        KeyAction::ChangeToFileDirectory => {
+            use dsh_builtin::shell_capabilities::ProcessEnvironmentCapability;
+            let runtime = repl.shell.command_runtime_snapshot();
+            return Ok(ReplControlFlow::RunInteractive(Box::new(move || {
+                Ok(dsh_builtin::cdf::pick_parent(&runtime?, "")?.map(|path| {
+                    crate::repl::state::InteractiveAction::ChangeDirectory { path, draft: None }
+                }))
+            })));
         }
         KeyAction::OpenCommandPalette => {
             return Ok(ReplControlFlow::OpenCommandPalette);
@@ -464,54 +502,9 @@ pub(crate) async fn handle_key_event(
                 && let Ok(content) = clipboard.get_text()
             {
                 editing::handle_paste_event(repl, &content).await?;
-                // repl.input.insert_str(&content); // handle_paste_event does this + normalize
-                // repl.completion_ui.completion.clear(); // handled in handle_paste_event?
-                // handle_paste_event calls replace, but logic says safe paste.
-                // editing::handle_paste_event implements safe paste.
             }
         }
-        KeyAction::OpenEditor => {
-            // vim/emacs paint the whole screen; hand it over intact.
-            let _status_pause = crate::repl::status_line::StatusLinePause::new(
-                repl.terminal_ui.status_line.clone(),
-            );
-            // Logical VISUAL/EDITOR plus the runtime snapshot: the editor
-            // resolves through the shell PATH and inherits exactly the
-            // exported environment, never the process-global one.
-            let (snapshot, visual, editor) = {
-                let env = repl.shell.environment.read();
-                let current_dir =
-                    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-                (
-                    env.command_runtime_snapshot(current_dir),
-                    env.get_var("VISUAL"),
-                    env.get_var("EDITOR"),
-                )
-            };
-            match open_editor(
-                &snapshot,
-                visual.as_deref(),
-                editor.as_deref(),
-                repl.input.as_str(),
-                "sh",
-            ) {
-                Ok(content) => {
-                    repl.input.reset(content);
-                    repl.ai_ui.last_input_change_time = std::time::Instant::now();
-                    repl.ai_ui.current_ai_explanation = None;
-
-                    let mut renderer = TerminalRenderer::new();
-                    repl.print_prompt(&mut renderer);
-                    repl.print_input(&mut renderer, true, true);
-                    renderer.flush()?;
-                    return Ok(ReplControlFlow::Continue);
-                }
-                Err(e) => {
-                    warn!("Failed to open editor: {}", e);
-                    return Ok(ReplControlFlow::Continue);
-                }
-            }
-        }
+        KeyAction::OpenEditor => return Ok(editing::open_command_editor(repl)),
         KeyAction::ToggleSudo => {
             if repl.terminal_ui.esc_state.on_pressed() {
                 repl.toggle_sudo().await?;
@@ -527,6 +520,13 @@ pub(crate) async fn handle_key_event(
         }
     }
 
+    let switched_draft = matches!(action, KeyAction::StashInput | KeyAction::RestoreInput);
+    if switched_draft {
+        repl.state.placeholders = None;
+        repl.stop_history_mode();
+        completion::handle_cancel_completion(repl);
+    }
+
     // Re-anchor the snippet stops against whatever the action did to the
     // buffer. Measuring the length change is enough for insert/delete edits;
     // the actions that rewrite the line arbitrarily were dropped above.
@@ -534,11 +534,15 @@ pub(crate) async fn handle_key_event(
         && let Some(state) = repl.state.placeholders.as_mut()
         && !matches!(
             action,
-            KeyAction::NextPlaceholder | KeyAction::PrevPlaceholder
+            KeyAction::NextPlaceholder | KeyAction::PrevPlaceholder | KeyAction::Paste
         )
     {
         let delta = repl.input.len() as isize - len_before as isize;
-        state.adjust(cursor_before, delta);
+        // An insert happens at the old cursor, but a backward delete
+        // (Backspace, Ctrl+W, Ctrl+U) removes text before it and leaves the
+        // cursor at the start of what it removed: the earlier one is the edit
+        // point either way.
+        state.adjust(cursor_before.min(repl.input.cursor()), delta);
     }
 
     // Determine if input was likely modified by the action.
@@ -546,7 +550,9 @@ pub(crate) async fn handle_key_event(
     // will be requested after the next idle period.
     if matches!(
         action,
-        KeyAction::InsertChar(_)
+        KeyAction::StashInput
+            | KeyAction::RestoreInput
+            | KeyAction::InsertChar(_)
             | KeyAction::Backspace
             | KeyAction::DeleteCharForward
             | KeyAction::DeleteWordBackward
@@ -586,7 +592,12 @@ pub(crate) async fn handle_key_event(
 
     if redraw {
         let mut renderer = TerminalRenderer::new();
-        repl.print_input(&mut renderer, reset_completion, true);
+        let continuation_active = !repl.state.multiline_buffer.is_empty();
+        if ctx.multiline_active != continuation_active {
+            render::erase_prompt(repl, &mut renderer);
+            render::redraw_prompt(repl, &mut renderer);
+        }
+        repl.print_input(&mut renderer, reset_completion, !switched_draft);
         renderer.flush().ok();
     }
     // Note: For cursor-only movements (redraw=false), cursor positioning

@@ -114,10 +114,6 @@ pub(super) const DYNAMIC_PROVIDER_SPECS: &[DynamicProviderSpec] = &[
         command: "nmcli",
         collect: collect_nmcli_dynamic_candidates,
     },
-    DynamicProviderSpec {
-        command: "pacman",
-        collect: collect_pacman_dynamic_candidates,
-    },
     // AUR helpers take the same operation flags and share the pacman package
     // provider in their JSON definitions, so they need the same bundled-flag
     // handling (`yay -Rns`, `paru -Syu`).
@@ -291,9 +287,12 @@ pub(super) fn collect_git_dynamic_candidates(
     parsed: &ParsedCommandLine,
     cache_policy: CachePolicy,
 ) -> Vec<EnhancedCandidate> {
-    engine
-        .dynamic
-        .collect_git_candidates(parsed, request.current_dir, cache_policy)
+    engine.dynamic.collect_git_candidates(
+        parsed,
+        request.current_dir,
+        cache_policy,
+        request.git_target,
+    )
 }
 
 pub(super) fn collect_docker_dynamic_candidates(
@@ -324,6 +323,17 @@ pub(super) fn collect_cargo_dynamic_candidates(
     parsed: &ParsedCommandLine,
     cache_policy: CachePolicy,
 ) -> Vec<EnhancedCandidate> {
+    // Keep the legacy fallback for options without a declared type.
+    if parsed
+        .subcommand_path
+        .first()
+        .is_some_and(|sub| sub == "uninstall")
+        || engine
+            .argument_type_for_completion_context(parsed)
+            .is_some()
+    {
+        return Vec::new();
+    }
     engine
         .dynamic
         .collect_cargo_candidates(parsed, request.current_dir, cache_policy)

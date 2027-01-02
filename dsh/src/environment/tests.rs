@@ -225,6 +225,32 @@ fn failed_chdir_preserves_previous_directory_and_navigation_state() {
 }
 
 #[test]
+fn leaving_a_non_utf8_directory_never_saves_a_lossy_oldpwd() {
+    use dsh_builtin::ShellProxy;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let _lock = crate::test_env_lock();
+    let root = tempfile::tempdir().unwrap();
+    let start = root.path().join(OsStr::from_bytes(b"start\xff"));
+    if let Err(err) = std::fs::create_dir(&start) {
+        assert!(
+            matches!(err.raw_os_error(), Some(libc::EILSEQ | libc::EINVAL)),
+            "{err}"
+        );
+        return;
+    }
+    let environment = Environment::new();
+    environment
+        .write()
+        .set_shell_var("OLDPWD".into(), "stale".into());
+    let mut shell = crate::shell::Shell::new(environment.clone());
+    let _cwd = CwdGuard::enter(&start);
+    shell.changepwd(root.path().to_str().unwrap()).unwrap();
+    assert_eq!(environment.read().get_var("OLDPWD"), None);
+}
+
+#[test]
 fn failed_chdir_does_not_create_oldpwd() {
     use dsh_builtin::ShellProxy;
     let _lock = crate::test_env_lock();
@@ -409,6 +435,55 @@ fn relative_path_entries_disable_persistent_command_cache() {
     let _cwd = CwdGuard::enter(work.path());
     assert_eq!(env.read().lookup("foo"), Some("bin/foo".to_string()));
     assert!(env.read().completion_state.command_cache.read().is_empty());
+}
+
+#[test]
+fn lookup_promotes_a_new_earlier_executable_over_a_live_cache_hit() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = ["first", "middle", "last"].map(|name| root.path().join(name));
+    for dir in &dirs {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let env = env_with_paths(dirs.iter().map(|dir| dir.display().to_string()).collect());
+    let env = env.read();
+    let name = "dsh-path-choice";
+    for dir in dirs.iter().rev() {
+        let installed = write_mode_file(dir, name, 0o755);
+        let expected = installed.to_str().unwrap().to_owned();
+        assert_eq!(env.lookup(name).as_ref(), Some(&expected));
+        assert_eq!(
+            env.completion_state.command_cache.read().get(name),
+            Some(&expected)
+        );
+    }
+    for dir in dirs {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    assert_eq!(env.lookup(name), None);
+    assert!(!env.completion_state.command_cache.read().contains_key(name));
+}
+
+#[test]
+fn lookup_does_not_confuse_a_too_long_path_with_the_cached_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let preferred = root.path().join("preferred");
+    let fallback = root.path().join("fallback");
+    std::fs::create_dir(&preferred).unwrap();
+    std::fs::create_dir(&fallback).unwrap();
+    let name = "dsh-path-choice";
+    let last = write_mode_file(&fallback, name, 0o755);
+    // Path equality collapses repeated separators, but the OS rejects the
+    // overlong spelling before resolving the same directory.
+    let too_long = format!("{}{}", "/".repeat(8192), fallback.display());
+    assert_eq!(Path::new(&too_long), fallback);
+    let env = env_with_paths(vec![
+        too_long,
+        preferred.display().to_string(),
+        fallback.display().to_string(),
+    ]);
+    assert_eq!(env.read().lookup(name).as_deref(), last.to_str());
+    let earlier = write_mode_file(&preferred, name, 0o755);
+    assert_eq!(env.read().lookup(name).as_deref(), earlier.to_str());
 }
 
 #[test]
@@ -1790,4 +1865,32 @@ fn opencode_model_and_key_changes_refresh_the_shared_ai_client() {
         env.read().integration_state.chat_model.read().as_deref(),
         Some("generic-model")
     );
+}
+
+#[test]
+fn ghost_prefix_uses_request_cwd_for_relative_and_empty_path_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for executable in [
+        bin.join("prefix"),
+        bin.join("prefix-bin"),
+        root.path().join("prefix"),
+        root.path().join("prefix-cwd"),
+    ] {
+        std::fs::write(&executable, "").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let environment = Environment::new_synthetic();
+    for (entry, expected) in [("bin", "prefix-bin"), ("", "prefix-cwd")] {
+        environment.write().variable_state.paths = vec![entry.into()];
+        assert_eq!(
+            environment
+                .read()
+                .search_prefix_extension("prefix", root.path(), |_| true)
+                .as_deref(),
+            Some(expected)
+        );
+    }
 }

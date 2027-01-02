@@ -18,6 +18,13 @@ fn stdout_of(script: &str) -> String {
     String::from_utf8_lossy(&output.stdout).to_string()
 }
 
+/// Leave the completed status for the command under test to consume.
+fn stdout_after_exit(background: &str, check: &str) -> String {
+    stdout_of(&format!(
+        "{background} & pid=$!; sh tests/common/await-exit.sh $pid || exit 2; {check}"
+    ))
+}
+
 fn last_line_value(stdout: &str, prefix: &str) -> String {
     stdout
         .lines()
@@ -75,9 +82,7 @@ fn wait_returns_each_saved_status() {
 
 #[test]
 fn wait_finds_already_completed_child() {
-    // The sleep lets the helper finish first: `wait` must serve the
-    // retained ledger status, not require a still-running child.
-    let stdout = stdout_of("false & pid=$!; sleep 1; wait $pid; echo STATUS:$?");
+    let stdout = stdout_after_exit("false", "wait $pid; echo STATUS:$?");
     assert!(
         stdout.contains("STATUS:1"),
         "completed status retained: {stdout:?}"
@@ -100,7 +105,7 @@ fn wait_blocks_for_active_child() {
 
 #[test]
 fn wait_survives_jobs_reconciliation() {
-    let stdout = stdout_of("false & pid=$!; sleep 1; jobs; wait $pid; echo STATUS:$?");
+    let stdout = stdout_after_exit("false", "jobs; wait $pid; echo STATUS:$?");
     assert!(
         stdout.contains("there are no jobs"),
         "jobs must have reconciled the table: {stdout:?}"
@@ -122,8 +127,10 @@ fn wait_unknown_pid_reports_127() {
 
 #[test]
 fn wait_consumes_status_once() {
-    let stdout =
-        stdout_of("false & pid=$!; sleep 1; wait $pid; echo FIRST:$?; wait $pid; echo SECOND:$?");
+    let stdout = stdout_after_exit(
+        "false",
+        "wait $pid; echo FIRST:$?; wait $pid; echo SECOND:$?",
+    );
     assert!(stdout.contains("FIRST:1"), "first wait reports: {stdout:?}");
     assert!(
         stdout.contains("SECOND:127"),
@@ -142,7 +149,7 @@ fn wait_without_operands_waits_all_and_reports_zero() {
 
 #[test]
 fn wait_without_operands_consumes_all_entries() {
-    let stdout = stdout_of("false & p=$!; sleep 1; wait; wait $p; echo SECOND:$?");
+    let stdout = stdout_after_exit("false", "wait; wait $pid; echo SECOND:$?");
     assert!(
         stdout.contains("SECOND:127"),
         "bare wait must consume every entry: {stdout:?}"
@@ -203,7 +210,7 @@ fn wait_reports_async_list_helper_status() {
 
 #[test]
 fn jobs_reconciliation_keeps_background_output() {
-    let stdout = stdout_of("printf 'BG-MARKER\\n' & sleep 1; jobs");
+    let stdout = stdout_after_exit("printf 'BG-MARKER\\n'", "jobs");
     assert!(
         stdout.contains("BG-MARKER"),
         "background output must survive jobs: {stdout:?}"
@@ -286,7 +293,7 @@ fn wait_bare_decimal_is_pid_not_job_number() {
 
 #[test]
 fn wait_percent_number_survives_jobs_reconciliation() {
-    let stdout = stdout_of("false & sleep 1; jobs; wait %1; echo STATUS:$?");
+    let stdout = stdout_after_exit("false", "jobs; wait %1; echo STATUS:$?");
     assert!(
         stdout.contains("there are no jobs"),
         "jobs must have reconciled the table: {stdout:?}"

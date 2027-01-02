@@ -91,12 +91,13 @@ existing task's roots.
 | `approval` | Pending request details, or `null` |
 | `ok` | Worker result when available; inspect this as well as `state` and output |
 | `error` | Masked supervisor failure reason when available, otherwise `null`; also retained in `output` |
+| `output_truncated` | Whether the task's 256 KiB log buffer has discarded any bytes |
 | `usage` | Elapsed time, parent tool requests, tokens and transferred output |
 | `tokens_reported` | Whether the worker reported token usage; `false` is not a measured zero |
 
-`completed` means the worker finished, not that every requested tool succeeded.
-Inspect `ok` and `chat_task output`; a denied tool or provider error may explain
-an incomplete result.
+`completed` means the worker finished. Its `ok` flag describes the task as a
+whole. An individual command can still have `status: "exited"` with a nonzero
+`exit_code`. Check `chat_task output` for diagnostics.
 
 A pending request might look like this **illustrative excerpt**:
 
@@ -183,7 +184,7 @@ submission to fail rather than silently skipping those checks.
 
 ## Environment, conversation and lifetime
 
-- One interactive shell owns **one active AI task**. `status`, `output` and
+- One interactive shell owns **one active AI task**. `status` and
   `cancel` take no task ID; approval responses require both IDs.
 - Use the same shell throughout. `dogesh -c 'chat_task start ...'` exits its
   parent shell immediately, so it is not a way to keep a task running detached.
@@ -206,9 +207,15 @@ submission to fail rather than silently skipping those checks.
   tokens and 8 MiB of transferred output. Waiting for approval counts toward the
   time budget. Limits are checked at tool/response boundaries; a single provider
   response can exceed the remaining token budget.
-- Output display retains at most a 256 KiB tail, with secret masking before
-  trimming. This is a bounded diagnostic view, not a permanent transcript or a
-  guarantee that every possible secret is recognized.
+- The log retains the newest 256 KiB after secret masking. An exact fill keeps
+  `output_truncated` false. Once any bytes are discarded, it stays true across
+  reads of `status` and `output`. A new task starts with an empty log and a
+  false flag.
+- Escaping control characters can expand the displayed text beyond 256 KiB.
+  In that case `chat_task output` and the menu's `o` action show
+  `[display truncated]` followed by the newest text that fits, including the
+  marker in the limit. This display cut leaves `output_truncated` unchanged.
+  Masking cannot guarantee that every possible secret is recognized.
 
 ## Cancel, collect output and clean up
 
@@ -220,9 +227,29 @@ chat_task output
 
 Cancellation revokes pending approvals, stops this task's command jobs and
 reaps its worker. Previously written files remain; cancel is not rollback.
-Read or copy the result you need before starting the next task: only the most
-recent task is retained, and a new start replaces the previous output/status.
-There is no `chat_task cleanup`, history listing or task daemon. Closing the
+
+## Review completed tasks
+
+```sh
+chat_task history
+chat_task output chat-12345678-1234-1234-1234-123456789abc
+```
+
+Copy a full `task_id` from `history`. The JSON array lists up to ten finished
+tasks newest first, including failures and cancellations. The current task
+appears once its worker and both output readers finish. A terminal notice can
+arrive slightly earlier. Each entry includes `state`, `ok`, `usage`,
+`tokens_reported`, `output_truncated` (log retention) and `display_truncated`
+(display escaping). When `tokens_reported` is false, token usage is unknown.
+
+Without an ID, `output` still shows the current task. With a full ID it shows
+the current or saved masked tail, even while the next `!&` task runs. Partial,
+unknown and evicted IDs fail. A failed start leaves the previous result in
+place. Past IDs cannot authorize or control the active task.
+
+History lives only in the parent shell's memory. Each saved display is at most
+256 KiB. Starting another shell or restarting starts with an empty history.
+There is no `chat_task cleanup` or task daemon. Closing the
 parent shell normally cleans up its worker and owned commands. A host crash or
 SIGKILL cannot run that cleanup and does not guarantee child-process cleanup.
 

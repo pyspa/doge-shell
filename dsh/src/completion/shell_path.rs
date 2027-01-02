@@ -111,13 +111,35 @@ pub(crate) fn format_path_for_token(path: &str, raw_token: &str) -> String {
     }
 }
 
+/// A trailing backslash needs double quotes in doge's grammar. Such a
+/// candidate cannot be appended inside an already typed single quote.
+pub(crate) fn preserves_path_quote(raw: &str, candidate: &str) -> bool {
+    !candidate.ends_with('\\') || !matches!(detect_style(raw), ShellPathStyle::SingleQuoted { .. })
+}
+
 pub fn format_candidates_for_token(
     candidates: Vec<Candidate>,
     raw_token: Option<&str>,
 ) -> Vec<Candidate> {
+    format_token_candidates(candidates, raw_token.unwrap_or_default(), false)
+}
+
+pub(super) fn prepare_tab_candidates_for_token(
+    candidates: Vec<Candidate>,
+    raw_token: Option<&str>,
+) -> Vec<Candidate> {
+    format_token_candidates(candidates, raw_token.unwrap_or_default(), true)
+}
+
+fn format_token_candidates(
+    candidates: Vec<Candidate>,
+    raw_token: &str,
+    explicit: bool,
+) -> Vec<Candidate> {
     // An empty token still needs a style so that candidates carrying spaces are
     // escaped when completion starts on a fresh word.
-    let token = ShellPathToken::from_raw(raw_token.unwrap_or_default());
+    let token = ShellPathToken::from_raw(raw_token);
+    let open_quote = explicit.then(|| quote_at_end(raw_token)).flatten();
 
     candidates
         .into_iter()
@@ -130,13 +152,35 @@ pub fn format_candidates_for_token(
             ) {
                 return candidate;
             }
-            let insertion = match &candidate {
-                Candidate::HomePath(candidate) => {
-                    token.encode_home_path(candidate.get_display_name())
+            let insertion = if let Some(quote) = open_quote
+                && let Some(is_dir) = path_kind(&candidate)
+            {
+                let mut path = candidate.get_display_name().to_string();
+                if is_dir && !path.ends_with('/') {
+                    path.push('/');
                 }
-                Candidate::ShellSyntax { kind, text, .. } => token.encode_syntax(text, *kind),
-                Candidate::Path(path) | Candidate::File { path, .. } => token.encode_path(path),
-                _ => token.encode(candidate.get_display_name()),
+                let mut quoted = token.clone();
+                quoted.style = match quote {
+                    '\'' => ShellPathStyle::SingleQuoted { closed: !is_dir },
+                    _ => ShellPathStyle::DoubleQuoted { closed: !is_dir },
+                };
+                if matches!(candidate, Candidate::HomePath(_))
+                    && raw_token.starts_with("~/")
+                    && let Some(tail) = path.strip_prefix("~/")
+                {
+                    format!("~/{}", quoted.encode(tail))
+                } else {
+                    quoted.encode_path(&path)
+                }
+            } else {
+                match &candidate {
+                    Candidate::HomePath(candidate) => {
+                        token.encode_home_path(candidate.get_display_name())
+                    }
+                    Candidate::ShellSyntax { kind, text, .. } => token.encode_syntax(text, *kind),
+                    Candidate::Path(path) | Candidate::File { path, .. } => token.encode_path(path),
+                    _ => token.encode(candidate.get_display_name()),
+                }
             };
             Candidate::Prepared {
                 candidate: Box::new(candidate),
@@ -144,6 +188,15 @@ pub fn format_candidates_for_token(
             }
         })
         .collect()
+}
+
+fn path_kind(candidate: &Candidate) -> Option<bool> {
+    match candidate {
+        Candidate::Path(path) => Some(path.ends_with('/')),
+        Candidate::File { is_dir, .. } => Some(*is_dir),
+        Candidate::HomePath(candidate) => path_kind(candidate),
+        _ => None,
+    }
 }
 
 fn detect_style(raw: &str) -> ShellPathStyle {
@@ -196,11 +249,12 @@ pub(crate) fn decode_literal_word(raw: &str) -> String {
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch == '\\' {
-            let escaped = chars.peek().is_some_and(|next| match quote {
-                Some('\'') => *next == '\'',
-                Some('"') => matches!(next, '$' | '"' | '\\' | '`'),
-                _ => true,
-            });
+            if quote != Some('\'') && chars.next_if_eq(&'\n').is_some() {
+                continue;
+            }
+            let escaped = chars
+                .peek()
+                .is_some_and(|next| is_literal_escape(quote, *next));
             if escaped {
                 result.push(chars.next().unwrap());
             } else {
@@ -217,7 +271,33 @@ pub(crate) fn decode_literal_word(raw: &str) -> String {
     result
 }
 
-fn escape_unquoted(path: &str) -> String {
+pub(super) fn is_literal_escape(quote: Option<char>, next: char) -> bool {
+    match quote {
+        Some('\'') => next == '\'',
+        Some('"') => matches!(next, '$' | '"' | '\\' | '`'),
+        _ => true,
+    }
+}
+
+pub(super) fn encode_fragment(text: &str, quote: Option<char>) -> String {
+    match quote {
+        // Keep single-quote state while encoding final backslashes outside it.
+        Some('\'') if text.ends_with('\\') => {
+            let body = text.trim_end_matches('\\');
+            format!(
+                "{}'{}'",
+                escape_single_quoted(body),
+                escape_unquoted(&text[body.len()..])
+            )
+        }
+        Some('\'') => escape_single_quoted(text),
+        Some('"') => escape_double_quoted(text),
+        _ if text.contains('\n') => format!("\"{}\"", escape_double_quoted(text)),
+        _ => escape_unquoted(text),
+    }
+}
+
+pub(crate) fn escape_unquoted(path: &str) -> String {
     if path.is_empty() {
         return "''".to_string();
     }
@@ -277,6 +357,30 @@ fn escape_double_quoted(path: &str) -> String {
     out
 }
 
+/// Whether replacing a whole path word could remove shell expansion syntax.
+pub(crate) fn is_literal_path_word(raw: &str, mut quote: Option<char>) -> bool {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && chars
+                .next_if(|next| is_literal_escape(quote, *next))
+                .is_some()
+        {
+            continue;
+        }
+        if Some(ch) == quote {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if quote != Some('\'') && matches!(ch, '$' | '`')
+            || quote.is_none() && matches!(ch, '*' | '?' | '[' | '{' | '}' | '(' | ')')
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Tolerant literal quote state; shares decode_literal_word's escape rules.
 pub(crate) fn quote_at_end(raw: &str) -> Option<char> {
     let mut quote = None;
@@ -299,6 +403,24 @@ pub(crate) fn quote_at_end(raw: &str) -> Option<char> {
     quote
 }
 
+/// The option name can open a quote before the selected value begins.
+pub(crate) fn inherited_completion_quote(input: &str, start: usize) -> Option<char> {
+    if input.chars().take(start).last() != Some('=') {
+        return None;
+    }
+    let token = super::shell_token::token_at_char_cursor(
+        input,
+        start,
+        super::shell_token::SeparatorMode::CompletionRange,
+    )?;
+    let prefix: String = input
+        .chars()
+        .skip(token.char_start)
+        .take(start - token.char_start)
+        .collect();
+    quote_at_end(&prefix)
+}
+
 /// Decode a selector query with the same inherited quote context as insertion.
 pub(crate) fn query_for_range(input: &str, start: usize, end: usize) -> String {
     let raw: String = input
@@ -306,23 +428,11 @@ pub(crate) fn query_for_range(input: &str, start: usize, end: usize) -> String {
         .skip(start)
         .take(end.saturating_sub(start))
         .collect();
-    if input.chars().take(start).last() == Some('=')
-        && let Some(token) = super::shell_token::token_at_char_cursor(
-            input,
-            start,
-            super::shell_token::SeparatorMode::CompletionRange,
-        )
-    {
-        let prefix: String = input
-            .chars()
-            .skip(token.char_start)
-            .take(start - token.char_start)
-            .collect();
-        if let Some(quote) = quote_at_end(&prefix) {
-            return decode_literal_word(&format!("{quote}{raw}"));
-        }
+    if let Some(quote) = inherited_completion_quote(input, start) {
+        decode_literal_word(&format!("{quote}{raw}"))
+    } else {
+        decode_literal_word(&raw)
     }
-    decode_literal_word(&raw)
 }
 
 /// Inline values can start inside a quote opened by their option name, e.g.
@@ -333,35 +443,33 @@ pub(crate) fn format_candidates_for_range(
     input: &str,
     range: crate::completion::integrated::CompletionReplacementRange,
 ) -> Vec<Candidate> {
-    use super::shell_token::{self, SeparatorMode};
+    format_range_candidates(candidates, input, range, false)
+}
+
+pub(crate) fn prepare_tab_candidates_for_range(
+    candidates: Vec<Candidate>,
+    input: &str,
+    range: crate::completion::integrated::CompletionReplacementRange,
+) -> Vec<Candidate> {
+    format_range_candidates(candidates, input, range, true)
+}
+
+fn format_range_candidates(
+    candidates: Vec<Candidate>,
+    input: &str,
+    range: crate::completion::integrated::CompletionReplacementRange,
+    explicit: bool,
+) -> Vec<Candidate> {
     let raw: String = input
         .chars()
         .skip(range.start)
         .take(range.end - range.start)
         .collect();
-    // Whole-word completion is the hot ghost path; only inline values inherit
-    // quote context from outside their replacement range.
-    if input.chars().take(range.start).last() != Some('=') {
-        return format_candidates_for_token(candidates, Some(&raw));
-    }
-    let token =
-        shell_token::token_at_char_cursor(input, range.start, SeparatorMode::CompletionRange);
-    let prefix: String = token
-        .as_ref()
-        .map(|token| {
-            input
-                .chars()
-                .skip(token.char_start)
-                .take(range.start - token.char_start)
-                .collect()
-        })
-        .unwrap_or_default();
-    let quote = quote_at_end(&prefix);
-    let Some(quote) = quote else {
-        return format_candidates_for_token(candidates, Some(&raw));
+    let Some(quote) = inherited_completion_quote(input, range.start) else {
+        return format_token_candidates(candidates, &raw, explicit);
     };
     let style = format!("{quote}{raw}");
-    format_candidates_for_token(candidates, Some(&style))
+    format_token_candidates(candidates, &style, explicit)
         .into_iter()
         .map(|candidate| match candidate {
             Candidate::Prepared {

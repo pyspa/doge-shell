@@ -1,0 +1,5 @@
+{
+  "command": "tm",
+  "description": "Search and retrieve past command outputs",
+  "global_options": []
+}

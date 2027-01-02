@@ -1,7 +1,264 @@
 {
   "command": "rg",
+  "short_option_clusters": true,
   "description": "A fast, user-friendly alternative to grep.",
   "global_options": [
+    {
+      "long": "--iglob",
+      "description": "Include or exclude paths using a case-insensitive glob",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--sort",
+      "description": "Sort results in ascending order",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["none", "path", "modified", "accessed", "created"] }
+    },
+    {
+      "long": "--sortr",
+      "description": "Sort results in descending order",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["none", "path", "modified", "accessed", "created"] }
+    },
+    {
+      "long": "--pre-glob",
+      "description": "Restrict preprocessing to paths matching a glob",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--pre",
+      "description": "Search output of a preprocessor",
+      "takes_value": true,
+      "value_type": { "type": "Command" }
+    },
+    {
+      "long": "--engine",
+      "description": "Choose a regular expression engine",
+      "takes_value": true,
+      "value_type": { "type": "Choice", "data": ["default", "pcre2", "auto"] }
+    },
+    {
+      "long": "--dfa-size-limit",
+      "description": "Set the DFA size limit",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--regex-size-limit",
+      "description": "Limit the size of compiled regular expressions",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--colors",
+      "description": "Configure output colors and styles",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--field-context-separator",
+      "description": "Separate fields in context lines",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--field-match-separator",
+      "description": "Separate fields in matching lines",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--path-separator",
+      "description": "Set the output path separator",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--hostname-bin",
+      "description": "Set the command for obtaining the hostname",
+      "takes_value": true,
+      "value_type": { "type": "Command" }
+    },
+    {
+      "long": "--hyperlink-format",
+      "description": "Set the hyperlink format",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "long": "--generate",
+      "description": "Generate documentation or shell completions",
+      "takes_value": true,
+      "value_type": {
+        "type": "Choice",
+        "data": ["man", "complete-bash", "complete-zsh", "complete-fish", "complete-powershell", "complete-nushell"]
+      }
+    },
+    {
+      "long": "--in",
+      "description": "Read input paths from a file",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "File", "data": {} }
+    },
+    {
+      "long": "--in0",
+      "description": "Read NUL-separated input paths from a file",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "File", "data": {} }
+    },
+    {
+      "long": "--max-bytes",
+      "description": "Set the maximum number of bytes to search",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
+    {
+      "short": "-a",
+      "long": "--text",
+      "description": "Search binary files as text"
+    },
+    {
+      "short": "-s",
+      "long": "--case-sensitive",
+      "description": "Match case sensitively"
+    },
+    {
+      "short": "-x",
+      "long": "--line-regexp",
+      "description": "Match entire lines"
+    },
+    {
+      "short": "-z",
+      "long": "--search-zip",
+      "description": "Search compressed files"
+    },
+    {
+      "short": "-b",
+      "long": "--byte-offset",
+      "description": "Show byte offsets"
+    },
+    {
+      "short": "-0",
+      "long": "--null",
+      "description": "Terminate file names with NUL"
+    },
+    {
+      "short": "-I",
+      "long": "--no-filename",
+      "description": "Suppress file names"
+    },
+    {
+      "short": "-p",
+      "long": "--pretty",
+      "description": "Use headings, colors and line numbers"
+    },
+    {
+      "short": "-E",
+      "long": "--encoding",
+      "description": "Decode files with this encoding",
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "short": "-G",
+      "long": "--glob-not",
+      "description": "Exclude paths matching this glob",
+      "multiple": true,
+      "takes_value": true,
+      "value_type": { "type": "String" }
+    },
+    {
+      "short": "-d",
+      "long": "--max-depth",
+      "description": "Limit directory traversal depth",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
+    {
+      "short": "-P",
+      "long": "--pcre2",
+      "description": "Use the PCRE2 regular expression engine"
+    },
+    {
+      "short": "-U",
+      "long": "--multiline",
+      "description": "Allow matches across multiple lines"
+    },
+    {
+      "long": "--no-ignore",
+      "description": "Do not respect ignore files"
+    },
+    {
+      "short": "-q",
+      "long": "--quiet",
+      "description": "Suppress normal output"
+    },
+    {
+      "short": "-L",
+      "long": "--follow",
+      "description": "Follow symbolic links"
+    },
+    {
+      "short": "-H",
+      "long": "--with-filename",
+      "description": "Print the file name for each match"
+    },
+    {
+      "long": "--ignore-file",
+      "description": "Read additional ignore rules from FILE",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "File", "data": {} }
+    },
+    {
+      "short": "-e",
+      "long": "--regexp",
+      "description": "Search for PATTERN",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "Regex" }
+    },
+    {
+      "short": "-f",
+      "long": "--file",
+      "description": "Read patterns from FILE",
+      "takes_value": true,
+      "multiple": true,
+      "value_type": { "type": "File", "data": {} }
+    },
+    {
+      "long": "--files",
+      "description": "List files that would be searched"
+    },
+    {
+      "short": "-.",
+      "long": "--hidden",
+      "description": "Search hidden files and directories"
+    },
+    {
+      "short": "-n",
+      "long": "--line-number",
+      "description": "Show line numbers"
+    },
+    {
+      "short": "-o",
+      "long": "--only-matching",
+      "description": "Print only matching parts of each line"
+    },
+    {
+      "short": "-m",
+      "long": "--max-count",
+      "description": "Stop after NUM matching lines in each file",
+      "takes_value": true,
+      "value_type": { "type": "Number" }
+    },
     {
       "short": "-i",
       "long": "--ignore-case",
@@ -51,6 +308,7 @@
     },
     {
       "short": "-g",
+      "multiple": true,
       "long": "--glob",
       "description": "Include or exclude files with GLOB.",
       "takes_value": true,
@@ -88,6 +346,7 @@
     },
     {
       "long": "--type-clear",
+      "multiple": true,
       "description": "Clear the globs of the given file type.",
       "takes_value": true,
       "value_type": {
@@ -158,11 +417,13 @@
     },
     {
       "short": "-u",
+      "multiple": true,
       "long": "--unrestricted",
       "description": "Search hidden files and directories.",
       "takes_value": false
     },
     {
+      "short": "-M",
       "long": "--max-columns",
       "description": "The maximum number of columns to read from each file.",
       "takes_value": true,
@@ -172,14 +433,15 @@
     },
     {
       "long": "--color",
-      "description": "When to use color in output (always, never, auto).",
+      "description": "When to use color in output (always, never, auto, ansi).",
       "takes_value": true,
       "value_type": {
         "type": "Choice",
         "data": [
           "always",
           "never",
-          "auto"
+          "auto",
+          "ansi"
         ]
       }
     },
@@ -214,8 +476,7 @@
   "arguments": [
     {
       "name": "PATTERN",
-      "description": "The search pattern (regular expression).",
-      "required": true,
+      "description": "Search pattern unless supplied by -e or -f or listing files",
       "type": {
         "type": "Regex"
       }
@@ -224,9 +485,7 @@
       "name": "PATH",
       "description": "Path(s) to search (directories or files).",
       "multiple": true,
-      "type": {
-        "type": "Directory"
-      }
+      "type": { "type": "File", "data": {} }
     }
   ]
 }

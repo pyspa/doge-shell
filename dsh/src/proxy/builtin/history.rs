@@ -1,47 +1,60 @@
 //! History command handler.
 
-use crate::history::{CommandEvent, HistoryQuery, HistoryScope, HistoryStatusFilter};
+use crate::history::{CommandEvent, History, HistoryQuery, HistoryScope, HistoryStatusFilter};
 use crate::shell::Shell;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use chrono::{Local, TimeZone};
+use clap::Parser;
 use dsh_types::Context;
 
 /// Execute the `history` builtin command.
 ///
 /// Displays the command history.
 pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()> {
-    let Some(ref mut history) = shell.cmd_history else {
-        if argv.get(1).map(String::as_str) == Some("record") {
-            anyhow::bail!("persistent history is unavailable");
-        }
-        if argv.iter().skip(1).any(|arg| arg == "--json") {
-            ctx.write_stdout("[]")?;
-        }
-        return Ok(());
-    };
-    let mut history = history.lock();
     if argv.get(1).map(String::as_str) == Some("record") {
+        let mut history = shell
+            .cmd_history
+            .as_ref()
+            .context("persistent history is unavailable")?
+            .lock();
         return record_external_event(&mut history, &shell.environment, ctx, &argv[2..]);
     }
-    let options = HistoryOptions::parse(&argv[1..]);
+    let options = HistoryOptions::from_args(&argv[1..])?;
 
     if options.help {
-        print_help(ctx)?;
-        history.reset_index();
-        return Ok(());
+        return print_help(ctx);
     }
 
-    let query = HistoryQuery {
-        text: options.query.clone(),
-        scope: options.scope,
-        status: options.status,
-        min_duration_ms: options.min_duration_ms,
-        limit: Some(options.limit),
-        ..crate::history::query_context(shell.session_id.clone())
-    };
+    let query = options.query_at(
+        crate::history::query_context(shell.session_id.clone()),
+        Local::now().timestamp(),
+    );
 
+    if let Some(history) = &shell.cmd_history {
+        let mut history = history.lock();
+        let result = write_query(&mut history, ctx, &options, &query);
+        if result.is_ok() {
+            history.reset_index();
+        }
+        return result;
+    }
+
+    let mut history = if shell.allow_saved_history_query {
+        History::open_saved()?
+    } else {
+        History::new()
+    };
+    write_query(&mut history, ctx, &options, &query)
+}
+
+fn write_query(
+    history: &mut History,
+    ctx: &Context,
+    options: &HistoryOptions,
+    query: &HistoryQuery,
+) -> Result<()> {
     if let Some(author) = options.author.as_deref() {
-        let events = history.search_command_events(Some(author), &query)?;
+        let events = history.search_command_events(Some(author), query)?;
         if options.json {
             ctx.write_stdout(&serde_json::to_string(&events)?)?;
         } else {
@@ -49,11 +62,12 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
                 ctx.write_stdout(&format_event(&event))?;
             }
         }
-        history.reset_index();
         return Ok(());
     }
 
-    let entries = history.search_entries(&query);
+    let entries = history
+        .search_all_entries(query)
+        .context("cannot read saved history")?;
     if options.json {
         ctx.write_stdout(&serde_json::to_string(&entries)?)?;
     } else {
@@ -65,101 +79,70 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
             }
         }
     }
-    history.reset_index();
     Ok(())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Parser)]
+#[command(
+    name = "history",
+    no_binary_name = true,
+    disable_help_flag = true,
+    args_override_self = true
+)]
 struct HistoryOptions {
+    #[arg(short, long)]
     help: bool,
+    #[arg(short, long)]
     verbose: bool,
+    #[arg(short, long, conflicts_with = "words")]
     query: Option<String>,
+    words: Vec<String>,
+    #[arg(short, long, value_parser = parse_scope, default_value = "global")]
     scope: HistoryScope,
+    #[arg(long, value_parser = parse_status, default_value = "any")]
     status: HistoryStatusFilter,
+    #[arg(long, value_parser = parse_since)]
+    since: Option<i64>,
+    #[arg(long)]
+    exit: Option<u8>,
+    #[arg(long = "slow")]
     min_duration_ms: Option<u64>,
+    #[arg(short = 'n', long, default_value_t = 200)]
     limit: usize,
+    #[arg(long)]
     json: bool,
+    #[arg(long)]
     author: Option<String>,
 }
 
-impl Default for HistoryOptions {
-    fn default() -> Self {
-        Self {
-            help: false,
-            verbose: false,
-            query: None,
-            scope: HistoryScope::Global,
-            status: HistoryStatusFilter::Any,
-            min_duration_ms: None,
-            limit: 200,
-            json: false,
-            author: None,
-        }
-    }
-}
-
 impl HistoryOptions {
-    fn parse(args: &[String]) -> Self {
-        let mut options = Self::default();
-        let mut i = 0;
-        while i < args.len() {
-            match args[i].as_str() {
-                "-h" | "--help" => options.help = true,
-                "-v" | "--verbose" => options.verbose = true,
-                "--json" => options.json = true,
-                "--author" => {
-                    if let Some(value) = args.get(i + 1) {
-                        options.author = Some(value.clone());
-                        i += 1;
-                    }
-                }
-                "-q" | "--query" => {
-                    if let Some(value) = args.get(i + 1) {
-                        options.query = Some(value.clone());
-                        i += 1;
-                    }
-                }
-                "-s" | "--scope" => {
-                    if let Some(value) = args.get(i + 1) {
-                        options.scope = parse_scope(value);
-                        i += 1;
-                    }
-                }
-                "--status" => {
-                    if let Some(value) = args.get(i + 1) {
-                        options.status = parse_status(value);
-                        i += 1;
-                    }
-                }
-                "--slow" => {
-                    if let Some(value) = args.get(i + 1) {
-                        options.min_duration_ms = value.parse::<u64>().ok();
-                        i += 1;
-                    }
-                }
-                "-n" | "--limit" => {
-                    if let Some(value) = args.get(i + 1) {
-                        if let Ok(limit) = value.parse::<usize>() {
-                            options.limit = limit.max(1);
-                        }
-                        i += 1;
-                    }
-                }
-                value => {
-                    if options.query.is_none() {
-                        options.query = Some(value.to_string());
-                    }
-                }
-            }
-            i += 1;
+    fn from_args(args: &[String]) -> Result<Self> {
+        let mut options = Self::try_parse_from(args)?;
+        if !options.words.is_empty() {
+            options.query = Some(options.words.join(" "));
         }
-        options
+        Ok(options)
+    }
+
+    fn query_at(&self, context: HistoryQuery, now: i64) -> HistoryQuery {
+        HistoryQuery {
+            text: self.query.clone(),
+            scope: self.scope,
+            status: self.status,
+            time_range: self.since.map(|seconds| now.saturating_sub(seconds)..=now),
+            exit_code: self.exit.map(i32::from),
+            min_duration_ms: self.min_duration_ms,
+            limit: Some(self.limit.max(1)),
+            ..context
+        }
     }
 
     fn has_filters(&self) -> bool {
         self.query.is_some()
             || self.scope != HistoryScope::Global
             || self.status != HistoryStatusFilter::Any
+            || self.since.is_some()
+            || self.exit.is_some()
             || self.min_duration_ms.is_some()
     }
 }
@@ -199,20 +182,45 @@ fn record_external_event(
     Ok(())
 }
 
-fn parse_scope(value: &str) -> HistoryScope {
+fn parse_since(value: &str) -> Result<i64, String> {
+    const EXPECTED: &str = "expected a positive duration in s, m, h or d (e.g. 2h)";
+    let (digits, unit) = value
+        .split_at_checked(value.len().saturating_sub(1))
+        .ok_or(EXPECTED)?;
+    let multiplier = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        _ => return Err(EXPECTED.into()),
+    };
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(EXPECTED.into());
+    }
+    digits
+        .parse::<i64>()
+        .ok()
+        .and_then(|n| n.checked_mul(multiplier))
+        .filter(|&seconds| seconds > 0)
+        .ok_or_else(|| EXPECTED.into())
+}
+
+fn parse_scope(value: &str) -> Result<HistoryScope, String> {
     match value {
-        "session" => HistoryScope::Session,
-        "cwd" => HistoryScope::Cwd,
-        "project" => HistoryScope::Project,
-        _ => HistoryScope::Global,
+        "global" => Ok(HistoryScope::Global),
+        "session" => Ok(HistoryScope::Session),
+        "cwd" => Ok(HistoryScope::Cwd),
+        "project" => Ok(HistoryScope::Project),
+        _ => Err("expected global, session, cwd, or project".into()),
     }
 }
 
-fn parse_status(value: &str) -> HistoryStatusFilter {
+fn parse_status(value: &str) -> Result<HistoryStatusFilter, String> {
     match value {
-        "success" => HistoryStatusFilter::Success,
-        "failure" | "failed" => HistoryStatusFilter::Failure,
-        _ => HistoryStatusFilter::Any,
+        "any" => Ok(HistoryStatusFilter::Any),
+        "success" => Ok(HistoryStatusFilter::Success),
+        "failure" | "failed" => Ok(HistoryStatusFilter::Failure),
+        _ => Err("expected any, success, or failure".into()),
     }
 }
 
@@ -265,18 +273,22 @@ fn help_text() -> &'static str {
         "                                 Restrict search scope\n",
         "      --status <any|success|failure>\n",
         "                                 Filter by exit status\n",
+        "      --since <duration>         Last N seconds/minutes/hours/days (e.g. 2h)\n",
+        "      --exit <0..255>            Match a known exit code exactly\n",
         "      --slow <ms>                Show commands with duration >= ms\n",
-        "  -n, --limit <n>                Limit result count (default: 200)\n",
+        "  -n, --limit <n>                Limit result count (default: 200, minimum: 1)\n",
         "  -v, --verbose                  Show timestamp, status, duration, and cwd\n",
         "      --author <human|dsh-ai|agent|all>\n",
+        "                                 Search ledger executions (default: latest per command)\n",
         "      --json                     Emit one JSON value without decoration\n",
         "  -h, --help                     Show this help message\n",
         "\n",
-        "You can pass the query as the first positional argument instead of --query.\n",
+        "Search words form one phrase. Use -- before a phrase beginning with a dash.\n",
         "\n",
         "Examples:\n",
         "  history cargo\n",
         "  history --status failure\n",
+        "  history --since 2h --exit 101 --scope project cargo\n",
         "  history --scope project --slow 1000 -v\n",
         "  history --author human --json\n",
         "  history record --json '{\"command\":\"cargo test\",...}'\n",
@@ -294,6 +306,8 @@ mod tests {
         assert!(help.contains("--scope"));
         assert!(help.contains("--status"));
         assert!(help.contains("--slow"));
+        assert!(help.contains("--since"));
+        assert!(help.contains("--exit"));
         assert!(help.contains("--limit"));
         assert!(help.contains("--verbose"));
         assert!(help.contains("history cargo"));
@@ -301,12 +315,54 @@ mod tests {
     }
 
     #[test]
+    fn since_and_exit_use_one_fixed_clock_and_the_project_context() -> Result<()> {
+        // Both write_batch and query_context resolve the process cwd.
+        let _guard = crate::test_env_lock();
+        let options = HistoryOptions::from_args(
+            &"--since 2h --exit 101 --scope project cargo"
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+        )?;
+        let now = 1_800_000_000;
+        let mut history = History::new();
+        for (name, offset, code) in [
+            ("cargo old", -7201, Some(101)),
+            ("cargo boundary", -7200, Some(101)),
+            ("cargo unknown", -5, None),
+            ("cargo failed", -4, Some(1)),
+            ("make", -2, Some(101)),
+            ("cargo now", 0, Some(101)),
+            ("cargo future", 1, Some(101)),
+        ] {
+            history.write_batch(vec![(name.into(), now + offset)])?;
+            history.record_outcome(
+                name,
+                crate::history::HistoryMetadata {
+                    exit_code: code,
+                    ..Default::default()
+                },
+            )?;
+        }
+        let mut query = options.query_at(crate::history::query_context("fixture".into()), now);
+        let rows = history.search_all_entries(&query)?;
+        assert_eq!(
+            rows.iter().map(|e| e.entry.as_str()).collect::<Vec<_>>(),
+            ["cargo now", "cargo boundary"]
+        );
+        query.current_project = Some("different project".into());
+        assert!(history.search_all_entries(&query)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn options_parse_json_and_author_filter() {
-        let options = HistoryOptions::parse(&[
+        let options = HistoryOptions::from_args(&[
             "--author".to_string(),
             "agent-x".to_string(),
             "--json".to_string(),
-        ]);
+        ])
+        .unwrap();
         assert_eq!(options.author.as_deref(), Some("agent-x"));
         assert!(options.json);
     }
@@ -328,6 +384,29 @@ mod tests {
         .unwrap();
 
         assert_eq!(observer.lock().unwrap().snapshot().stdout, "[]\n");
+    }
+
+    #[test]
+    fn external_record_requires_a_connected_database() {
+        let mut history = crate::history::History::new_for_startup();
+        let env = crate::environment::Environment::new();
+        let mut ctx = Context::new_safe(nix::unistd::getpid(), nix::unistd::getpid(), false);
+        let observer = dsh_types::observed_output::ObservedOutput::shared(4096);
+        ctx.output_observer = Some(observer.clone());
+        let args = [
+            "--json".into(),
+            r#"{"command":"ls","author":"external","started_at":1}"#.into(),
+        ];
+        for _ in 0..2 {
+            let error = record_external_event(&mut history, &env, &ctx, &args).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("persistent history is unavailable")
+            );
+            assert!(observer.lock().unwrap().snapshot().stdout.is_empty());
+            history.end_startup_initialization();
+        }
     }
 
     #[test]
@@ -372,5 +451,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "history/tests_author.rs"]
-mod tests_author;
+mod author_tests;

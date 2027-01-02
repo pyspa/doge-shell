@@ -99,3 +99,243 @@ script = "export =value; echo EMPTY:$?; export 1BAD=value; echo DIGIT:$?; export
 status = 0
 stdout_contains = ["EMPTY:1", "DIGIT:1", "DASH:1", "MIXED:1 GOOD:before AFTER:after"]
 stderr_contains = ["export:", "invalid variable name"]
+
+# Assignments in one assignment-only command apply left to right.
+[[case]]
+id = "assignment.sequential-in-one-command"
+class = "posix"
+mode = "command"
+script = "X=a Y=$X; echo VAL:$Y"
+
+[case.expect]
+status = 0
+stdout_exact = "VAL:a\n"
+
+# Prefix assignments also expand left to right, without persisting.
+[[case]]
+id = "assignment.sequential-prefix-visible-to-external"
+class = "posix"
+mode = "command"
+script = "printf 'echo Y:$Y\\n' > showy.sh; X=old; X=new Y=$X {{SH}} showy.sh; echo X:$X"
+
+[case.expect]
+status = 0
+stdout_exact = "Y:new\nX:old\n"
+
+[[case]]
+id = "assignment.prefix-restores-path-after-nested-assignment"
+class = "dogesh"
+mode = "command"
+script = '''
+printf 'echo "child:$VALUE"\n' > show.sh
+before=$PATH
+PATH= PATH= VALUE=${PATH:=missing-dir} {{SH}} show.sh
+[ "$before" = "$PATH" ] && echo same:yes
+printf 'lookup-ok\n' | cat
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "child:missing-dir\nsame:yes\nlookup-ok\n"
+
+[[case]]
+id = "assignment.export-keeps-scalar-values"
+class = "posix"
+mode = "command"
+script = '''
+touch DSH_GLOB=one DSH_GLOB=two
+X="one DSH_EXTRA=extra"
+export Y=$X DSH_GLOB=* EMPTY= Z=$(echo two words)
+printf 'echo "$Y|${DSH_EXTRA-unset}|$DSH_GLOB|${EMPTY-unset}|$Z"\n' > show.sh
+{{SH}} show.sh
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "one DSH_EXTRA=extra|unset|*||two words\n"
+
+[[case]]
+id = "assignment.later-operands-can-update-earlier-assignments"
+class = "dogesh"
+mode = "command"
+script = '''
+A=1 B=$((A+=2)) C=$A
+echo "$A:$B:$C"
+A= B=${A:=x} C=$A
+echo "$A:$B:$C"
+A=1 B=$((A+=2)) A=last
+echo "$A:$B"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "3:3:3\nx:x:x\nlast:3\n"
+
+[[case]]
+id = "assignment.dirs-uses-logical-home"
+class = "dogesh"
+mode = "command"
+script = '''
+mkdir sub
+HOME="$(pwd)/sub"
+cd
+dirs
+dirs -l
+'''
+
+[case.expect]
+status = 0
+stdout_contains = ["~\n", "/sub\n"]
+stdout_not_contains = ["~/"]
+
+[[case]]
+id = "assignment.nopty-export-keeps-scalar-values"
+class = "dogesh"
+mode = "command"
+script = '''
+X="one DSH_EXTRA=extra"
+nopty export Y=$X
+echo "$Y|${DSH_EXTRA-unset}"
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "one DSH_EXTRA=extra|unset\n"
+
+[[case]]
+id = "assignment.set-rejects-invalid-keys-before-export"
+class = "dogesh"
+mode = "command"
+script = '''
+set '' value || echo EMPTY:$?
+set 1BAD value || echo DIGIT:$?
+set -x bad-name value || echo DASH:$?
+set --export 'DSH_BAD=wrong' value || echo EQUALS:$?
+echo 'echo CHILD:$DSH_BAD' > show.sh
+{{SH}} show.sh
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "EMPTY:1\nDIGIT:1\nDASH:1\nEQUALS:1\nCHILD:\n"
+stderr_contains = ["set: invalid variable name"]
+
+[[case]]
+id = "assignment.set-accepts-help-flags-as-values"
+class = "dogesh"
+mode = "command"
+script = '''
+set LOCAL_FLAG --help
+set -x EXPORTED_FLAG -h
+echo LOCAL:$LOCAL_FLAG
+echo 'echo CHILD:$EXPORTED_FLAG' > show.sh
+{{SH}} show.sh
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "LOCAL:--help\nCHILD:-h\n"
+stderr_exact = ""
+
+[[case]]
+id = "assignment.unset-removes-export-and-local"
+class = "dogesh"
+mode = "command"
+script = '''
+export REMOVE_ME=before
+LOCAL_ONLY=one
+unset -v -- REMOVE_ME LOCAL_ONLY NEVER_SET && echo "${REMOVE_ME-missing}:${LOCAL_ONLY-missing}"
+REMOVE_ME=local
+echo 'echo "child:${REMOVE_ME-missing}"' > child.sh
+{{SH}} child.sh
+echo "parent:$REMOVE_ME"
+'''
+[case.expect]
+status = 0
+stdout_exact = "missing:missing\nchild:missing\nparent:local\n"
+stderr_exact = ""
+
+[[case]]
+id = "assignment.unset-validates-and-isolates"
+class = "dogesh"
+mode = "command"
+script = '''
+KEEP=ok
+(unset KEEP)
+echo "$KEEP"
+unset -f KEEP || echo "bad option:$KEEP"
+unset 9bad || echo invalid
+unset KEEP & wait $!
+echo "parent:$KEEP"
+'''
+[case.expect]
+status = 0
+stdout_exact = "ok\nbad option:ok\ninvalid\nparent:ok\n"
+stderr_contains = ["unset:", "invalid variable name"]
+
+[[case]]
+id = "assignment.alias-keeps-quoted-command-path"
+class = "dogesh"
+mode = "interactive"
+script = '''
+printf '%s\n' '#!{{SH}}' 'echo WRONG > marker' > tool
+printf '%s\n' '#!{{SH}}' 'echo RIGHT' > 'tool name'
+chmod +x tool 'tool name'
+alias run='"./tool name"'
+run
+alias say='"echo" "two words"'
+say
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "RIGHT\ntwo words\n"
+stderr_exact = ""
+files = [{ path = "marker", exists = false }]
+
+[[case]]
+id = "assignment.alias-rejects-whitespace-in-name-before-overwrite"
+class = "dogesh"
+mode = "interactive"
+script = '''
+alias demo='echo ORIGINAL'
+alias 'demo =echo REPLACEMENT' || echo INVALID
+alias 'demo=   ' || echo EMPTY
+demo
+'''
+
+[case.expect]
+status = 0
+stdout_exact = "INVALID\nEMPTY\nORIGINAL\n"
+stderr_contains = ["alias: invalid alias name", "alias: empty command"]
+
+[[case]]
+id = "assignment.alias-empty-list-fails-on-write-error"
+class = "dogesh"
+mode = "command"
+script = "unalias -a; alias 1</dev/null && echo WRONG || echo LIST:$?"
+
+[case.expect]
+status = 0
+stdout_exact = "LIST:1\n"
+stderr_contains = ["alias: write error"]
+
+[[case]]
+id = "assignment.unalias-live-and-isolated"
+class = "dogesh"
+mode = "interactive"
+script = """
+alias 'example-one=echo first'
+alias 'example-two=echo second'
+(unalias example-one)
+example-one
+unalias -- example-one missing-name || echo missing
+command -v example-one || echo removed
+example-two
+unalias -a
+command -v example-two || echo cleared
+"""
+[case.expect]
+status = 0
+stdout_exact = "first\nmissing\nremoved\nsecond\ncleared\n"
+stderr_contains = ["unalias:", "missing-name"]

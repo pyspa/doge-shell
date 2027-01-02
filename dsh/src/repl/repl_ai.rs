@@ -87,11 +87,25 @@ impl<'a> Repl<'a> {
         .unwrap_or_default();
 
         let command_time = self.state.last_command_time;
-        if let Some(fix) = DeterministicQuickFixProvider
-            .suggest(&command, status, &output)
-            .into_iter()
-            .next()
-        {
+        // Only the most recent block can identify this run. The diagnostic
+        // fallback above can include output from an older invocation.
+        let rust_fix = self
+            .shell
+            .environment
+            .read()
+            .session_output_state
+            .command_blocks
+            .get(1)
+            .filter(|block| block.command == command && block.exit_code == status)
+            .and_then(|block| {
+                dsh_types::quick_fix::rust_test_fix(block, std::env::current_dir().ok().as_deref())
+            });
+        if let Some(fix) = rust_fix.or_else(|| {
+            DeterministicQuickFixProvider
+                .suggest(&command, status, &output)
+                .into_iter()
+                .next()
+        }) {
             let _ = self.ai_ui.ai_tx.send(AiEvent::AutoFix(AutoFixSuggestion {
                 replacement: fix.replacement,
                 title: Some(fix.title),
@@ -144,66 +158,121 @@ impl<'a> Repl<'a> {
         self.send_diagnose_hint(command_time);
     }
 
-    pub(crate) fn refresh_inline_suggestion(&mut self) -> bool {
-        if self.input.completion.is_some() {
-            let had_suggestion = !self.ai_ui.suggestion_manager.candidates.is_empty();
-            self.ai_ui.suggestion_manager.clear();
-            return had_suggestion;
-        }
+    pub(crate) fn inline_ai_pending(&self) -> bool {
+        self.automatic_suggestion_allowed()
+            && self.ai_ui.suggestion_manager.engine.ai_pending()
+            && super::completion::automatic_shell_region(
+                &self.state.logical_input(self.input.as_str()),
+            )
+    }
 
+    pub(crate) fn refresh_inline_suggestion(&mut self, allow_ai: bool) -> bool {
+        use crate::completion::integrated::CompletionInput;
         self.sync_input_preferences();
+        if self.has_forced_inline_suggestion() {
+            return false;
+        }
+        self.completion_ui.history_prediction = false;
+        self.completion_ui
+            .executable_ghost
+            .begin_refresh(self.input.edit_revision());
+        let current_input = self.input.as_str();
+        let logical_input = self.state.logical_input(current_input);
+        let automatic = self.automatic_suggestion_allowed();
+        let Some(logical_source) = automatic
+            .then(|| CompletionInput::at_end(&logical_input))
+            .filter(super::completion::automatic_shell_region_for)
+        else {
+            let mcp = (automatic && current_input == logical_input)
+                .then(|| super::completion::mcp_form_suggestion(current_input))
+                .flatten();
+            let changed =
+                self.input.completion != mcp || self.ai_ui.suggestion_manager.active.is_some();
+            self.input.completion = mcp;
+            self.ai_ui.suggestion_manager.clear();
+            return changed;
+        };
+
+        let completion_input = crate::parser::check::join_continued_lines(&logical_input);
+        // Joining a continued line changes the coordinates of the raw word.
+        let source = if completion_input == logical_input {
+            logical_source
+        } else {
+            CompletionInput::at_end(&completion_input)
+        };
+        let completion_cursor = source.cursor();
+        let restricted_abbr = self
+            .completion_ui
+            .integrated_completion
+            .restricted_abbr_at(&source);
+        let history = &mut self.ai_ui.suggestion_manager.engine;
         let history_ref = self.shell.cmd_history.as_ref();
-        let current_input = self.input.to_string();
-        let cursor_pos = self.input.cursor();
-
-        // History stays first. Integrated JSON/dynamic ghost text should beat
-        // generic path lookahead, and AI remains the final fallback.
-        let mut candidates = self.ai_ui.suggestion_manager.engine.predict_history(
-            current_input.as_str(),
-            cursor_pos,
-            history_ref,
-        );
-
-        if candidates.is_empty() {
+        let engine = &self.completion_ui.integrated_completion;
+        let mut history_suffix = |prefix: &str| {
+            if restricted_abbr {
+                return None;
+            }
+            history
+                .predict_history(prefix, prefix.chars().count(), history_ref)
+                .into_iter()
+                .next()
+                .and_then(|state| state.full.strip_prefix(prefix).map(str::to_owned))
+                .filter(|suffix| {
+                    engine.history_value_allowed(&completion_input, completion_cursor, suffix)
+                })
+        };
+        let next = if current_input.is_empty() {
+            None
+        } else if let Some(suffix) = history_suffix(&logical_input).or_else(|| {
+            (completion_input != logical_input)
+                .then(|| history_suffix(&completion_input))
+                .flatten()
+        }) {
+            self.completion_ui.history_prediction = true;
+            Some(format!("{current_input}{suffix}"))
+        } else {
             let current_dir = self.terminal_ui.prompt.read().current_path().to_path_buf();
+            let engine = &self.completion_ui.integrated_completion;
             self.sync_completion_jobs();
-            if let Some(full) = self.completion_ui.integrated_completion.ghost_completion(
-                current_input.as_str(),
-                cursor_pos,
-                &current_dir,
-                history_ref,
-            ) {
-                candidates.push(crate::suggestion::SuggestionState {
-                    full,
-                    source: crate::suggestion::SuggestionSource::Completion,
-                });
-            }
+            engine
+                .ghost_for_input(&source, &current_dir, self.shell.cmd_history.as_ref())
+                .or_else(|| super::completion::filesystem_suggestion(self, &source, &current_dir))
+                .and_then(|full| {
+                    let suffix = full.strip_prefix(completion_input.as_ref())?;
+                    if suffix.is_empty() {
+                        return None;
+                    }
+                    Some(if completion_input == current_input {
+                        full
+                    } else {
+                        format!("{current_input}{suffix}")
+                    })
+                })
+        };
+        let changed = self.input.completion != next;
+        self.input.completion = next;
+        if self.input.completion.is_some() {
+            self.ai_ui.suggestion_manager.clear();
+            return changed;
+        }
+        if restricted_abbr {
+            return self.ai_ui.suggestion_manager.update_candidates(Vec::new()) || changed;
+        }
+        if !allow_ai {
+            return changed;
         }
 
-        if candidates.is_empty() {
-            let current_dir = self.terminal_ui.prompt.read().current_path().to_path_buf();
-            if let Some(filesystem) = self
-                .completion_ui
-                .integrated_completion
-                .filesystem_context_for_input(&current_input, cursor_pos, &current_dir)
-                && let Some(extra) = super::completion::completion_suggestion(
-                    &self.input,
-                    current_input.as_str(),
-                    &self.shell.environment,
-                    &filesystem,
-                )
-            {
-                candidates.push(extra);
-            }
-        }
-
+        let mut candidates = Vec::new();
+        let logical_input = self.state.logical_input(self.input.as_str());
+        let cursor_pos = logical_input.chars().count();
+        let history_ref = self.shell.cmd_history.as_ref();
         // If no deterministic candidates are available, try AI with full context.
         //
         // Debounced: this runs on every keystroke, and the refresh tick calls it
         // again once typing stops, so waiting for a quiet moment costs no
         // suggestions but stops a request per character.
-        if candidates.is_empty()
-            && self.ai_ui.input_preferences.ai_backfill
+        if self.ai_ui.input_preferences.ai_backfill
+            && !self.completion_ui.executable_ghost.pending()
             && !self.shell.environment.read().path_ghost_pending()
             && self.ai_ui.last_input_change_time.elapsed() >= AI_BACKFILL_DEBOUNCE
         {
@@ -221,7 +290,7 @@ impl<'a> Repl<'a> {
                 .suggestion_manager
                 .engine
                 .ai_suggestion_with_context(
-                    &current_input,
+                    &logical_input,
                     cursor_pos,
                     history_ref,
                     cwd,
@@ -233,8 +302,7 @@ impl<'a> Repl<'a> {
             }
         }
 
-        self.ai_ui.suggestion_manager.update_candidates(candidates);
-        self.ai_ui.suggestion_manager.active.is_some()
+        self.ai_ui.suggestion_manager.update_candidates(candidates) || changed
     }
 
     pub(crate) async fn force_ai_suggestion(&mut self) -> bool {
@@ -315,6 +383,8 @@ impl<'a> Repl<'a> {
         match outcome {
             Some(Some(state)) => {
                 tracing::debug!("force_ai_suggestion: got state {:?}", state);
+                self.input.completion = None;
+                self.ai_ui.forced_suggestion_revision = Some(self.input.edit_revision());
                 self.ai_ui.suggestion_manager.update_candidates(vec![state]);
                 return true;
             }
@@ -341,7 +411,7 @@ impl<'a> Repl<'a> {
         get_directory_listing_content(std::path::Path::new(".")).join("\n")
     }
 
-    pub(super) async fn expand_smart_pipe(&self, query: String) -> Result<Option<String>> {
+    pub(super) async fn expand_smart_pipe(&self, query: &str) -> Result<Option<String>> {
         let service = self
             .ai_service()
             .ok_or_else(|| anyhow::anyhow!("AI client not configured"))?;
@@ -350,7 +420,7 @@ impl<'a> Repl<'a> {
         ai_features::await_with_progress(
             "Expanding smart pipe",
             service.as_ref(),
-            ai_features::expand_smart_pipe(service.as_ref(), &query),
+            ai_features::expand_smart_pipe(service.as_ref(), query),
         )
         .await
         .transpose()
@@ -371,51 +441,11 @@ impl<'a> Repl<'a> {
         .transpose()
     }
 
-    pub(crate) fn detect_smart_pipe(&self) -> Option<String> {
-        let input = self.input.as_str();
-        if let Some(idx) = crate::completion::command_segment::smart_pipe_marker(input) {
-            let query = input[idx + 2..].trim();
-            if !query.is_empty() {
-                return Some(query.to_string());
-            }
-        }
-        None
-    }
-
-    pub(crate) fn detect_generative_command(&self) -> Option<String> {
-        let input = self.input.as_str().trim_start();
-        if let Some(query) = input.strip_prefix("??") {
-            let query = query.trim();
-            if !query.is_empty() {
-                return Some(query.to_string());
-            }
-        }
-        None
-    }
-
     /// Detect AI Output Pipe pattern: `command |! "query"`
     /// Returns (command, query) if pattern is found
     pub(crate) fn detect_ai_pipe(&self) -> Option<(String, String)> {
-        let input = self.input.as_str();
-        if let Some(idx) = input.rfind("|!") {
-            let command = input[..idx].trim().to_string();
-            let query_part = input[idx + 2..].trim();
-
-            // Extract query from quotes or as plain text
-            let query = if (query_part.starts_with('"') && query_part.ends_with('"')
-                || query_part.starts_with('\'') && query_part.ends_with('\''))
-                && query_part.len() > 1
-            {
-                query_part[1..query_part.len() - 1].to_string()
-            } else {
-                query_part.to_string()
-            };
-
-            if !command.is_empty() && !query.is_empty() {
-                return Some((command, query));
-            }
-        }
-        None
+        crate::ai_task_input::output_pipe(self.input.as_str())
+            .map(|(command, query)| (command.to_owned(), query.to_owned()))
     }
 
     /// Execute command, capture output, and send to AI for analysis
@@ -428,15 +458,52 @@ impl<'a> Repl<'a> {
         // before spawning: the child sees only `child_process_env()` via
         // `env_clear`, never the process-global environment.
         let child_env = self.shell.environment.read().child_process_env();
-        let output = crate::process::isolated_shell::command(&command, &child_env).output();
+        // Cooked mode for the capture: with raw mode on, ISIG is off and a
+        // Ctrl-C never becomes SIGINT, so a command that does not exit on its
+        // own (`tail -f log |! x`) would freeze the REPL.
+        let raw_mode_pause = terminal_state::RawModePause::new();
+        let started = Instant::now();
+        let output = super::ai_pipe::capture(
+            crate::process::isolated_shell::command(&command, &child_env),
+            super::ai_pipe::AI_PIPE_CAPTURE_BYTES,
+        );
+        drop(raw_mode_pause);
+        // Always consume the flag, even when the child exited normally.
+        let got_sigint = crate::process::signal::check_and_clear_sigint();
+        let interrupted = super::ai_pipe::was_interrupted(got_sigint, output.as_ref().ok());
+        let result = output.map(|captured| {
+            use std::os::unix::process::ExitStatusExt;
+            let code = captured
+                .status
+                .code()
+                .unwrap_or_else(|| captured.status.signal().map_or(1, |s| 128 + s));
+            let combined = if captured.stderr.is_empty() {
+                captured.stdout
+            } else if captured.stdout.is_empty() {
+                captured.stderr
+            } else {
+                format!(
+                    "STDOUT:\n{}\n\nSTDERR:\n{}",
+                    captured.stdout, captured.stderr
+                )
+            };
+            self.shell
+                .record_pipe_command(&command, code, started.elapsed(), &combined);
+            (combined, code)
+        });
+        if interrupted {
+            queue!(
+                renderer,
+                Print("\r\n⚠️ Interrupted; nothing sent to AI\r\n")
+            )
+            .ok();
+            self.print_prompt(&mut renderer);
+            renderer.flush().ok();
+            return Ok(());
+        }
 
-        let (stdout, stderr, exit_code) = match output {
-            Ok(out) => {
-                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-                let exit_code = out.status.code().unwrap_or(-1);
-                (stdout, stderr, exit_code)
-            }
+        let (combined_output, exit_code) = match result {
+            Ok(output) => output,
             Err(e) => {
                 queue!(
                     renderer,
@@ -446,15 +513,6 @@ impl<'a> Repl<'a> {
                 renderer.flush().ok();
                 return Ok(());
             }
-        };
-
-        // Combine stdout and stderr for analysis
-        let combined_output = if stderr.is_empty() {
-            stdout
-        } else if stdout.is_empty() {
-            stderr
-        } else {
-            format!("STDOUT:\n{}\n\nSTDERR:\n{}", stdout, stderr)
         };
 
         // Check if AI service is available
@@ -478,8 +536,8 @@ impl<'a> Repl<'a> {
         queue!(renderer, Print("\r")).ok();
         queue!(renderer, Clear(ClearType::CurrentLine)).ok();
 
-        // The captured output is unbounded; keep both ends so an error at the
-        // tail of a long log still reaches the model.
+        // Keep both ends so an error at the tail of a long log still reaches
+        // the model.
         let bounded_output =
             dsh_openai::turn::truncate_middle(&combined_output, AI_PIPE_OUTPUT_CHARS);
         let message = format!(
@@ -515,6 +573,9 @@ fn is_auto_fix_blocked(input: &str) -> bool {
         .next()
         .is_some_and(|command| AUTO_FIX_BLOCKLIST.contains(&command.raw.as_str()))
 }
+
+#[cfg(test)]
+mod rust_test;
 
 #[cfg(test)]
 mod tests {
@@ -708,9 +769,10 @@ mod tests {
         let mut shell = Shell::new(environment);
         let mut repl = Repl::new(&mut shell);
 
-        repl.input.reset("ls -la | grep foo".to_string());
-        let result = repl.detect_ai_pipe();
-        assert!(result.is_none());
+        for input in ["ls -la | grep foo", "| cat |! explain"] {
+            repl.input.reset(input.to_owned());
+            assert!(repl.detect_ai_pipe().is_none(), "{input}");
+        }
     }
 
     #[tokio::test]
@@ -726,61 +788,5 @@ mod tests {
         let (command, query) = result.unwrap();
         assert_eq!(command, "kubectl get pods -n default");
         assert_eq!(query, "問題のあるPodを見つけて");
-    }
-
-    #[tokio::test]
-    async fn test_detect_smart_pipe_valid() {
-        let environment = Environment::new();
-        let mut shell = Shell::new(environment);
-        let mut repl = Repl::new(&mut shell);
-
-        repl.input.reset("ls |? filter directories".to_string());
-        let result = repl.detect_smart_pipe();
-        assert_eq!(result, Some("filter directories".to_string()));
-    }
-
-    #[tokio::test]
-    async fn test_detect_smart_pipe_no_query() {
-        let environment = Environment::new();
-        let mut shell = Shell::new(environment);
-        let mut repl = Repl::new(&mut shell);
-
-        repl.input.reset("ls |?".to_string());
-        let result = repl.detect_smart_pipe();
-        assert_eq!(result, None);
-    }
-
-    #[tokio::test]
-    async fn test_detect_smart_pipe_empty_query() {
-        let environment = Environment::new();
-        let mut shell = Shell::new(environment);
-        let mut repl = Repl::new(&mut shell);
-
-        repl.input.reset("ls |?   ".to_string());
-        let result = repl.detect_smart_pipe();
-        assert_eq!(result, None);
-    }
-
-    #[tokio::test]
-    async fn test_detect_smart_pipe_no_pattern() {
-        let environment = Environment::new();
-        let mut shell = Shell::new(environment);
-        let mut repl = Repl::new(&mut shell);
-
-        repl.input.reset("ls | grep foo".to_string());
-        let result = repl.detect_smart_pipe();
-        assert_eq!(result, None);
-    }
-
-    #[tokio::test]
-    async fn test_detect_smart_pipe_multiple_pipes() {
-        let environment = Environment::new();
-        let mut shell = Shell::new(environment);
-        let mut repl = Repl::new(&mut shell);
-
-        repl.input
-            .reset("cat file.txt | head -10 |? find errors".to_string());
-        let result = repl.detect_smart_pipe();
-        assert_eq!(result, Some("find errors".to_string()));
     }
 }

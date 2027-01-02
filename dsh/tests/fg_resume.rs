@@ -677,3 +677,26 @@ fn interactive_lisp_shell_forms_restore_terminal_after_ctrl_c() {
         assert!(s.contains(recovered, b"lisp-prompt-ready"));
     }
 }
+
+#[test]
+fn incomplete_unicode_input_can_be_fixed_and_followed_by_ascii() {
+    let _serial = common::serial_guard();
+    let mut s = Session::new();
+    let first = s.output.len();
+    s.master.write_all("echo '日🐕".as_bytes()).unwrap();
+    s.until(|s| s.contains(first, "日🐕".as_bytes()));
+    let end = s.send("' > fixed");
+    s.finished(end, 0);
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("fixed")).unwrap(),
+        "日🐕\n"
+    );
+    let next = s.send("false");
+    s.finished(next, 1);
+    let next = s.send("echo ascii > next");
+    s.finished(next, 0);
+    assert_eq!(
+        fs::read_to_string(s.root.path().join("next")).unwrap(),
+        "ascii\n"
+    );
+}

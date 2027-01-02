@@ -2008,3 +2008,62 @@ async fn bg_sigcont_failure_keeps_active_ownership_through_finalizer() {
     assert_eq!(shell.wait_jobs.len(), 1, "active job must be requeued");
     assert!(shell.wait_jobs[0].has_stopped_process());
 }
+
+#[tokio::test]
+async fn recent_jobs_are_bounded_and_finalized_once() {
+    use crate::shell::job::{FinalizeDrain, finalize_completed_job};
+    let mut shell = test_shell();
+    for i in 1..=21 {
+        let job = completed_tree_job_with_status(i, i as u8);
+        shell.track_async_job(job).unwrap();
+        let job = shell.wait_jobs.pop().unwrap();
+        let done = finalize_completed_job(&mut shell, job, FinalizeDrain::ReadyNow)
+            .await
+            .unwrap();
+        finalize_completed_job(&mut shell, done, FinalizeDrain::ReadyNow)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        shell
+            .recent_jobs
+            .iter()
+            .map(|job| job.exit_code)
+            .collect::<Vec<_>>(),
+        (2..=21).rev().collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn stability_notice_and_failed_fg_keep_stopped_job() {
+    use crate::process::job_wait::print_stopped_notice;
+    let mut shell = test_shell();
+    let job = stopped_full_proxy_job_for_fg(31);
+    let mut output = Vec::new();
+    print_stopped_notice(&job, &mut output);
+    assert_eq!(
+        output,
+        format!("\r[31]+  {:24}{}\n", "Stopped", job.cmd).as_bytes()
+    );
+    print_stopped_notice(&job, &mut [][..]);
+    let ctx = test_ctx();
+    let status = finalize_foreground_job(&mut shell, job, Ok(()), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        status,
+        crate::process::signal_exit_status(NixSignal::SIGTSTP)
+    );
+    let err = super::fg::foreground_with_input(&mut shell, &ctx, 0, || {
+        Err(std::io::Error::other("input unavailable"))
+    })
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("input unavailable"));
+    assert_eq!(shell.wait_jobs.len(), 1);
+    let job = &mut shell.wait_jobs[0];
+    assert!(job.is_fully_stopped());
+    assert!(job.pty_input_task.is_none());
+    assert!(job.pty_output_task.is_some());
+    crate::process::job_pty::cleanup_pty_tasks(job).await;
+}

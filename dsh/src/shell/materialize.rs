@@ -12,8 +12,10 @@ use super::parse::planned_to_concrete;
 use super::plan::{PlannedCommand, PlannedJob, PlannedRedirectOp};
 use super::process_substitution::ExecutionResources;
 use super::word_expand::{
-    ExpansionTrace, expand_argument_word, expand_assignment_value, expand_redirect_target,
+    AmbiguousRedirectError, ExpansionTrace, expand_argument_word, expand_assignment_value,
+    expand_redirect_target,
 };
+use crate::parser::expansion::NonUtf8GlobMatch;
 use crate::process::{BuiltinProcess, Job, JobProcess, Process, Redirect};
 use crate::shell::Shell;
 use anyhow::Result;
@@ -60,6 +62,13 @@ impl CommandMaterializationFailure {
             exit_code: BUILTIN_ENV_PREFIX_EXIT_CODE,
             // No trailing newline: `Context::write_stderr` appends exactly one.
             message: format!("dsh: {cmd}: a NAME=value prefix is not supported for builtins"),
+        }
+    }
+
+    fn expansion(err: &anyhow::Error) -> Self {
+        Self {
+            exit_code: 1,
+            message: format!("dsh: {err}"),
         }
     }
 
@@ -144,17 +153,22 @@ fn build_stage_process(
     env_overrides: Vec<(String, String)>,
     execution_environment: crate::process::stage_environment::StageEnvironment,
 ) -> Result<JobProcess, CommandMaterializationFailure> {
+    let mut argv = argv;
+    let prefix = dsh_builtin::command_prefix_len(&argv);
+    argv.drain(..prefix);
     let cmd = argv[0].clone();
-    if !env_overrides.is_empty()
-        && (dsh_builtin::get_handler(&cmd).is_some() || shell.lisp_engine.borrow().is_export(&cmd))
-    {
+    let handler = dsh_builtin::get_handler(&cmd);
+    let lisp = prefix == 0 && handler.is_none() && shell.lisp_engine.borrow().is_export(&cmd);
+    if !env_overrides.is_empty() && (handler.is_some() || lisp) {
         return Err(CommandMaterializationFailure::builtin_env_prefix(&cmd));
     }
-    let stage = if let Some(handler) = dsh_builtin::get_handler(&cmd) {
+    let stage = if let Some(handler) = handler {
         StageProcess::Builtin(BuiltinProcess::new_handler(cmd, handler, argv))
-    } else if shell.lisp_engine.borrow().is_export(&cmd) {
+    } else if lisp {
         StageProcess::Builtin(BuiltinProcess::new(cmd, dsh_builtin::lisp::run, argv))
-    } else if crate::dirs::is_dir(&cmd)
+    } else if prefix == 0
+        && argv.len() == 1
+        && crate::dirs::is_dir(&cmd)
         && execution_environment
             .environment(&shell.environment)
             .read()
@@ -170,10 +184,17 @@ fn build_stage_process(
         && let Some(handler) = dsh_builtin::get_handler("cd")
     {
         // Dispatch identity is `cd`; `Job.cmd` keeps the user-facing path.
+        // Even after --, cd interprets - as OLDPWD and +/-N as stack
+        // indices. Auto-cd already found a directory with this exact name.
+        let path = if cmd.starts_with(['-', '+']) {
+            format!("./{cmd}")
+        } else {
+            cmd
+        };
         StageProcess::Builtin(BuiltinProcess::new_handler(
             "cd".to_string(),
             handler,
-            vec!["cd".to_string(), cmd],
+            vec!["cd".to_string(), "--".to_string(), path],
         ))
     } else {
         StageProcess::Command(Process::new(cmd, argv))
@@ -241,7 +262,7 @@ pub(crate) fn assemble_job(
         job.has_process(),
         "assemble_job called with no runnable stage"
     );
-    super::pipeline_isolation::reject_session_bound_pipeline(&job, shell)?;
+    super::pipeline_isolation::reject_session_bound_pipeline(&job)?;
     Ok(job)
 }
 
@@ -289,15 +310,57 @@ async fn expand_stage(
     let mut trace = ExpansionTrace::default();
     let mut argv = Vec::new();
     for word in &stage.argv {
-        argv.extend(expand_argument_word(host, ctx, word, confirm, resources, &mut trace).await?);
+        if let Some((name, value)) = super::parse::export_assignment(&argv, word) {
+            let value =
+                expand_assignment_value(host, ctx, &value, confirm, resources, &mut trace).await?;
+            argv.push(format!("{name}={value}"));
+        } else {
+            argv.extend(
+                expand_argument_word(host, ctx, word, confirm, resources, &mut trace).await?,
+            );
+        }
+    }
+    // Check the selected, expanded command (including aliases and quoted
+    // flags), before a later successful job can mask an unsupported mode.
+    let command = if argv.first().is_some_and(|cmd| cmd == "nopty") {
+        &argv[1..]
+    } else {
+        &argv[..]
+    };
+    let command = &command[dsh_builtin::command_prefix_len(command)..];
+    if let [cmd, operands @ ..] = command
+        && cmd == "set"
+        && !host.environment.read().invocation().interactive
+        && let Err(message) = dsh_builtin::validate_set_options(operands)
+    {
+        return Err(super::BatchInputError(format!("set: {message}")).into());
     }
     let mut env_overrides = Vec::with_capacity(stage.env_overrides.len());
-    for assignment in &stage.env_overrides {
+    // Assignments expand left to right, each seeing the earlier ones
+    // (`X=a Y=$X`). The earlier values are only staged for expansion and
+    // withdrawn before redirects; applying them stays with the executor.
+    let last = stage.env_overrides.len().saturating_sub(1);
+    for (index, assignment) in stage.env_overrides.iter().enumerate() {
         let value =
             expand_assignment_value(host, ctx, &assignment.value, confirm, resources, &mut trace)
                 .await?;
+        if index < last {
+            host.stage_assignment(&assignment.name, &value);
+        }
         env_overrides.push((assignment.name.clone(), value));
     }
+    // A later RHS may have assigned to an earlier name. Keep its final
+    // value before rollback. The last assignment was never staged and wins
+    // over any previous occurrence of the same name.
+    if last > 0 {
+        let env = host.environment.read();
+        for (name, value) in &mut env_overrides[..last] {
+            if let Some(current) = env.variable_state.variables.get(name) {
+                value.clone_from(current);
+            }
+        }
+    }
+    host.restore_assignments();
     let redirects = expand_redirects(host, ctx, stage, confirm, resources, &mut trace).await?;
     let execution_environment = if isolated {
         crate::process::stage_environment::StageEnvironment::Isolated(Box::new(
@@ -325,6 +388,23 @@ pub fn materialize_job<'a>(
 ) -> Pin<Box<dyn Future<Output = Result<MaterializeOutcome>> + 'a>> {
     Box::pin(async move {
         let mut resources = ExecutionResources::new();
+        if let [stage] = planned.stages.as_slice()
+            && let Some(body) = stage.group()
+        {
+            // Smart Pipe attaches its synthetic source after parsing.
+            if planned.pipeline_source.is_some() {
+                anyhow::bail!("syntax error: a group cannot receive a smart pipe");
+            }
+            let status = super::substitution::run_group(shell, ctx, body).await?;
+            return Ok(MaterializeOutcome::NoCommand(Box::new(
+                NoCommandMaterialization {
+                    assignments: Vec::new(),
+                    redirects: Vec::new(),
+                    last_command_substitution_status: Some(status),
+                    resources,
+                },
+            )));
+        }
         let mut expanded = Vec::with_capacity(planned.stages.len());
         let isolated = planned.stages.len() + usize::from(planned.pipeline_source.is_some()) >= 2;
         // Each stage starts from the same parent state; the runtime stays borrowed.
@@ -341,9 +421,16 @@ pub fn materialize_job<'a>(
                 None => shell.environment.clone(),
             };
             let mut host = super::expansion_host::StageExpansionHost::new(shell, environment);
-            expanded.push(
-                expand_stage(&mut host, ctx, stage, confirm, &mut resources, isolated).await?,
-            );
+            match expand_stage(&mut host, ctx, stage, confirm, &mut resources, isolated).await {
+                Ok(stage) => expanded.push(stage),
+                // A bad pathname fails just this command, before any stage runs.
+                Err(err) if err.is::<AmbiguousRedirectError>() || err.is::<NonUtf8GlobMatch>() => {
+                    return Ok(MaterializeOutcome::Rejected(
+                        CommandMaterializationFailure::expansion(&err),
+                    ));
+                }
+                Err(err) => return Err(err),
+            }
         }
         // A synthetic source never forms a no-command job on its own: with
         // a single empty downstream the job is a two-stage pipeline

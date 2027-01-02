@@ -3,7 +3,7 @@ use std::{fs, io::Write, os::unix::fs::PermissionsExt};
 
 const PROMPT: &[u8] = b"\x1b]133;B\x1b\\";
 
-fn start(root: &tempfile::TempDir, tools: &[(&str, &str)]) -> Capture {
+pub(super) fn start(root: &tempfile::TempDir, tools: &[(&str, &str)]) -> Capture {
     for (name, body) in tools {
         let path = root.path().join(name);
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -32,6 +32,7 @@ fn pick(shell: &mut Capture, command: &str, marker: &str, key: u8) {
     });
     shell.master.write_all(&[key]).unwrap();
     shell.pump(|b| count(&b[before..], PROMPT) > 0);
+    shell.wait_for_editor();
     assert_eq!(
         count(&shell.bytes[before..], b"\x1b]133;D;0\x1b\\"),
         1,

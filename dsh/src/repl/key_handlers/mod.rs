@@ -6,3 +6,4 @@ pub(crate) mod editing;
 pub(crate) mod execution;
 pub(crate) mod input_shortcuts;
 pub(crate) mod navigation;
+pub(crate) mod pick;

@@ -647,3 +647,63 @@ script = """printf 'echo []\necho note >&2\nexit 7\n' > producer.sh; {{SH}} prod
 status = 0
 stdout_exact = "0\nstatus=7\n"
 stderr_exact = "note\n"
+
+[[case]]
+id = "pipeline.pick-requires-foreground-terminal"
+class = "dogesh"
+mode = "command"
+script = '''echo '[{"pid":42}]' |: from-json | pick pid'''
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["pick requires an interactive foreground shell"]
+
+[[case]]
+id = "pipeline.pick-diagnostics-preserve-neighboring-jobs"
+class = "dogesh"
+mode = "command"
+script = '''echo before; echo hidden |: pick pid --query; echo after'''
+[case.expect]
+status = 0
+stdout_exact = "before\nafter\n"
+stderr_contains = ["Struct pipe error", "pick COLUMN"]
+
+[[case]]
+id = "pipeline.pick-isolated-substitution"
+class = "dogesh"
+mode = "command"
+script = '''echo "$(echo [42] |: from-json | pick value || echo rejected; echo end)"'''
+[case.expect]
+status = 0
+stdout_exact = "rejected\nend\n"
+stderr_contains = ["pick requires an interactive foreground shell"]
+
+[[case]]
+id = "pipeline.pick-background"
+class = "dogesh"
+mode = "command"
+script = '''echo [42] |: from-json | pick value || echo rejected & wait'''
+[case.expect]
+status = 0
+stdout_exact = "rejected\n"
+stderr_contains = ["pick requires an interactive foreground shell"]
+
+[[case]]
+id = "pipeline.invalid-pick-retains-explicit-reader"
+class = "dogesh"
+mode = "command"
+script = """printf 'echo 42\nexit 7\n' > producer.sh; {{SH}} producer.sh |: from-jsonl | pick value --bad"""
+[case.expect]
+status = 7
+stdout_exact = ""
+stderr_contains = ["Struct pipe error"]
+
+[[case]]
+id = "pipeline.pick-skipped-in-substitution"
+class = "dogesh"
+mode = "command"
+script = '''echo "$(echo ready || echo [42] |: from-json | pick value; echo done)"'''
+[case.expect]
+status = 0
+stdout_exact = "ready\ndone\n"
+stderr_exact = ""

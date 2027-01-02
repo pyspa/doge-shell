@@ -25,8 +25,14 @@ pub fn execute(shell: &mut Shell, ctx: &Context, argv: Vec<String>) -> Result<()
         Editor::Terminal => launch_editor(&runtime, None, editor.as_deref(), &path)?,
         Editor::Default => launch_editor(&runtime, visual.as_deref(), editor.as_deref(), &path)?,
     }
-    shell.recent_files.retain(|p| p != &path);
-    shell.recent_files.insert(0, path);
-    shell.recent_files.truncate(100);
+    shell.remember_file(path);
     Ok(())
+}
+
+impl Shell {
+    pub(crate) fn remember_file(&mut self, path: std::path::PathBuf) {
+        self.recent_files.retain(|p| p != &path);
+        self.recent_files.insert(0, path);
+        self.recent_files.truncate(100);
+    }
 }

@@ -14,10 +14,13 @@ pub(super) fn authorize_struct_pipe_job(
     shell: &mut Shell,
     job: &mut Job,
     had_dynamic: bool,
+    has_pick: bool,
     confirm: ConfirmFn,
     lookup: impl FnOnce(&[String]) -> Option<OutputSpec>,
 ) -> anyhow::Result<(AuthorizationDecision, Option<OutputSpec>)> {
-    let spec = if !job.capture_output && !job.struct_pipe_exprs.is_empty() {
+    // A captured pick still needs its input columns. Authorize any
+    // injected arguments exactly as for an uncaptured structured job.
+    let spec = if (!job.capture_output || has_pick) && !job.struct_pipe_exprs.is_empty() {
         job.last_external_argv().and_then(|argv| lookup(&argv))
     } else {
         None
@@ -163,7 +166,8 @@ mod tests {
                 .write()
                 .push(job.cmd.clone());
             let (decision, _) =
-                authorize_struct_pipe_job(&mut shell, &mut job, false, deny, schema).unwrap();
+                authorize_struct_pipe_job(&mut shell, &mut job, false, false, deny, schema)
+                    .unwrap();
             assert_eq!(decision, AuthorizationDecision::Deny, "{level:?}");
             assert_eq!(job.cmd, "rm target |: $_");
         }
@@ -184,7 +188,7 @@ mod tests {
             *shell.environment.read().policy_state.safety_level.write() = level;
             let mut first = job();
             assert_eq!(
-                authorize_struct_pipe_job(&mut shell, &mut first, false, always, schema)
+                authorize_struct_pipe_job(&mut shell, &mut first, false, false, always, schema)
                     .unwrap()
                     .0,
                 AuthorizationDecision::Allow
@@ -208,7 +212,7 @@ mod tests {
                 .write()
                 .push(next.cmd.clone());
             assert_eq!(
-                authorize_struct_pipe_job(&mut shell, &mut next, false, deny, schema)
+                authorize_struct_pipe_job(&mut shell, &mut next, false, false, deny, schema)
                     .unwrap()
                     .0,
                 AuthorizationDecision::Deny
@@ -240,6 +244,7 @@ mod tests {
                 let (decision, matched) = authorize_struct_pipe_job(
                     &mut shell,
                     &mut job,
+                    false,
                     false,
                     unexpected_prompt,
                     |argv| {
@@ -279,7 +284,7 @@ mod tests {
         )));
         job.process = Some(Box::new(head));
         let (decision, spec) =
-            authorize_struct_pipe_job(&mut shell, &mut job, false, always, |argv| {
+            authorize_struct_pipe_job(&mut shell, &mut job, false, false, always, |argv| {
                 assert_eq!(argv, &["rm", "--", "target"]);
                 schema(argv)
             })

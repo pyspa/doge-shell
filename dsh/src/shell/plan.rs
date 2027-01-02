@@ -95,6 +95,8 @@ pub struct PlannedJob {
     pub capture_output: bool,
     #[serde(default)]
     pub struct_pipe_input: Option<super::struct_pipe::InputFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<super::struct_pipe::Pick>,
     pub struct_pipe_exprs: Vec<String>,
     pub subshell: SubshellType,
     /// Synthetic pipeline head (Smart Pipe previous output). `None` for

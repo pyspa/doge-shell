@@ -123,6 +123,16 @@ async fn evaluate_foreground_list(
             continue;
         }
 
+        // Helpers have no interactive picker. Reject after gating and before
+        // expansion or launch so unselected rows never reach the caller.
+        if planned.pick.is_some() {
+            let _ = ctx.write_stderr(super::super::struct_pipe::Pick::FOREGROUND);
+            last_exit_code = 1;
+            super::publish_exit_status(shell, last_exit_code);
+            gate_op = next_gate_op;
+            continue;
+        }
+
         // Mirrors the top-level loop: a rejected builtin prefix is an
         // ordinary command failure (publish + continue), not an abort.
         // No-command stages run through the same shared executor as the top

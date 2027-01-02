@@ -100,7 +100,7 @@ fn columns(
     let mut words = before[..split].split_whitespace();
     let stage = words.next()?.to_ascii_lowercase();
     match stage.as_str() {
-        "where" | "sort" | "distinct" | "rename" | "group-by" | "count-by"
+        "where" | "pick" | "sort" | "distinct" | "rename" | "group-by" | "count-by"
             if words.next().is_none() => {}
         "select" if words.all(valid_name) => {}
         _ => return None,

@@ -213,6 +213,7 @@ impl<'a> Repl<'a> {
                     Ok(Some(action)) => {
                         use crate::repl::state::InteractiveAction;
                         match action {
+                            InteractiveAction::FileOpened(path) => self.shell.remember_file(path),
                             InteractiveAction::ChangeDirectory(path) => {
                                 use dsh_builtin::ShellProxy;
                                 let previous = self.shell.get_current_dir().ok();

@@ -3,7 +3,7 @@
 //! Kept as one table so the parser, the error messages and `list-bindings` can
 //! never drift apart.
 
-use crate::repl::key_action::KeyAction;
+use crate::repl::key_action::{KeyAction, PickSource};
 
 /// Every bindable action, in the order `list-bindings` prints them.
 ///
@@ -49,6 +49,11 @@ pub(crate) const ACTIONS: &[(&str, KeyAction)] = &[
     ("execute-background", KeyAction::ExecuteBackground),
     ("eof", KeyAction::Eof),
     ("resume-last-job", KeyAction::ResumeLastJob),
+    ("insert-file", KeyAction::Pick(PickSource::File)),
+    ("insert-pid", KeyAction::Pick(PickSource::Pid)),
+    ("insert-branch", KeyAction::Pick(PickSource::Branch)),
+    ("insert-container", KeyAction::Pick(PickSource::Container)),
+    ("open-file", KeyAction::Pick(PickSource::OpenFile)),
     ("change-to-file-directory", KeyAction::ChangeToFileDirectory),
     ("open-command-palette", KeyAction::OpenCommandPalette),
     ("stash-input", KeyAction::StashInput),
@@ -174,7 +179,7 @@ mod tests {
             KeyAction::Eof => {}
             KeyAction::ResumeLastJob => {}
             KeyAction::OpenCommandPalette => {}
-            KeyAction::ChangeToFileDirectory => {}
+            KeyAction::ChangeToFileDirectory | KeyAction::Pick(_) => {}
             KeyAction::StashInput => {}
             KeyAction::RestoreInput => {}
             KeyAction::OpenBlockBrowser => {}

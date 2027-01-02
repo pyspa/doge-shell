@@ -61,6 +61,7 @@ pub enum ShellEvent {
 #[derive(Debug)]
 pub enum InteractiveAction {
     ChangeDirectory(String),
+    FileOpened(PathBuf),
     Patch {
         backspace_count: usize,
         text: String,

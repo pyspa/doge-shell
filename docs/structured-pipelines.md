@@ -46,10 +46,30 @@ key and an integer column named `count`. If the key is spelled exactly
 
 Use `table-to-ai-context` to format a table for a language model.
 
+## Pick values interactively
+
+End a structured pipeline with `pick COLUMN [--query TEXT] [--multi]`.
+Search across all fields of each row. Enter prints just the selected column,
+one value per line. With `--multi`, press Tab to mark rows before Enter.
+Esc or an empty result prints nothing.
+
+```sh
+ps aux |: pick pid --query cargo
+docker ps |: pick names --multi
+docker images |: pick image_id
+ls -l |: sort -size | pick name
+cat tasks.json |: from-json | pick title --query "release notes"
+```
+
+`pick` requires an interactive foreground shell. It skips missing or
+non-scalar values and rows with control characters. Use `|>` after the
+stage to save the selected values for `out`. To put a value directly in
+a draft, see [Key Bindings](usage.md#key-bindings).
+
 ## Complete column names with Tab
 
 Tab completes the left side of `where`, a `sort` column (including after `-`),
-a column in `select`, or the first argument of `rename`, `distinct`, `group-by`
+a column in `select`, or the first argument of `pick`, `rename`, `distinct`, `group-by`
 and `count-by`. It uses cached text schemas without running the
 command. Esc cancels the chooser without changing the input.
 

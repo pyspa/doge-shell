@@ -217,6 +217,7 @@ fn empty_job(source: String, ctx: &ParseContext) -> PlannedJob {
         list_op: ListOp::None,
         capture_output: false,
         struct_pipe_input: None,
+        pick: None,
         struct_pipe_exprs: Vec::new(),
         subshell,
         pipeline_source: None,
@@ -689,7 +690,23 @@ fn build_jobs(ctx: &mut ParseContext, pair: Pair<Rule>, jobs: &mut Vec<PlannedJo
                 let job = jobs.last_mut().expect("structured pipeline has a job");
                 for expr_pair in inner_pair.into_inner() {
                     let expr = expr_pair.as_str();
+                    if !matches!(expr_pair.as_rule(), Rule::struct_pipe_dsl | Rule::lisp_expr) {
+                        continue;
+                    }
+                    // As with other DSL mistakes, fail only this job at runtime.
+                    if job.pick.is_some() {
+                        job.pick = Some(struct_pipe::Pick::Invalid);
+                        continue;
+                    }
+                    let expr = if expr_pair.as_rule() == Rule::struct_pipe_dsl {
+                        let (prefix, pick) = struct_pipe::Pick::split(expr);
+                        job.pick = pick;
+                        prefix
+                    } else {
+                        expr
+                    };
                     let lisp_expr = match expr_pair.as_rule() {
+                        Rule::struct_pipe_dsl if expr.is_empty() => "$_".to_owned(),
                         Rule::lisp_expr => expr.to_string(),
                         Rule::struct_pipe_dsl if job.struct_pipe_exprs.is_empty() => {
                             let (input, lisp) = struct_pipe::plan_first_dsl(expr);

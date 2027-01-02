@@ -45,6 +45,12 @@ async fn tab_replaces_only_the_lisp_symbol_and_keeps_undo_and_continuations() {
         ("", "(bound§ '単価)", "(bound? '単価)"),
         ("(+ 単価\n", "  単§旧 2)", "  単価 2)"),
         ("(begin ;; (\n", " (defu§)", " (defun)"),
+        (
+            "(defun 税込 (本体価格)\n",
+            "  (+ 本体§旧 10))",
+            "  (+ 本体価格 10))",
+        ),
+        ("(let ((送料 20))\n", "  (+ 送§旧 10))", "  (+ 送料 10))"),
     ] {
         let cursor = line[..line.find('§').unwrap()].chars().count();
         let before = line.replace('§', "");

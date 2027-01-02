@@ -1,6 +1,7 @@
 //! Foreground continuation on a scratch controlling PTY, never the user's tty.
 mod common;
 
+use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::pty::{Winsize, openpty};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{Pid, getpgid, getsid};
@@ -36,6 +37,11 @@ impl Session {
         .unwrap();
         let master = File::from(pty.master);
         let slave = File::from(pty.slave);
+        // Only stdio should survive exec. In particular the shell must not
+        // keep the test driver's end of its own PTY open.
+        for fd in [&master, &slave] {
+            fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+        }
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_dogesh"));
         cmd.current_dir(root.path())
             .env_clear()
@@ -78,17 +84,19 @@ impl Session {
         self.output[from..].windows(bytes.len()).any(|w| w == bytes)
     }
 
-    fn pump(&mut self, timeout: Duration) {
+    fn read_output(&mut self, timeout: Duration) {
         let mut fd = libc::pollfd {
             fd: self.master.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
+        // Return to the deadline check between reads, including when the
+        // editor is continuously redrawing in response to a burst of keys.
         unsafe {
             libc::poll(&mut fd, 1, timeout.as_millis().min(20) as i32);
         }
         let mut buf = [0; 8192];
-        loop {
+        for _ in 0..32 {
             match self.master.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => self.output.extend_from_slice(&buf[..n]),
@@ -96,6 +104,10 @@ impl Session {
                 Err(_) => break,
             }
         }
+    }
+
+    fn pump(&mut self, timeout: Duration) {
+        self.read_output(timeout);
         // Each PID comes from an isolated fixture. FullProxy deliberately
         // creates its own session; that fixture also records its shell parent.
         let shell = Pid::from_raw(self.child.id() as i32);
@@ -139,6 +151,17 @@ impl Session {
         );
     }
 
+    /// Wait for the edit to be visible before sending the next Tab or Enter.
+    fn complete(&mut self, input: &str, expected: &str) {
+        let offset = self.output.len();
+        self.master.write_all(input.as_bytes()).unwrap();
+        self.master.write_all(b"\t").unwrap();
+        self.until(|s| {
+            let output = String::from_utf8_lossy(&s.output[offset..]);
+            dsh_types::ansi::strip_ansi(&output).contains(expected)
+        });
+    }
+
     fn send(&mut self, command: &str) -> usize {
         let offset = self.output.len();
         self.master.write_all(command.as_bytes()).unwrap();
@@ -160,6 +183,27 @@ impl Session {
             getsid(Some(*pid)) == Ok(*session) && getpgid(Some(*pid)) == Ok(*group)
         });
     }
+
+    // Keep draining the PTY while the shell finishes its final redraw and
+    // closes the slave. A blocking wait here also holds the suite's mutex.
+    fn reap(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.read_output(Duration::from_millis(10));
+        }
+    }
+
+    fn exit_shell(mut self) {
+        self.send("exit");
+        let status = self.reap().expect("interactive shell exit");
+        assert!(status.success(), "shell exit: {status}");
+    }
 }
 
 impl Drop for Session {
@@ -170,8 +214,18 @@ impl Drop for Session {
                 let _ = killpg(*group, Signal::SIGKILL);
             }
         }
-        let _ = killpg(Pid::from_raw(self.child.id() as i32), Signal::SIGKILL);
-        let _ = self.child.wait();
+        // try_wait remembers the status after exit_shell has reaped the child.
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        if killpg(Pid::from_raw(self.child.id() as i32), Signal::SIGKILL).is_err() {
+            let _ = self.child.kill();
+        }
+        if let Err(err) = self.reap()
+            && !std::thread::panicking()
+        {
+            panic!("failed to reap PTY shell: {err}");
+        }
     }
 }
 
@@ -697,29 +751,65 @@ fn prompt_evaluates_a_single_lisp_form_in_the_current_shell() {
 }
 
 #[test]
+fn tab_completes_local_bindings_in_both_lisp_prompts() {
+    let _serial = common::serial_guard();
+    let mut s = Session::new();
+    s.complete(
+        "(let ((local-cost 20) (local-total (+ local-co",
+        "(+ local-cost",
+    );
+    s.complete(" 1))) (* local-to", "(* local-total");
+    let direct = s.send(" 2))");
+    s.finished(direct, 0);
+    assert!(s.contains(direct, b"42\r\n"));
+
+    let start = s.send("lisp");
+    s.until(|s| s.contains(start, b"lisp> "));
+    let first = s.send("(defun invoice (item-price)");
+    s.until(|s| s.contains(first, b"....> "));
+    s.complete("  (let ((local-tax 2)) (+ item-pr", "(+ item-price");
+    s.complete(" local-ta", "item-price local-tax");
+    let second = s.send(")))");
+    s.until(|s| s.contains(second, b"\r\nlisp> "));
+    let call = s.send("(invoice 40)");
+    s.until(|s| s.contains(call, b"\r\n42\r\nlisp> "));
+    s.send(":quit");
+    s.finished(start, 0);
+    s.exit_shell();
+}
+
+#[test]
 fn tab_completes_live_lisp_names_in_both_prompts() {
     let _serial = common::serial_guard();
     let mut s = Session::new();
     let define = s.send("(define unit-price 7)");
     s.finished(define, 0);
-    let function = s.send("(defu\t scale-price (n) (* n 3))");
+    s.complete("(defu", "(defun");
+    let function = s.send(" scale-price (n) (* n 3))");
     s.finished(function, 0);
-    let direct = s.send("(scale-pr\t unit-pr\t)");
+    s.complete("(scale-pr", "(scale-price");
+    s.complete(" unit-pr", "scale-price unit-price");
+    let direct = s.send(")");
     s.finished(direct, 0);
     assert!(s.contains(direct, b"21\r\n"));
 
     let start = s.send("lisp");
     s.until(|s| s.contains(start, b"lisp> "));
-    let first = s.send("(scale-pr\t");
+    s.complete("(scale-pr", "(scale-price");
+    let first = s.send("");
     s.until(|s| s.contains(first, b"....> "));
-    let rest = s.send("unit-pr\t)");
+    s.complete("unit-pr", "unit-price");
+    let rest = s.send(")");
     s.until(|s| s.contains(rest, b"\r\n21\r\nlisp> "));
-    let variable = s.send("unit-pr\t");
+    s.complete("unit-pr", "unit-price");
+    let variable = s.send("");
     s.until(|s| s.contains(variable, b"\r\n7\r\nlisp> "));
-    let builtin = s.send("(leng\t '(1 2 3))");
+    s.complete("(leng", "(length");
+    let builtin = s.send(" '(1 2 3))");
     s.until(|s| s.contains(builtin, b"\r\n3\r\nlisp> "));
     s.send(":quit");
     s.finished(start, 0);
+    s.exit_shell();
 }
 
 #[test]
@@ -783,6 +873,7 @@ fn interactive_lisp_reuses_shell_definitions_and_recovers_on_the_terminal() {
     let after = s.send("lisp '(print (+ total fee))'");
     s.finished(after, 0);
     assert!(s.contains(after, b"365\r\n"));
+    s.exit_shell();
 }
 
 #[test]
@@ -805,6 +896,7 @@ fn interactive_lisp_requires_terminal_io_and_returns_on_eof() {
     s.finished(start, 0);
     let after = s.send("echo back-in-shell");
     s.finished(after, 0);
+    s.exit_shell();
 }
 
 #[test]
@@ -818,6 +910,7 @@ fn interactive_lisp_merged_error_precedes_the_next_prompt() {
     assert!(s.contains(error, b"is not defined\r\nlisp> "));
     s.send(":quit");
     s.finished(start, 0);
+    s.exit_shell();
 }
 
 #[test]

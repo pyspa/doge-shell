@@ -41,6 +41,13 @@ Lisp environment. A unique match is inserted immediately. For multiple
 matches, choose one from the completion list. Strings and `;;` comments are
 left alone. On a blank line at `lisp>` or `....>`, Tab indents by two spaces.
 
+Tab also finds local names in unfinished expressions, including across lines.
+In `(defun total (item-price) (let ((tax-rate 2)) (+ item-pr`, pressing Tab
+completes `item-price`. Type a space and `tax-r`, then press Tab for `tax-rate`.
+Each `let` binding is available to later initializers and the body. Function
+parameters are available in the body. Completion reads the draft without
+running it, and local names disappear when their scope closes.
+
 When the whole input parses as one Lisp form, Lisp takes precedence over
 shell grouping. For example, `(echo hello)` calls the Lisp function `echo`.
 Append a semicolon to run a shell group instead, as in `(echo hello);`.

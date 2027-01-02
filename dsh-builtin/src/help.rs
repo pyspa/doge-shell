@@ -45,6 +45,7 @@ const KEY_SHORTCUTS: &str = concat!(
     "Default keyboard shortcuts\n\n",
     "  Ctrl+R              Search history\n",
     "  Ctrl+_ / Alt+/      Undo / redo\n",
+    "  Ctrl+x r            Resume work from history without executing the command\n",
     "  Ctrl+T              Insert a file path at an argument boundary\n",
     "  Ctrl+x p / g / d    Insert a PID, local Git branch or running container name\n",
     "  Ctrl+x f            Find and edit a file (ef)\n",
@@ -88,6 +89,14 @@ const HELP_TOPICS: &[HelpTopic] = &[
         usage: crate::cd::CD_USAGE,
         examples: &["cd \"work tree\"", "cd -", "cd -- -work", "cd -2"],
         related: &["dirs", "pushd", "popd"],
+    },
+    HelpTopic {
+        name: "resume",
+        category: "navigation",
+        summary: "Return to a recent directory and recall its last command for editing.",
+        usage: crate::resume::USAGE,
+        examples: &["resume", "resume doge", "resume --list", "resume --cd"],
+        related: &["history", "cd", "z"],
     },
     HelpTopic {
         name: "ef",

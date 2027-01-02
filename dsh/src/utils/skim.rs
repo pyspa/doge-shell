@@ -31,6 +31,15 @@ pub(crate) fn choose(
     query: &str,
     multi: bool,
 ) -> anyhow::Result<Vec<String>> {
+    choose_with_prompt(choices, query, multi, "pick> ")
+}
+
+pub(crate) fn choose_with_prompt(
+    choices: impl Iterator<Item = Choice>,
+    query: &str,
+    multi: bool,
+    prompt: &str,
+) -> anyhow::Result<Vec<String>> {
     use crate::blocks_ui::clean;
     anyhow::ensure!(clean(query), "unsupported characters in pick query");
     let mut choices = choices
@@ -40,7 +49,7 @@ pub(crate) fn choose(
         return Ok(Vec::new());
     }
     let options = SkimOptionsBuilder::default()
-        .prompt("pick> ".to_owned())
+        .prompt(prompt.to_owned())
         .multi(multi)
         .reverse(true)
         .query(query.to_owned())

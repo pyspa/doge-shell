@@ -707,3 +707,13 @@ script = '''echo "$(echo ready || echo [42] |: from-json | pick value; echo done
 status = 0
 stdout_exact = "ready\ndone\n"
 stderr_exact = ""
+
+[[case]]
+id = "pipeline.resume-requires-interactive-shell"
+class = "dogesh"
+mode = "command"
+script = "resume"
+[case.expect]
+status = 1
+stdout_exact = ""
+stderr_contains = ["resume requires an interactive foreground shell"]

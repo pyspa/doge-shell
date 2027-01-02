@@ -4,6 +4,8 @@ mod common;
 mod editor_git;
 #[path = "terminal_cwd/pick.rs"]
 mod pick;
+#[path = "terminal_cwd/resume.rs"]
+mod resume;
 
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::pty::{Winsize, openpty};

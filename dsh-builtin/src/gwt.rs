@@ -24,6 +24,10 @@ use options::{Action, parse_options, show_usage};
 use pr::add_worktree_from_pr;
 use worktree::{add_worktree, open_editor, prune_worktrees, remove_worktree_interactive};
 
+pub(crate) fn changes_directory(args: &[&str]) -> bool {
+    parse_options(args).is_ok_and(|options| options.change_dir)
+}
+
 /// Built-in gwt command description
 pub fn description() -> &'static str {
     "Manage git worktrees (add, list, switch, remove)"

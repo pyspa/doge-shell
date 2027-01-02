@@ -423,6 +423,14 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
                 ParentSessionRequired,
             ),
         ),
+        (
+            "resume",
+            new(
+                crate::resume::command,
+                "Resume work from command history",
+                ParentSessionRequired,
+            ),
+        ),
         ("help", new(help::command, help::description(), Reexec)),
         // Emacs integration commands
         (

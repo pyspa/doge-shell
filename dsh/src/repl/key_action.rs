@@ -81,6 +81,7 @@ pub enum KeyAction {
     OpenCommandPalette,
     ChangeToFileDirectory,
     Pick(PickSource),
+    Resume,
     StashInput,
     RestoreInput,
     /// Browse this session's command blocks with their captured output.

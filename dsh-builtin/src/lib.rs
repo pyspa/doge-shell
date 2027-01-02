@@ -50,6 +50,7 @@ mod include;
 mod interactive_input;
 mod magit;
 mod markdown;
+pub mod resume;
 mod safe_run;
 mod safety_policy;
 mod skill;
@@ -137,6 +138,7 @@ pub enum CoreShellAction {
     ChatStatus,
     Cron,
     EditFile,
+    Resume,
     Exit,
     History,
     Reload,
@@ -162,6 +164,7 @@ impl CoreShellAction {
             Self::ChatStatus => "chat_status",
             Self::Cron => "cron",
             Self::EditFile => "ef",
+            Self::Resume => "resume",
             Self::Exit => "exit",
             Self::History => "history",
             Self::Reload => "reload",
@@ -187,6 +190,7 @@ impl CoreShellAction {
             "chat_status" => Self::ChatStatus,
             "cron" => Self::Cron,
             "ef" => Self::EditFile,
+            "resume" => Self::Resume,
             "exit" => Self::Exit,
             "history" => Self::History,
             "reload" => Self::Reload,
@@ -515,6 +519,7 @@ mod shell_proxy_tests {
             CoreShellAction::ChatStatus,
             CoreShellAction::Cron,
             CoreShellAction::EditFile,
+            CoreShellAction::Resume,
             CoreShellAction::Exit,
             CoreShellAction::History,
             CoreShellAction::Reload,

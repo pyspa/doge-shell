@@ -460,13 +460,25 @@ async fn dispatch_key_event(repl: &mut Repl<'_>, ev: &KeyEvent) -> Result<ReplCo
             execution::handle_execute_background(repl).await?;
             return Ok(ReplControlFlow::Continue);
         }
+        KeyAction::Resume => {
+            let targets = crate::proxy::resume::targets(repl.shell);
+            return Ok(ReplControlFlow::RunInteractive(Box::new(move || {
+                Ok(crate::proxy::resume::select(targets?, "")?.map(|target| {
+                    crate::repl::state::InteractiveAction::ChangeDirectory {
+                        path: target.cwd,
+                        draft: Some(target.command),
+                    }
+                }))
+            })));
+        }
         KeyAction::Pick(source) => return pick::handle(repl, source),
         KeyAction::ChangeToFileDirectory => {
             use dsh_builtin::shell_capabilities::ProcessEnvironmentCapability;
             let runtime = repl.shell.command_runtime_snapshot();
             return Ok(ReplControlFlow::RunInteractive(Box::new(move || {
-                Ok(dsh_builtin::cdf::pick_parent(&runtime?, "")?
-                    .map(crate::repl::state::InteractiveAction::ChangeDirectory))
+                Ok(dsh_builtin::cdf::pick_parent(&runtime?, "")?.map(|path| {
+                    crate::repl::state::InteractiveAction::ChangeDirectory { path, draft: None }
+                }))
             })));
         }
         KeyAction::OpenCommandPalette => {

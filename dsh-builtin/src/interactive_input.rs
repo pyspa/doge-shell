@@ -16,3 +16,18 @@ pub(crate) fn terminal_input(ctx: &Context) -> Option<File> {
         .then(|| File::open("/dev/tty").ok())
         .flatten()
 }
+
+/// Keep the question and answer on the controlling terminal even when the
+/// command's output is redirected. Fail closed without a terminal.
+pub(crate) fn confirm_on_terminal(question: &str) -> io::Result<bool> {
+    use std::io::Write;
+    let mut tty = File::options().read(true).write(true).open("/dev/tty")?;
+    write!(tty, "{question} [y/N] ")?;
+    tty.flush()?;
+    let mut answer = String::new();
+    BufReader::new(tty).read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}

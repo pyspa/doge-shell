@@ -166,6 +166,22 @@ pub static BUILTIN_COMMAND: LazyLock<HashMap<&'static str, BuiltinSpec>> = LazyL
         ("exit", new(exit, exit_description(), ParentSessionRequired)),
         ("cd", new(cd::command, cd::description(), Reexec)),
         (
+            "gpush",
+            new(
+                crate::git_sync::push,
+                "Push HEAD to a selected remote branch",
+                ParentSessionRequired,
+            ),
+        ),
+        (
+            "gpull",
+            new(
+                crate::git_sync::pull,
+                "Fast-forward from a selected remote branch",
+                ParentSessionRequired,
+            ),
+        ),
+        (
             "up",
             new(crate::up::command, "Move to a parent directory", Reexec),
         ),

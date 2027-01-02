@@ -87,6 +87,7 @@ pub mod ga;
 mod gcd;
 mod gco;
 pub mod gh_notify;
+mod git_sync;
 mod github_client;
 mod glog;
 mod gpr;

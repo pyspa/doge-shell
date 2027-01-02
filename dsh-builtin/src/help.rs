@@ -120,6 +120,22 @@ const HELP_TOPICS: &[HelpTopic] = &[
         related: &["cdf", "ed"],
     },
     HelpTopic {
+        name: "gpush",
+        category: "git",
+        summary: "Push HEAD to a selected remote branch.",
+        usage: crate::git_sync::PUSH_USAGE,
+        examples: &["gpush", "gpush feature"],
+        related: &["gpull", "gcd"],
+    },
+    HelpTopic {
+        name: "gpull",
+        category: "git",
+        summary: "Fast-forward from a selected remote branch.",
+        usage: crate::git_sync::PULL_USAGE,
+        examples: &["gpull", "gpull --ff-only main"],
+        related: &["gpush", "gcd"],
+    },
+    HelpTopic {
         name: "gco",
         category: "git",
         summary: "Choose a Git branch to check out.",
@@ -172,7 +188,13 @@ const HELP_TOPICS: &[HelpTopic] = &[
         category: "navigation",
         summary: "Choose a local repository from rrc list and change directory.",
         usage: crate::gcd::USAGE,
-        examples: &["gcd", "gcd doge", "gcd --dirty", "gcd --list"],
+        examples: &[
+            "gcd",
+            "gcd doge",
+            "gcd --dirty",
+            "gcd --ahead",
+            "gcd --list",
+        ],
         related: &["cd", "z", "gwt"],
     },
     HelpTopic {

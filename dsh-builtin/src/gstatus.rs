@@ -19,8 +19,8 @@ pub(crate) fn description() -> &'static str {
 pub(crate) struct Status {
     pub(crate) branch: String,
     upstream: Option<String>,
-    ahead: Option<u64>,
-    behind: Option<u64>,
+    pub(crate) ahead: Option<u64>,
+    pub(crate) behind: Option<u64>,
     staged: usize,
     unstaged: usize,
     untracked: usize,

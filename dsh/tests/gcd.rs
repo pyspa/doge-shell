@@ -46,6 +46,12 @@ fn help_and_noninteractive_guard_work_without_rrc() {
         ("ed doge", false, "interactive"),
         ("help gcd", true, "gcd --list"),
         ("gcd doge", false, "interactive"),
+        ("gpush --help", true, "Usage: gpush"),
+        ("help gpull", true, "--ff-only"),
+        ("gpush feature", false, "interactive"),
+        ("gpull --ff-only", false, "interactive"),
+        ("gpush --force", false, "Usage: gpush"),
+        ("gcd --ahead --behind", false, "Usage: gcd"),
         ("gcd --dirty", false, "interactive"),
         ("gcd --dirty --list", false, "command not found: rrc"),
         ("gtoday --help", true, "Usage: gtoday"),
@@ -283,4 +289,41 @@ esac"#,
     assert!(result.status.success(), "{result:?}");
     let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(data["total"]["commits"], 1);
+}
+
+#[test]
+fn tracking_filters_include_divergence_and_skip_missing_upstreams() {
+    let bin = fake_rrc("#!/bin/sh\nprintf '%s\\n' ahead behind both none equal both\n");
+    for dir in ["ahead", "behind", "both", "none", "equal"] {
+        fs::create_dir_all(bin.path().join(dir).join(".git")).unwrap();
+    }
+    let git = bin.path().join("git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+echo '# branch.head main'
+case "$3" in
+ahead) echo '# branch.ab +2 -0' ;;
+behind) echo '# branch.ab +0 -3' ;;
+both) echo '# branch.ab +1 -1' ;;
+equal) echo '# branch.ab +0 -0' ;;
+none) echo '? new' ;;
+*) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(git, fs::Permissions::from_mode(0o755)).unwrap();
+    for (args, paths) in [
+        ("--ahead --list", "ahead\nboth\n"),
+        ("--list --behind", "behind\nboth\n"),
+        ("--diverged --list", "both\n"),
+    ] {
+        let out = common::run_command(&format!(
+            "cd '{}'; export PATH=.; gcd {args}",
+            bin.path().display()
+        ));
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, paths.as_bytes());
+    }
 }

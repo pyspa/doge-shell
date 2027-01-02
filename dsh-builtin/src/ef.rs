@@ -5,11 +5,14 @@ use anyhow::{Result, ensure};
 use dsh_types::{Context, ExitStatus, process_runtime::CommandRuntimeSnapshot};
 use std::path::PathBuf;
 
+mod grep;
 pub use crate::ed::open_frame;
 
 pub(crate) const USAGE: &str =
     "Usage: ef [--terminal | --emacs] [--changed | --recent] [--] [path-or-query]
+       ef [--terminal | --emacs] --grep pattern [--changed]
        ef [--terminal | --emacs] --new [--] path
+--grep uses rg to select a matching line and open it in the editor.
 Open an existing file directly or search with fd. --new passes a path to the
 editor without searching. --changed lists Git changes, --recent lists files
 opened with ef in this session. Use VISUAL then EDITOR, --terminal to skip
@@ -44,22 +47,33 @@ enum Source {
     Recent,
 }
 
+pub struct Target {
+    pub editor: Editor,
+    pub path: PathBuf,
+    pub line: Option<u32>,
+}
+
 pub fn select_file(
     ctx: &Context,
     args: &[String],
     runtime: &CommandRuntimeSnapshot,
     recent: &[PathBuf],
-) -> Result<Option<(Editor, PathBuf)>> {
+) -> Result<Option<Target>> {
     let mut editor = Editor::Default;
     let mut source = Source::Files;
     let mut operand = None;
+    let mut grep = None;
     let mut positional = false;
-    for arg in args {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         if !positional && arg.starts_with('-') {
             match arg.as_str() {
                 "-h" | "--help" => {
                     ctx.write_stdout(USAGE)?;
                     return Ok(None);
+                }
+                "--grep" if grep.is_none() => {
+                    grep = Some(args.next().ok_or_else(|| anyhow::anyhow!(USAGE))?)
                 }
                 "--" => positional = true,
                 "--terminal" if editor == Editor::Default => editor = Editor::Terminal,
@@ -75,18 +89,36 @@ pub fn select_file(
     }
 
     let cwd = runtime.current_dir();
+    let file = |path| Target {
+        editor,
+        path,
+        line: None,
+    };
+    if let Some(pattern) = grep {
+        ensure!(
+            !pattern.is_empty()
+                && operand.is_none()
+                && matches!(source, Source::Files | Source::Changed),
+            USAGE
+        );
+        ensure!(
+            ctx.interactive && ctx.foreground,
+            "selection requires an interactive foreground shell"
+        );
+        return grep::select(runtime, pattern, source == Source::Changed, editor);
+    }
     let query = operand.unwrap_or_default();
     if source == Source::New {
         ensure!(!query.is_empty(), USAGE);
         let target = cwd.join(query);
         ensure!(!target.exists() || target.is_file(), "not a regular file");
-        return Ok(Some((editor, target)));
+        return Ok(Some(file(target)));
     }
     if source == Source::Files && !query.is_empty() {
         let path = cwd.join(query);
         if path.try_exists()? {
             ensure!(path.is_file(), "not a regular file");
-            return Ok(Some((editor, path)));
+            return Ok(Some(file(path)));
         }
     }
     ensure!(
@@ -106,7 +138,7 @@ pub fn select_file(
         Source::Recent => choose(recent.iter().filter(|p| p.is_file()).cloned(), query)?,
         Source::New => unreachable!(),
     };
-    Ok(path.map(|path| (editor, path)))
+    Ok(path.map(file))
 }
 
 fn choose(files: impl Iterator<Item = PathBuf>, query: &str) -> Result<Option<PathBuf>> {

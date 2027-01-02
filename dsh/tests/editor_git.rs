@@ -37,7 +37,7 @@ fn ef_direct_and_new_pass_one_literal_path_to_the_selected_editor() {
 
 #[test]
 fn picker_help_and_invalid_requests() {
-    for cmd in ["ef", "gco", "glog"] {
+    for cmd in ["ef", "up", "gco", "glog"] {
         for request in [format!("help {cmd}"), format!("{cmd} --help")] {
             let output = common::run_command(&request);
             assert!(
@@ -52,6 +52,10 @@ fn picker_help_and_invalid_requests() {
         "ef --changed",
         "ef --recent",
         "ef --new",
+        "ef --grep",
+        "ef --grep x --new",
+        "up 0",
+        "up --bad",
         "ef --changed --new a",
         "ef --bad",
         "gco a b",
@@ -151,4 +155,34 @@ fn ef_emacs_passes_a_file_to_the_frame_launcher() {
         "--\n{}/memo file\n",
         dir.path().canonicalize().unwrap().display()
     )));
+}
+
+#[test]
+fn up_moves_to_ancestors_and_updates_oldpwd() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let dir = root.join("src/a/src/b/c");
+    fs::create_dir_all(&dir).unwrap();
+    for (arg, expected) in [
+        ("", "src/a/src/b"),
+        ("3", "src/a"),
+        ("src", "src/a/src"),
+        ("--root", ""),
+    ] {
+        tool(&dir, "git", &format!("echo '{}'", root.display()));
+        let output = common::run_command(&format!(
+            "cd '{}'; export PATH=.:$PATH; up {arg}; pwd; cd -; pwd",
+            dir.display()
+        ));
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.lines()
+                .any(|s| s == root.join(expected).to_string_lossy().trim_end_matches('/')),
+            "{arg}: {output:?}"
+        );
+        assert!(
+            text.trim_end().ends_with(dir.to_str().unwrap()),
+            "{output:?}"
+        );
+    }
 }

@@ -101,3 +101,51 @@ fn gco_filters_before_enter_and_never_checks_out_on_cancel_or_empty_results() {
         "checkout\nfeature/needle\n"
     );
 }
+
+#[test]
+fn ef_grep_opens_matching_line_and_cancel_is_inert() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    fs::write(cwd.join("a b:1.rs"), "firstline\nneedle\nlastline\n").unwrap();
+    let mut shell = start(
+        &root,
+        &[
+            (
+                "git",
+                r#"case "$1" in rev-parse) pwd ;; status) printf ' M a b:1.rs\000' ;; esac"#,
+            ),
+            (
+                "rg",
+                r#"for last do :; done
+printf '%s\n' "$last" >> searches
+printf '%s\n' \
+'{"type":"context","data":{"path":{"text":"a b:1.rs"},"lines":{"text":"firstline\n"},"line_number":1}}' \
+'{"type":"match","data":{"path":{"text":"a b:1.rs"},"lines":{"text":"needle\n"},"line_number":2}}' \
+'{"type":"context","data":{"path":{"text":"a b:1.rs"},"lines":{"text":"lastline\n"},"line_number":3}}'"#,
+            ),
+            ("emacsclient", r#"printf '%s\n' "$@" > opened"#),
+        ],
+    );
+    pick(&mut shell, "ef --grep needle", "firstline", 27);
+    assert!(!cwd.join("opened").exists());
+    shell
+        .master
+        .write_all(b"export DISPLAY=localhost:10.0\r")
+        .unwrap();
+    shell.pump(|b| count(b, PROMPT) == 4);
+    pick(
+        &mut shell,
+        "ef --grep needle --changed --emacs",
+        "lastline",
+        13,
+    );
+    assert_eq!(
+        fs::read_to_string(cwd.join("searches")).unwrap(),
+        format!(".\n{}/a b:1.rs\n", cwd.display())
+    );
+    let args = fs::read_to_string(cwd.join("opened")).unwrap();
+    assert!(
+        args.ends_with(&format!("+2\n{}/a b:1.rs\n", cwd.display())),
+        "{args}"
+    );
+}

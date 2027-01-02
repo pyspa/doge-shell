@@ -149,3 +149,43 @@ printf '%s\n' \
         "{args}"
     );
 }
+
+#[test]
+fn remote_operations_require_confirmation_and_keep_slashes_literal() {
+    let root = tempfile::tempdir().unwrap();
+    let mut shell = start(
+        &root,
+        &[(
+            "git",
+            r#"case "$1" in
+    symbolic-ref) echo refs/heads/local ;;
+    remote) echo origin ;;
+    for-each-ref) printf 'refs/remotes/origin/HEAD\000refs/remotes/origin/main\nrefs/remotes/origin/feature/a;b\000\n' ;;
+    push|pull) printf '%s\n' "$@" >> calls ;;
+    *) exit 1 ;;
+esac"#,
+        )],
+    );
+    let path = root.path().join("calls");
+    for (cmd, answer) in [
+        ("gpush", "n"),
+        ("gpush feature >push.log", "y"),
+        ("gpull --ff-only >pull.log", "y"),
+    ] {
+        let before = shell.bytes.len();
+        write!(shell.master, "{cmd}\r").unwrap();
+        shell.pump(|b| count(&b[before..], b"a;b") > 0);
+        shell.master.write_all(b"\r").unwrap();
+        shell.pump(|b| count(&b[before..], b"[y/N]") > 0);
+        write!(shell.master, "{answer}\r").unwrap();
+        shell.pump(|b| count(&b[before..], PROMPT) > 0);
+        shell.wait_for_editor();
+        if answer == "n" {
+            assert!(!path.exists());
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "push\n--no-follow-tags\n--\norigin\nHEAD:refs/heads/feature/a;b\npull\n--ff-only\n--no-rebase\n--\norigin\nrefs/heads/feature/a;b\n"
+    );
+}

@@ -4,12 +4,13 @@ use crate::{ShellProxy, repository_picker};
 use anyhow::{Context as _, Result};
 use dsh_types::{Context, ExitStatus};
 
-pub(crate) const USAGE: &str = "Usage: gcd [--dirty] [--] [query]
-       gcd --list [--dirty]
+pub(crate) const USAGE: &str = "Usage: gcd [--dirty | --ahead | --behind | --diverged] [--] [query]
+       gcd --list [--dirty | --ahead | --behind | --diverged]
        gcd -h | --help
 Select a directory from rrc list. Enter changes directory, Esc cancels.
 Use --dirty to limit results to worktrees with local changes.
-Use --list to print the paths without opening the picker.";
+Upstream filters compare local tracking refs without fetching. --diverged
+requires commits on both sides. Use --list to print the paths without opening the picker.";
 
 pub(crate) fn description() -> &'static str {
     "Choose a local repository from rrc list and change directory"
@@ -27,8 +28,10 @@ pub(crate) fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellPro
 
 fn run(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()> {
     let selection = match args {
-        [flag, rest @ ..] if flag == "--dirty" => dirty(ctx, proxy, rest)?,
-        [list, flag] if list == "--list" && flag == "--dirty" => dirty(ctx, proxy, &args[..1])?,
+        [flag, rest @ ..] if is_filter(flag) => filtered(ctx, proxy, flag, rest)?,
+        [list, flag] if list == "--list" && is_filter(flag) => {
+            filtered(ctx, proxy, flag, &args[..1])?
+        }
         _ => repository_picker::pick(ctx, proxy, args, "gcd> ", USAGE)?,
     };
     if let Some(path) = selection {
@@ -39,12 +42,12 @@ fn run(ctx: &Context, args: &[String], proxy: &mut dyn ShellProxy) -> Result<()>
     Ok(())
 }
 
-struct DirtyRepo {
+struct RepoItem {
     path: String,
     label: String,
 }
 
-impl skim::SkimItem for DirtyRepo {
+impl skim::SkimItem for RepoItem {
     fn text(&self) -> std::borrow::Cow<'_, str> {
         self.label.as_str().into()
     }
@@ -54,7 +57,16 @@ impl skim::SkimItem for DirtyRepo {
     }
 }
 
-fn dirty(ctx: &Context, proxy: &mut dyn ShellProxy, args: &[String]) -> Result<Option<String>> {
+fn is_filter(flag: &str) -> bool {
+    matches!(flag, "--dirty" | "--ahead" | "--behind" | "--diverged")
+}
+
+fn filtered(
+    ctx: &Context,
+    proxy: &mut dyn ShellProxy,
+    flag: &str,
+    args: &[String],
+) -> Result<Option<String>> {
     let query = match args {
         [] => Some(""),
         [arg] if arg == "--list" => None,
@@ -64,18 +76,36 @@ fn dirty(ctx: &Context, proxy: &mut dyn ShellProxy, args: &[String]) -> Result<O
     };
     anyhow::ensure!(
         query.is_none() || (ctx.interactive && ctx.foreground),
-        "requires an interactive foreground shell; use --dirty --list to print paths"
+        "requires an interactive foreground shell; use --list to print paths"
     );
     let runtime = proxy.command_runtime_snapshot()?;
     let mut items = Vec::new();
     let mut errors = 0;
     for path in repository_picker::unique_paths(proxy)? {
         match crate::gstatus::inspect(&runtime, &path) {
-            Ok(s) if s.dirty() => items.push(DirtyRepo {
-                label: format!("{path}  [{}]  {}", s.branch, s.changes()),
-                path,
-            }),
-            Ok(_) => (),
+            Ok(s) => {
+                let detail = if flag == "--dirty" && s.dirty() {
+                    s.changes()
+                } else {
+                    let (Some(a), Some(b)) = (s.ahead, s.behind) else {
+                        continue;
+                    };
+                    let matches = match flag {
+                        "--ahead" => a > 0,
+                        "--behind" => b > 0,
+                        "--diverged" => a > 0 && b > 0,
+                        _ => false,
+                    };
+                    if !matches {
+                        continue;
+                    }
+                    format!("↑{a} ↓{b}")
+                };
+                items.push(RepoItem {
+                    label: format!("{path}  [{}]  {detail}", s.branch),
+                    path,
+                });
+            }
             Err(err) => {
                 errors += 1;
                 ctx.write_stderr(&format!("gcd: {path}: {err:#}"))?;
@@ -91,7 +121,11 @@ fn dirty(ctx: &Context, proxy: &mut dyn ShellProxy, args: &[String]) -> Result<O
     };
     if items.is_empty() {
         anyhow::ensure!(errors == 0, "failed to inspect {errors} repositories");
-        ctx.write_stdout("No repositories with local changes.")?;
+        ctx.write_stdout(if flag == "--dirty" {
+            "No repositories with local changes."
+        } else {
+            "No matching repositories."
+        })?;
         return Ok(None);
     }
     crate::skim_runner::pick_path(items, "gcd> ", query)

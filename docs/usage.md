@@ -859,6 +859,9 @@ gcd "pyspa doge"    # Use several search terms in one argument
 gcd --list          # Print paths without changing directory
 gcd --dirty doge    # Search changed worktrees by path or branch
 gcd --dirty --list  # Print only paths with local changes
+gcd --ahead         # Commits on the local side
+gcd --behind doge   # Commits on the upstream side, with a query
+gcd --diverged --list  # Commits on both sides
 ```
 
 Only the first query argument is used. Put `--` before a query starting with
@@ -871,6 +874,34 @@ With `--dirty`, staged, unstaged, untracked or conflicting files qualify.
 The picker shows the path, branch and change counts. Being ahead of upstream
 alone does not qualify. Unavailable paths produce warnings. The picker still
 offers valid matches and `--list` reports partial results with status 1.
+
+Choose one filter. `--ahead` and `--behind` each include diverged branches.
+`--diverged` requires both counts to be positive. These filters compare the
+current branch with its locally known upstream without fetching. They skip
+repositories with no comparison. The picker shows ↑ ahead and ↓ behind.
+Use `--list` before or after a filter to print only paths.
+
+### Push or pull a selected branch
+
+```sh
+gpush feature
+gpull
+gpull --ff-only main
+```
+
+These interactive commands list local remote-tracking refs in the usual
+`remote/branch` layout. They skip symbolic refs and names with no unique
+configured remote. Fetch first to refresh the list. Enter selects a branch
+even for a single match. Check the direction and type `y` or `yes` to proceed.
+Esc in the picker or an empty answer cancels.
+
+`gpush` sends the current HEAD to the selected branch with an explicit
+destination refspec and disables automatic tag following. The confirmation
+appears on the controlling terminal even with output redirected.
+`gpull` pulls the selected branch into the current
+branch with `--ff-only --no-rebase`, even when no flags are supplied.
+Neither command switches branches or sets the upstream. Both require a
+checked-out branch.
 
 ### Review today's commits
 

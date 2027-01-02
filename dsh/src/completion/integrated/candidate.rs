@@ -17,6 +17,16 @@ pub struct EnhancedCandidate {
 }
 
 impl EnhancedCandidate {
+    /// A direct child of "." can lose its leading "./" during path construction.
+    /// Nested paths may still carry it. Logical values keep their literal text.
+    pub(super) fn matching_query<'a>(&self, query: &'a str) -> &'a str {
+        if self.candidate_type.is_path() && !self.text.starts_with("./") {
+            query.strip_prefix("./").unwrap_or(query)
+        } else {
+            query
+        }
+    }
+
     /// Convert to Candidate for skim display
     pub fn to_candidate(&self) -> Candidate {
         match self.candidate_type {

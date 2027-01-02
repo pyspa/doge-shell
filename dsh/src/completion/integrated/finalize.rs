@@ -72,10 +72,21 @@ impl IntegratedCompletionEngine {
     /// Deduplication and sorting
     pub(super) fn deduplicate_and_sort(
         &self,
+        candidates: Vec<EnhancedCandidate>,
+        max_results: usize,
+        history: Option<&Arc<parking_lot::Mutex<crate::history::History>>>,
+        command_context: Option<&str>,
+    ) -> Vec<EnhancedCandidate> {
+        self.rank_for_query(candidates, max_results, history, command_context, "")
+    }
+
+    pub(super) fn rank_for_query(
+        &self,
         mut candidates: Vec<EnhancedCandidate>,
         max_results: usize,
         history: Option<&Arc<parking_lot::Mutex<crate::history::History>>>,
         command_context: Option<&str>,
+        query: &str,
     ) -> Vec<EnhancedCandidate> {
         if max_results == 0 {
             return Vec::new();
@@ -93,9 +104,29 @@ impl IntegratedCompletionEngine {
             }
         }
 
+        // Apply the same tiers before every limit, including the single
+        // winner and partial-sort paths. History only breaks ties within a tier.
+        // In a path listing prefer the shortest continuation over the directory
+        // bonus, so a short file cannot fall behind hundreds of longer folders.
+        let paths_only = !query.is_empty() && candidates.iter().all(|c| c.candidate_type.is_path());
+        let quality = |candidate: &EnhancedCandidate| {
+            let query = candidate.matching_query(query);
+            let prefix = !query.is_empty() && candidate.text.starts_with(query);
+            let length = if prefix && paths_only {
+                candidate.text.chars().count()
+            } else {
+                0
+            };
+            (
+                prefix && candidate.text == query,
+                prefix,
+                std::cmp::Reverse(length),
+            )
+        };
         let compare = |a: &EnhancedCandidate, b: &EnhancedCandidate| {
-            b.priority
-                .cmp(&a.priority)
+            quality(b)
+                .cmp(&quality(a))
+                .then_with(|| b.priority.cmp(&a.priority))
                 .then_with(|| {
                     a.candidate_type
                         .sort_order()

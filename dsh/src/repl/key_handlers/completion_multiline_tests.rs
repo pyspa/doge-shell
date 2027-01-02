@@ -894,7 +894,7 @@ async fn tab_protects_dash_prefixed_legacy_directories() {
     let mut shell = fixture_shell();
     let mut repl = Repl::new(&mut shell);
     repl.terminal_ui.prompt.write().set_current(dir.path());
-    repl.input.reset("zzdir".into());
+    repl.input.reset("-zzdir".into());
     handle_trigger_completion(&mut repl).await.unwrap();
     assert_eq!(repl.input.as_str(), "./-zzdir-only");
 }
@@ -1770,4 +1770,26 @@ async fn structured_columns_suppress_aliases_in_later_stages() {
         columns::request(input, input.len(), 0, &repl),
         Some(columns::Request::Suppressed)
     ));
+}
+
+#[tokio::test]
+async fn accuracy_tab_waits_for_confirmation_on_a_single_weak_option() {
+    let mut shell = fixture_shell();
+    let mut repl = Repl::new(&mut shell);
+    repl.completion_ui
+        .integrated_completion
+        .initialize_command_completion()
+        .unwrap();
+    for input in ["git log --on", "cargo bld"] {
+        repl.input.reset(input.into());
+        let flow = handle_trigger_completion(&mut repl).await.unwrap();
+        assert!(
+            matches!(flow, Some(ReplControlFlow::RunInteractive(_))),
+            "{input}"
+        );
+        assert_eq!(repl.input.as_str(), input);
+    }
+    repl.input.reset("git --vers".into());
+    handle_trigger_completion(&mut repl).await.unwrap();
+    assert_eq!(repl.input.as_str(), "git --version");
 }

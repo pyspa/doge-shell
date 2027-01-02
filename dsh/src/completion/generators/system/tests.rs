@@ -574,3 +574,32 @@ fn interactive_scan_diagnostics_preserve_partial_candidates_without_false_readin
         );
     }
 }
+
+#[test]
+fn accuracy_command_limit_keeps_late_exact_and_prefix_matches() {
+    let mut commands: BTreeSet<_> = (0..501).map(|i| format!("a{i:03}-z-tool")).collect();
+    commands.extend(["z-tool".to_string(), "z-toolbox".to_string()]);
+    for query in ["z-too", "z-tool"] {
+        let mut candidates = Vec::new();
+        append_command_candidates(&commands, query, &mut candidates, &mut HashSet::new(), 500);
+        assert_eq!(candidate_texts(candidates), ["z-tool", "z-toolbox"]);
+    }
+}
+
+#[test]
+fn accuracy_longer_command_query_rechecks_the_full_index() {
+    let mut state = SystemCommandCacheState::new();
+    let ticket = state.activate_paths(&["/logical/path".to_string()]);
+    let old = vec![CompletionCandidate::subcommand("z-toolbox".into(), None)];
+    assert!(state.store_candidates(&ticket, "z-", &old));
+    assert!(state.lookup_candidates(&ticket, "z-t").is_none());
+    let mut candidates = Vec::new();
+    append_command_candidates(
+        &command_set(&["a-z-toolbox", "z-tool"]),
+        "ztl",
+        &mut candidates,
+        &mut HashSet::new(),
+        1,
+    );
+    assert_eq!(candidate_texts(candidates), ["z-tool"]);
+}

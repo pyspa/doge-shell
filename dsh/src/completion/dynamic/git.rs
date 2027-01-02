@@ -168,11 +168,16 @@ impl GitQuery<'_> {
                 "refs/tags",
                 "refs/remotes",
             ])?;
-            values.extend([
-                "HEAD".to_string(),
-                "FETCH_HEAD".to_string(),
-                "ORIG_HEAD".to_string(),
-            ]);
+            // These names are outside refs/ and need not exist (e.g. an
+            // unborn HEAD). Resolve them only on the background cache fill.
+            for name in ["HEAD", "FETCH_HEAD", "ORIG_HEAD"] {
+                if !git
+                    .lines(&["rev-parse", "--verify", "--quiet", name])?
+                    .is_empty()
+                {
+                    values.push(name.to_string());
+                }
+            }
             Ok(dedup_sorted(values))
         })
     }

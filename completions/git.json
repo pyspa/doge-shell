@@ -1138,6 +1138,10 @@
       "description": "Show changes between commits, commit and working tree, etc",
       "options": [
         {
+          "long": "--no-index",
+          "description": "Compare two paths on disk"
+        },
+        {
           "short": "-C",
           "long": "--find-copies",
           "description": "Detect copies, optionally specifying a similarity threshold",
@@ -1202,6 +1206,28 @@
     {
       "name": "reset",
       "description": "Reset current HEAD to the specified state",
+      "options": [
+        {
+          "long": "--soft",
+          "description": "Move HEAD and leave the index and working tree unchanged"
+        },
+        {
+          "long": "--mixed",
+          "description": "Reset the index and leave the working tree unchanged"
+        },
+        {
+          "long": "--hard",
+          "description": "Reset the index and working tree, discarding tracked changes"
+        },
+        {
+          "long": "--merge",
+          "description": "Reset the index and preserve unstaged changes where possible"
+        },
+        {
+          "long": "--keep",
+          "description": "Abort if the reset would overwrite local changes"
+        }
+      ],
       "arguments": [
         {
           "name": "commit",

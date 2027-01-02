@@ -1,0 +1,12 @@
+{
+  "command": "gcd",
+  "description": "Choose a local repository from rrc",
+  "global_options": [
+    { "long": "--dirty", "description": "Only show repositories with local changes" },
+    { "long": "--list", "description": "Print paths without changing directory" },
+    { "short": "-h", "long": "--help", "description": "Show usage" }
+  ],
+  "arguments": [
+    { "name": "query", "type": { "type": "String" }, "stop_after": true }
+  ]
+}

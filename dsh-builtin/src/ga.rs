@@ -217,13 +217,35 @@ fn repository_root(runtime: &CommandRuntimeSnapshot) -> std::io::Result<PathBuf>
 }
 
 fn get_git_status(runtime: &CommandRuntimeSnapshot) -> Result<Vec<GitFileItem>, String> {
+    let (root, paths) = status_paths(runtime, false)?;
+    Ok(paths
+        .into_iter()
+        .enumerate()
+        .map(|(index, (status, path))| GitFileItem {
+            display: format!("{} {:?}", String::from_utf8_lossy(&status), path),
+            path,
+            root: root.clone(),
+            index,
+            runtime: runtime.clone(),
+        })
+        .collect())
+}
+
+type StatusPaths = (PathBuf, Vec<([u8; 2], PathBuf)>);
+
+pub(crate) fn status_paths(
+    runtime: &CommandRuntimeSnapshot,
+    expand_untracked: bool,
+) -> Result<StatusPaths, String> {
     let root = repository_root(runtime).map_err(|e| e.to_string())?;
-    let output = runtime
+    let mut command = runtime
         .std_command("git")
-        .ok_or_else(|| "command not found: git".to_string())?
-        .args(["status", "--porcelain=v1", "-z"])
-        .output()
-        .map_err(|e| format!("{}", e))?;
+        .ok_or_else(|| "command not found: git".to_string())?;
+    command.args(["status", "--porcelain=v1", "-z"]);
+    if expand_untracked {
+        command.arg("--untracked-files=all");
+    }
+    let output = command.output().map_err(|e| format!("{}", e))?;
 
     if !output.status.success() {
         return Err("git status failed".to_string());
@@ -246,16 +268,10 @@ fn get_git_status(runtime: &CommandRuntimeSnapshot) -> Result<Vec<GitFileItem>, 
                 .filter(|r| !r.is_empty())
                 .ok_or_else(|| "missing rename source".to_string())?;
         }
-        entries.push(GitFileItem {
-            display: format!("{} {:?}", String::from_utf8_lossy(&record[..2]), path),
-            path,
-            root: root.clone(),
-            index: entries.len(),
-            runtime: runtime.clone(),
-        });
+        entries.push(([record[0], record[1]], path));
     }
 
-    Ok(entries)
+    Ok((root, entries))
 }
 
 #[cfg(test)]

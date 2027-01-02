@@ -1,13 +1,13 @@
 use super::ShellProxy;
 use crate::interactive_input;
 use crate::runbook;
+use crate::runtime_spawn::duplicate_fd;
 use anyhow::{Context as _, Result};
 use dsh_types::notebook::{BlockKind, Notebook};
 use dsh_types::{Context, ExitStatus};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
-use std::os::fd::{BorrowedFd, OwnedFd, RawFd};
+use std::io::{BufRead, BufReader};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 
@@ -99,11 +99,6 @@ fn placeholders_to_prompt<'a>(
         }
     }
     pending
-}
-
-// The Context retains ownership of each descriptor, including redirected streams.
-fn duplicate_fd(fd: RawFd) -> io::Result<OwnedFd> {
-    unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()
 }
 
 fn run_play(ctx: &Context, args: &PlayArgs, proxy: &mut dyn ShellProxy) -> Result<i32> {

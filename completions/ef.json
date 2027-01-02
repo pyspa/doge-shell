@@ -1,0 +1,15 @@
+{
+  "command": "ef",
+  "description": "Find and edit a file",
+  "global_options": [
+    { "long": "--terminal", "description": "Skip VISUAL and use EDITOR or the terminal fallback" },
+    { "long": "--emacs", "description": "Open a new graphical Emacs frame" },
+    { "long": "--new", "description": "Open the given path without searching" },
+    { "long": "--changed", "description": "Search changed and untracked Git files" },
+    { "long": "--recent", "description": "Search files opened with ef in this session" },
+    { "short": "-h", "long": "--help", "description": "Show usage" }
+  ],
+  "arguments": [
+    { "name": "path-or-query", "type": { "type": "File", "data": { "extensions": null } }, "stop_after": true }
+  ]
+}

@@ -77,6 +77,8 @@ pub struct Shell {
     pub(crate) allow_saved_history_query: bool,
     pub path_history: Option<Arc<ParkingMutex<FrecencyHistory>>>,
     pub(crate) wait_jobs: Vec<Job>,
+    /// Successfully opened ef paths, newest first. Never persisted.
+    pub(crate) recent_files: Vec<std::path::PathBuf>,
     pub(crate) recent_jobs: std::collections::VecDeque<job::RecentJob>,
     /// Wait ownership for async launches: `Active` while the job runs,
     /// retained `Completed(status)` after finalization until `wait`
@@ -169,6 +171,7 @@ impl Shell {
             allow_saved_history_query: false,
             path_history: None,
             wait_jobs: Vec::new(),
+            recent_files: Vec::new(),
             recent_jobs: Default::default(),
             known_async: job_ledger::KnownAsyncLedger::default(),
             lisp_engine,

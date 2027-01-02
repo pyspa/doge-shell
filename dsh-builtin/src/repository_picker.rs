@@ -67,3 +67,39 @@ pub(crate) fn pick(
 
     crate::skim_runner::pick_path(paths, prompt, query)
 }
+
+/// Use the listed root, even if the current shell has Git overrides.
+pub(crate) fn git_at(
+    runtime: &dsh_types::process_runtime::CommandRuntimeSnapshot,
+    path: &str,
+) -> Result<std::process::Command> {
+    // Do not accidentally report an ancestor repository for a stale entry.
+    ensure!(
+        runtime.current_dir().join(path).join(".git").exists(),
+        "missing .git"
+    );
+    let mut git = runtime
+        .std_command("git")
+        .context("command not found: git")?;
+    git.env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args([
+            "--no-optional-locks",
+            "-C",
+            path,
+            "-c",
+            "core.fsmonitor=false",
+        ]);
+    Ok(git)
+}
+
+pub(crate) fn unique_paths(proxy: &mut dyn ShellProxy) -> Result<Vec<String>> {
+    let mut paths = list(proxy)?;
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
+}

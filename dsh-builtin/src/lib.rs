@@ -41,6 +41,7 @@ mod dashboard;
 pub(crate) mod diff;
 mod doctor;
 mod ed;
+pub mod ef;
 mod eproject;
 mod eview;
 mod exit;
@@ -88,6 +89,7 @@ mod github_client;
 mod glog;
 mod gpr;
 mod gstatus;
+mod gtoday;
 mod gwt;
 mod help;
 mod history;
@@ -134,6 +136,7 @@ pub enum CoreShellAction {
     ChatTask,
     ChatStatus,
     Cron,
+    EditFile,
     Exit,
     History,
     Reload,
@@ -158,6 +161,7 @@ impl CoreShellAction {
             Self::ChatTask => "chat_task",
             Self::ChatStatus => "chat_status",
             Self::Cron => "cron",
+            Self::EditFile => "ef",
             Self::Exit => "exit",
             Self::History => "history",
             Self::Reload => "reload",
@@ -182,6 +186,7 @@ impl CoreShellAction {
             "chat_task" => Self::ChatTask,
             "chat_status" => Self::ChatStatus,
             "cron" => Self::Cron,
+            "ef" => Self::EditFile,
             "exit" => Self::Exit,
             "history" => Self::History,
             "reload" => Self::Reload,
@@ -509,6 +514,7 @@ mod shell_proxy_tests {
         let actions = [
             CoreShellAction::ChatStatus,
             CoreShellAction::Cron,
+            CoreShellAction::EditFile,
             CoreShellAction::Exit,
             CoreShellAction::History,
             CoreShellAction::Reload,

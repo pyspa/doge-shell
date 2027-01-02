@@ -1,5 +1,7 @@
 //! Byte capture on an owned controlling PTY; never print terminal payloads.
 mod common;
+#[path = "terminal_cwd/editor_git.rs"]
+mod editor_git;
 
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::pty::{Winsize, openpty};
@@ -754,4 +756,49 @@ printf '%s\000' "日本 \$HOME; 'src'/needle.txt" topfile
         fs::read_to_string(target.join("draft")).unwrap().trim(),
         target.to_str().unwrap()
     );
+}
+
+#[test]
+fn gcd_dirty_only_offers_changes_and_uses_the_path_on_accept() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    for name in ["clean", "dirty repo"] {
+        let dir = cwd.join(name);
+        fs::create_dir(&dir).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&dir)
+                .env_clear()
+                .env("HOME", &cwd)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    fs::write(cwd.join("dirty repo/new"), "new").unwrap();
+    let rrc = cwd.join("rrc");
+    fs::write(
+        &rrc,
+        "#!/bin/sh\nprintf '%s\\n' \"$PWD/clean\" \"$PWD/dirty repo\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(rrc, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut shell = start_capture(&root, &cwd);
+    let prompt = b"\x1b]133;B\x1b\\";
+    shell.pump(|b| count(b, prompt) == 1);
+    shell.master.write_all(b"export PATH=.:$PATH\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 2);
+    for (i, key) in [27, 13].iter().enumerate() {
+        let before = shell.bytes.len();
+        shell.master.write_all(b"gcd --dirty\r").unwrap();
+        shell.pump(|b| count(&b[before..], b"untracked=1") > 0);
+        assert_eq!(count(&shell.bytes[before..], b"/clean"), 0);
+        shell.master.write_all(&[*key]).unwrap();
+        shell.pump(|b| count(b, prompt) == 3 + i);
+    }
+    shell.master.write_all(b"pwd > selected\r").unwrap();
+    shell.pump(|b| count(b, prompt) == 5);
+    assert!(cwd.join("dirty repo/selected").is_file());
 }

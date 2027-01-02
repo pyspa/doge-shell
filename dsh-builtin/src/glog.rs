@@ -1,25 +1,30 @@
+//! Interactive Git history with separate viewing and checkout actions.
+
 use super::ShellProxy;
 use crate::interactive_input;
+use crate::runtime_spawn::duplicate_fd;
 use dsh_types::ansi::strip_ansi;
 use dsh_types::{Context, ExitStatus};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-/// Built-in glog command description
+pub(crate) const USAGE: &str =
+    "Usage: glog [--show] [-n N | --number N] [-a | --all] [--no-graph] [--oneline]
+Select a commit with sk, fzf or a number. --show displays its diff with
+git show. Without --show, confirm before checking out the commit.";
+
 pub fn description() -> &'static str {
-    "View git log with fzf selection"
+    "Select a Git commit to view or check out"
 }
 
-/// Git Log Interactive - Enhanced git log with interactive commit selection and checkout
-///
-/// Features:
-/// - Beautiful git log display with graph, author, date, and message
-/// - Interactive commit selection using skim (sk) or fzf
-/// - Direct checkout to selected commit (detached HEAD)
-/// - Configurable log format and number of commits
-/// - Safe checkout with confirmation for detached HEAD state
-/// - Support for different log views (oneline, detailed, graph)
 pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> ExitStatus {
+    if argv[1..]
+        .iter()
+        .any(|a| matches!(a.as_str(), "-h" | "--help"))
+    {
+        let _ = ctx.write_stdout(USAGE);
+        return ExitStatus::ExitedWith(0);
+    }
     // One immutable runtime for the whole interactive session.
     let runtime = match proxy.command_runtime_snapshot() {
         Ok(runtime) => runtime,
@@ -54,10 +59,16 @@ pub fn command(ctx: &Context, argv: Vec<String>, proxy: &mut dyn ShellProxy) -> 
     }
 
     // Interactive commit selection
-    if let Some(selected_line) = interactive_commit_selection(ctx, &runtime, &log_entries) {
+    if let Some(selected_line) =
+        interactive_commit_selection(ctx, &runtime, &log_entries, options.show)
+    {
         // Extract commit hash from selected line
         if let Some(commit_hash) = extract_commit_hash(&selected_line) {
-            checkout_commit(ctx, &runtime, &commit_hash)
+            if options.show {
+                show_commit(ctx, &runtime, &commit_hash)
+            } else {
+                checkout_commit(ctx, &runtime, &commit_hash)
+            }
         } else {
             ctx.write_stderr("glog: failed to extract commit hash from selection")
                 .ok();
@@ -80,6 +91,7 @@ struct LogOptions {
     all_branches: bool,
     /// Oneline format (default: false)
     oneline: bool,
+    show: bool,
 }
 
 impl Default for LogOptions {
@@ -89,6 +101,7 @@ impl Default for LogOptions {
             graph: true,
             all_branches: false,
             oneline: false,
+            show: false,
         }
     }
 }
@@ -114,6 +127,7 @@ fn parse_arguments(argv: &[String]) -> LogOptions {
             "-a" | "--all" => {
                 options.all_branches = true;
             }
+            "--show" => options.show = true,
             "--oneline" => {
                 options.oneline = true;
             }
@@ -149,6 +163,10 @@ fn get_git_log(
     options: &LogOptions,
 ) -> Result<Vec<String>, String> {
     let mut args = vec!["log"];
+    if options.show {
+        // Keep the hash recognizable even with a shorter core.abbrev setting.
+        args.push("--abbrev=7");
+    }
 
     // Add limit
     let limit_str = format!("{}", options.limit);
@@ -192,8 +210,11 @@ fn get_git_log(
     let stdout = String::from_utf8_lossy(&output.stdout);
     let entries: Vec<String> = stdout
         .lines()
-        .map(|line| line.to_string())
         .filter(|line| !line.trim().is_empty())
+        // Git draws merges across extra lines. Only commits can be shown,
+        // and both the picker and the numbered fallback need the same list.
+        .filter(|line| !options.show || extract_commit_hash(line).is_some())
+        .map(str::to_owned)
         .collect();
 
     Ok(entries)
@@ -204,12 +225,19 @@ fn interactive_commit_selection(
     ctx: &Context,
     runtime: &dsh_types::process_runtime::CommandRuntimeSnapshot,
     log_entries: &[String],
+    show: bool,
 ) -> Option<String> {
     let log_content = log_entries.join("\n");
 
     if ctx.interactive {
         for program in ["sk", "fzf"] {
-            match run_selector(runtime, program, &log_content, selector_spawn_config(ctx)) {
+            match run_selector(
+                runtime,
+                program,
+                &log_content,
+                selector_spawn_config(ctx),
+                show,
+            ) {
                 SelectorResult::Selected(line) => return Some(line),
                 SelectorResult::Cancelled => return None,
                 SelectorResult::Unavailable => {}
@@ -218,7 +246,7 @@ fn interactive_commit_selection(
     }
 
     // Final fallback to simple numbered selection
-    numbered_commit_selection(ctx, log_entries)
+    numbered_commit_selection(ctx, log_entries, show)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,13 +298,14 @@ fn run_selector(
     program: &str,
     log_content: &str,
     config: SelectorSpawnConfig,
+    show: bool,
 ) -> SelectorResult {
     // Resolved through the logical runtime; stdio stays interactive per
     // the caller's config, and the child sees the exported environment.
     let Some(mut command) = runtime.std_command(program) else {
         return SelectorResult::Unavailable;
     };
-    command.args(selector_args());
+    command.args(selector_args(show));
     apply_selector_stdio(&mut command, config);
 
     let Ok(mut child) = command.spawn() else {
@@ -307,7 +336,7 @@ fn run_selector(
     }
 }
 
-fn selector_args() -> [&'static str; 14] {
+fn selector_args(show: bool) -> [&'static str; 14] {
     [
         "--ansi",
         "--reverse",
@@ -316,7 +345,11 @@ fn selector_args() -> [&'static str; 14] {
         "--preview-window",
         "right:60%",
         "--header",
-        "Select commit to checkout (ESC/Ctrl+C/Ctrl+G to cancel)",
+        if show {
+            "Select commit to show (ESC/Ctrl+C/Ctrl+G to cancel)"
+        } else {
+            "Select commit to checkout (ESC/Ctrl+C/Ctrl+G to cancel)"
+        },
         "--bind",
         "ctrl-c:abort",
         "--bind",
@@ -351,20 +384,26 @@ fn extract_commit_hash(log_line: &str) -> Option<String> {
 }
 
 /// Fallback numbered selection when interactive tools are not available
-fn numbered_commit_selection(ctx: &Context, log_entries: &[String]) -> Option<String> {
-    use std::io::{self, Write};
-
-    println!("Interactive tools not available. Select commit by number:");
-    println!();
-
+fn numbered_commit_selection(ctx: &Context, log_entries: &[String], show: bool) -> Option<String> {
+    // Keep stdout available for the selected diff, including in a pipeline.
+    let output = if show {
+        Context::write_stderr
+    } else {
+        Context::write_stdout
+    };
+    output(
+        ctx,
+        "Interactive tools not available. Select commit by number:",
+    )
+    .ok()?;
     for (i, entry) in log_entries.iter().enumerate() {
-        let cleaned = strip_ansi(entry);
-        println!("  {}: {}", i + 1, cleaned);
+        output(ctx, &format!("  {}: {}", i + 1, strip_ansi(entry))).ok()?;
     }
-
-    println!();
-    print!("Enter commit number (or 'q' to quit, Ctrl+C to cancel): ");
-    io::stdout().flush().ok()?;
+    output(
+        ctx,
+        "Enter commit number (or 'q' to quit, Ctrl+C to cancel): ",
+    )
+    .ok()?;
 
     let mut input = String::new();
     interactive_input::read_line(ctx, &mut input).ok()?;
@@ -382,8 +421,31 @@ fn numbered_commit_selection(ctx: &Context, log_entries: &[String]) -> Option<St
         return Some(log_entries[num - 1].clone());
     }
 
-    println!("Invalid selection");
+    let _ = output(ctx, "Invalid selection");
     None
+}
+
+fn show_commit(
+    ctx: &Context,
+    runtime: &dsh_types::process_runtime::CommandRuntimeSnapshot,
+    hash: &str,
+) -> ExitStatus {
+    let result = runtime
+        .std_command("git")
+        .ok_or_else(|| std::io::Error::other("command not found: git"))
+        .and_then(|mut git| {
+            git.args(["show", hash, "--"])
+                .stdout(duplicate_fd(ctx.outfile)?)
+                .stderr(duplicate_fd(ctx.errfile)?)
+                .status()
+        });
+    match result {
+        Ok(status) => ExitStatus::ExitedWith(status.code().unwrap_or(1)),
+        Err(error) => {
+            let _ = ctx.write_stderr(&format!("glog: failed to run git show: {error}"));
+            ExitStatus::ExitedWith(1)
+        }
+    }
 }
 
 /// Checkout to a specific commit (detached HEAD)

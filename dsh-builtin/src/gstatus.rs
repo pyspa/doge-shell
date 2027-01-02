@@ -16,8 +16,8 @@ pub(crate) fn description() -> &'static str {
 }
 
 #[derive(Default, Serialize)]
-struct Status {
-    branch: String,
+pub(crate) struct Status {
+    pub(crate) branch: String,
     upstream: Option<String>,
     ahead: Option<u64>,
     behind: Option<u64>,
@@ -28,7 +28,11 @@ struct Status {
 }
 
 impl Status {
-    fn changes(&self) -> String {
+    pub(crate) fn dirty(&self) -> bool {
+        self.staged + self.unstaged + self.untracked + self.conflicts > 0
+    }
+
+    pub(crate) fn changes(&self) -> String {
         let parts: Vec<_> = [
             ("staged", self.staged),
             ("unstaged", self.unstaged),
@@ -135,27 +139,9 @@ fn table(rows: &[Repository]) -> String {
     table.build().with(Style::blank()).to_string()
 }
 
-fn inspect(runtime: &CommandRuntimeSnapshot, path: &str) -> Result<Status> {
-    // Do not accidentally report an ancestor repository for a stale entry.
-    ensure!(
-        runtime.current_dir().join(path).join(".git").exists(),
-        "missing .git"
-    );
-    let output = runtime
-        .std_command("git")
-        .context("command not found: git")?
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_OBJECT_DIRECTORY")
-        .env("GIT_NO_LAZY_FETCH", "1")
+pub(crate) fn inspect(runtime: &CommandRuntimeSnapshot, path: &str) -> Result<Status> {
+    let output = repository_picker::git_at(runtime, path)?
         .args([
-            "--no-optional-locks",
-            "-C",
-            path,
-            "-c",
-            "core.fsmonitor=false",
             "status",
             "--porcelain=v2",
             "--branch",

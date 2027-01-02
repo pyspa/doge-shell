@@ -155,6 +155,7 @@ impl ShellProxy for Shell {
             CoreShellAction::ChatTask => crate::background_task::command(self, ctx, argv),
             CoreShellAction::ChatStatus => builtin::chat_status::execute(self, ctx, argv),
             CoreShellAction::Cron => crate::cron::command(self, ctx, argv),
+            CoreShellAction::EditFile => builtin::ef::execute(self, ctx, argv),
             CoreShellAction::Exit => builtin::exit::execute(self, ctx, argv),
             CoreShellAction::History => builtin::history::execute(self, ctx, argv),
             CoreShellAction::Reload => builtin::reload::execute(self, ctx, argv),

@@ -789,6 +789,48 @@ Esc, Ctrl+C or accepting no match leaves the directory unchanged.
 The key binding action is `change-to-file-directory`. File listing uses
 `fd --type file` (or `fdfind`) with its usual hidden-file and ignore rules.
 
+### Find and edit a file
+
+Run `ef` to search files under the current directory with the same
+`fd` or `fdfind` picker as `cdf`. Enter opens the selection and Esc cancels.
+The shell stays in the same directory. An existing file path opens directly.
+Otherwise the argument seeds the search. Quote a query containing spaces.
+
+```sh
+ef main
+ef src/main.rs
+ef --new "design notes.md"
+ef --terminal --changed
+ef --emacs --recent main
+ef -- -filename
+```
+
+- `--new` passes the path straight to the editor. Save there to create the file.
+- `--changed` searches existing files with staged, unstaged or untracked
+  changes throughout the Git working tree.
+- `--recent` searches the last 100 distinct paths opened successfully by
+  `ef` in this shell. Missing files are skipped. The list stays in memory.
+
+The editor comes from `VISUAL`, then `EDITOR`. Use `--terminal` to skip
+`VISUAL` and use your terminal editor from `EDITOR`. With no applicable
+setting, dogesh tries `emacsclient -nw`, `vim` or `nano` in that order.
+Use `--emacs` for a graphical frame with the same display handling as
+[`ed`](#open-a-repository-in-emacs). File pickers need an interactive
+foreground shell.
+
+### Choose a branch or inspect a commit
+
+`gco feature` opens the branch picker with an editable search for
+`feature`. Quote multiple search terms or use `gco -- -fix` for a query
+starting with a dash. Enter checks out the selected branch. Esc or accepting
+no match leaves the branch unchanged. A query always opens the picker,
+even with one candidate. Plain `gco` retains its single-branch shortcut.
+
+`glog --show` displays the selected commit with `git show` and leaves HEAD
+and the worktree alone. For example, try `glog --show --all -n 100`.
+Select with `sk` or `fzf`, or enter a number at the fallback prompt.
+Without `--show`, `glog` asks for confirmation before checkout.
+
 ### Jump to a local repository
 
 `gcd` opens a searchable list of local repositories, including ones you have
@@ -800,6 +842,8 @@ gcd                 # Browse all paths from rrc list
 gcd doge            # Start with an editable query
 gcd "pyspa doge"    # Use several search terms in one argument
 gcd --list          # Print paths without changing directory
+gcd --dirty doge    # Search changed worktrees by path or branch
+gcd --dirty --list  # Print only paths with local changes
 ```
 
 Only the first query argument is used. Put `--` before a query starting with
@@ -807,6 +851,27 @@ Only the first query argument is used. Put `--` before a query starting with
 and Enter with no match leave the current directory unchanged. A successful
 move updates directory history and runs the usual `cd` hooks. Use `cd -`
 to return. For scripts use `gcd --list`, which writes one path per line.
+
+With `--dirty`, staged, unstaged, untracked or conflicting files qualify.
+The picker shows the path, branch and change counts. Being ahead of upstream
+alone does not qualify. Unavailable paths produce warnings. The picker still
+offers valid matches and `--list` reports partial results with status 1.
+
+### Review today's commits
+
+`gtoday` counts commits, added lines and deleted lines in the current
+repository. Use `gtoday --all` for a table and total across distinct paths
+in `rrc list`, or `gtoday --all --json` for `repositories` and `total`.
+Each checkout counts its own HEAD history, so separate worktrees may share
+commits. No fetch occurs.
+
+Git filters by commit time from local midnight to now. This uses
+`git log --since-as-filter` to include commits even when timestamps are
+out of order. Scanning large histories can take time. The author email
+must match that checkout's Git `user.email` (case insensitive). Binary
+changes count toward commits but add no lines. A missing identity or an
+unreadable repository produces an error and exit status 1. The total
+includes only successful rows.
 
 ### Check the status of local repositories
 
